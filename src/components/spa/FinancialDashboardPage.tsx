@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw, Info, TrendingUp, TrendingDown, Wallet } from 'lucide-react';
+import { Download, RefreshCw, Info, TrendingUp, TrendingDown } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuthStore } from '@/store/auth-store';
 import { useLanguageStore } from '@/store/language-store';
 import { BANK_ACTIVITY_COPY } from '@/components/dashboard/bank-activity-copy';
@@ -39,6 +40,7 @@ export function FinancialDashboardPage() {
   const [error, setError] = useState(false);
   const [filters, setFilters] = useState<BankFilters>(emptyFilters);
   const [rowLimit, setRowLimit] = useState(50);
+  const [activeTab, setActiveTab] = useState('overview');
   const accountId = selection.companyId === activeCompany?.id ? selection.accountId : undefined;
   const year = selection.companyId === activeCompany?.id ? selection.year : undefined;
   function defaults(result: BankActivityData): BankFilters {
@@ -173,6 +175,9 @@ export function FinancialDashboardPage() {
   const barMax = Math.max(1, ...months.flatMap(m => [m.incoming, m.outgoing]));
   const summary = bankSummaryCSV(data);
   const bankTitle = data.account ? [...new Set([data.account.bankName, data.account.accountName].filter(Boolean))].join(' — ') : copy.noAccounts;
+  const defaultFilters = defaults(data);
+  const sameSet = (left: Set<string>, right: Set<string>) => left.size === right.size && [...left].every(value => right.has(value));
+  const filtersActive = filters.start !== defaultFilters.start || filters.end !== defaultFilters.end || filters.reconciliation !== defaultFilters.reconciliation || !sameSet(filters.months, defaultFilters.months) || !sameSet(filters.income, defaultFilters.income) || !sameSet(filters.expenses, defaultFilters.expenses);
   return <div className="space-y-6 pb-12">
     <header className="space-y-2">
       <h1 className="text-2xl font-bold">{copy.title} — {activeCompany.legalName}</h1>
@@ -196,6 +201,15 @@ export function FinancialDashboardPage() {
       <Button variant="outline" onClick={() => setReload(n => n + 1)}><RefreshCw className="mr-2 size-4" />{copy.refresh}</Button>
     </Card>
     {!data.account || !rows.length && !data.statements.length ? <Card role="region" className={panel}><p role="status">{data.account ? copy.noMovements : copy.noAccounts}</p><Button className="mt-3" onClick={() => setCurrentView('banks')}>{copy.import}</Button></Card> : <>
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+        <TabsList aria-label={copy.title} className="h-auto w-full flex-wrap justify-start gap-1">
+          <TabsTrigger value="overview">{copy.overviewTab}</TabsTrigger>
+          <TabsTrigger value="movements">{copy.movementsTab}</TabsTrigger>
+          <TabsTrigger value="charts">{copy.chartsTab}</TabsTrigger>
+          <TabsTrigger value="monthly">{copy.monthlyTab}</TabsTrigger>
+        </TabsList>
+        {filtersActive && <p aria-live="polite" className="rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-sm">{copy.activeFilters}</p>}
+        <TabsContent value="overview" className="space-y-4">
       <Card role="region" className={panel} aria-label={copy.source}>
         <h2 className="font-semibold">{copy.source} · {data.account.currency}</h2>
         <p className="mt-1 text-sm text-muted-foreground">{copy.sourceHelp}</p>
@@ -211,17 +225,32 @@ export function FinancialDashboardPage() {
         <p className="mt-1 text-sm" aria-live="polite">{visible.length} {copy.count} {rows.length} {copy.movements}</p>
         <p className="mt-2 text-sm text-muted-foreground">{copy.subset}</p>
         {invalidDates ? <p role="alert" className="mt-4">{copy.invalidDates}</p> : !visible.length ? <p role="status" className="mt-4 rounded-lg bg-muted p-4">{copy.empty}</p> : <>
-          <div className="mt-4 grid gap-4 md:grid-cols-3">
-            {[[copy.incoming, totals.incoming, copy.incomeHelp], [copy.outgoing, totals.outgoing, copy.expenseHelp], [copy.net, totals.net, copy.netHelp]].map(([label, amount, description], index) => {
-              const Icon = [TrendingUp, TrendingDown, Wallet][index];
-              const iconClass = ['bg-emerald-100 text-emerald-600 dark:bg-emerald-950', 'bg-orange-100 text-orange-600 dark:bg-orange-950', 'bg-primary/10 text-primary'][index];
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
+            {[[copy.incoming, totals.incoming, copy.incomeHelp], [copy.outgoing, totals.outgoing, copy.expenseHelp]].map(([label, amount, description], index) => {
+              const Icon = [TrendingUp, TrendingDown][index];
+              const iconClass = ['bg-emerald-100 text-emerald-600 dark:bg-emerald-950', 'bg-orange-100 text-orange-600 dark:bg-orange-950'][index];
               return <Card key={String(label)} className="relative overflow-hidden"><CardContent className="p-6"><div className="flex items-start justify-between gap-3"><div className="min-w-0 space-y-1"><h3 className="text-sm font-medium text-muted-foreground">{label}</h3><p className="break-words text-2xl font-bold tracking-tight tabular-nums">{money(Number(amount))}</p></div><span className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${iconClass}`}><Icon className="size-5" aria-hidden="true" /></span></div><p className="mt-3 text-xs text-muted-foreground">{description}</p></CardContent></Card>;
             })}
           </div>
-          <BankActivityIndicators visible={visible} language={language} money={money} />
-          <p className="mt-4 text-sm text-muted-foreground">{fees ? `${copy.feesKnown}: ${money(fees)}. ${copy.feesHelp}` : copy.feesUnknown}</p>
+          <p className="mt-4 text-sm"><strong>{copy.net}: {money(totals.net)}.</strong> {copy.netHelp}</p>
         </>}
       </Card>
+      <Card role="region" className={panel} aria-label={copy.preparation}>
+        <h2 className="font-semibold">{copy.preparation}</h2>
+        <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+          <p>{copy.classification}: {rows.filter(t => savedCategory(t) === 'Sin asignar').length}</p><p>{copy.pendingCount}: {rows.filter(t => !t.conciliado).length}</p><p>{copy.reconciledCount}: {rows.filter(t => t.conciliado).length}</p>
+          {!!rows.filter(t => t.ignored).length && <p>{copy.ignoredCount}: {rows.filter(t => t.ignored).length}</p>}
+        </div><p className="mt-3 max-w-4xl text-sm text-muted-foreground">{copy.preparationHelp}</p>
+      </Card>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setActiveTab('movements')}>{copy.showMovements}</Button>
+            <Button variant="outline" onClick={() => { setFilters({ ...defaults(data), income: new Set(['Sin asignar']), expenses: new Set(['Sin asignar']) }); setRowLimit(50); setActiveTab('movements'); }}>{copy.unclassifiedQuick}</Button>
+            <Button variant="outline" onClick={() => { setFilters({ ...defaults(data), reconciliation: 'unreconciled' }); setRowLimit(50); setActiveTab('movements'); }}>{copy.pendingQuick}</Button>
+          </div>
+        </TabsContent>
+        <TabsContent value="movements" className="space-y-4">
+          <p aria-live="polite" className="text-sm text-muted-foreground">{visible.length} {copy.count} {rows.length} {copy.movements}. {copy.subset}</p>
+          <details className={panel}><summary className="cursor-pointer font-semibold">{copy.indicatorsLabel}</summary><BankActivityIndicators visible={visible} language={language} money={money} /><p className="mt-4 text-sm text-muted-foreground">{fees ? `${copy.feesKnown}: ${money(fees)}. ${copy.feesHelp}` : copy.feesUnknown}</p></details>
       <details className={panel} open>
         <summary className="cursor-pointer font-semibold">{copy.filters}</summary>
         <div className="mt-4 grid gap-4 md:grid-cols-3">
@@ -245,15 +274,24 @@ export function FinancialDashboardPage() {
           setRowLimit(50);
         }}>{copy.reset}</Button>
       </details>
-      <Card role="region" className={panel} aria-label={copy.preparation}>
-        <h2 className="font-semibold">{copy.preparation}</h2>
-        <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
-          <p>{copy.classification}: {rows.filter(t => savedCategory(t) === 'Sin asignar').length}</p><p>{copy.pendingCount}: {rows.filter(t => !t.conciliado).length}</p><p>{copy.reconciledCount}: {rows.filter(t => t.conciliado).length}</p>
-          {!!rows.filter(t => t.ignored).length && <p>{copy.ignoredCount}: {rows.filter(t => t.ignored).length}</p>}
-        </div><p className="mt-3 max-w-4xl text-sm text-muted-foreground">{copy.preparationHelp}</p>
-      </Card>
-      {!!visible.length && !invalidDates && <>
+          {invalidDates ? <p role="alert">{copy.invalidDates}</p> : !visible.length ? <p role="status">{copy.empty}</p> : <>
+        <details className={panel} open><summary className="cursor-pointer font-semibold">{copy.list} ({visible.length})</summary><div className="mt-4 max-h-[32rem] overflow-auto"><table aria-label={copy.list} className="w-full min-w-[560px] text-left text-sm"><thead><tr>{[copy.date, copy.description, copy.direction, copy.amount, copy.category, copy.movementStatus].map(label => <th scope="col" key={label} className="border-b p-2">{label}</th>)}</tr></thead><tbody>{visible.slice(0, rowLimit).map(tx => <tr key={tx.id} className="border-b"><td className="p-2 whitespace-nowrap">{date(tx.fecha)}</td><td className="p-2">{tx.descripcion}</td><td className="p-2">{tx.tipo === 'credito' ? copy.incomePrefix : copy.expensePrefix}</td><td className="p-2 whitespace-nowrap tabular-nums">{money(tx.monto)}</td><td className="p-2">{categoryName(savedCategory(tx))}</td><td className="p-2">{tx.conciliado ? copy.movementReconciled : copy.movementPending}</td></tr>)}</tbody></table></div>{rowLimit < visible.length && <Button variant="outline" className="mt-3" onClick={() => setRowLimit(n => n + 50)}>{copy.more}</Button>}</details>
+          </>}
+          <Card role="region" className={panel} aria-label={copy.exports}><h2 className="font-semibold">{copy.exports}</h2><p className="mt-2 text-sm text-muted-foreground">{copy.exportHelp}</p><Button variant="outline" className="mt-4" disabled={!visible.length || invalidDates} onClick={() => download('transacciones_clasificadas.csv', bankMovementsCSV(visible))}><Download className="mr-2 size-4" />{copy.exportRows}</Button></Card>
+        </TabsContent>
+        <TabsContent value="charts" className="space-y-4">
+          <p className="text-sm text-muted-foreground">{visible.length} {copy.count} {rows.length} {copy.movements}. {copy.subset}</p>
+          <Button variant="outline" onClick={() => setActiveTab('movements')}>{copy.filters}</Button>
+          {invalidDates ? <p role="alert">{copy.invalidDates}</p> : !visible.length ? <p role="status">{copy.empty}</p> : <>
         <BankActivityCharts data={data} visible={visible} months={months} language={language} money={money} />
+        <details className={panel}><summary className="cursor-pointer font-semibold">{copy.categories}</summary><p className="mt-3 text-sm text-muted-foreground">{copy.categoriesHelp}</p><div className="mt-4 grid gap-6 sm:grid-cols-2">{(['credito', 'debito'] as const).map(type => <div key={type}><h3 className="font-medium">{type === 'credito' ? copy.incoming : copy.outgoing}</h3>{bankCategories(visible, type).length ? bankCategories(visible, type).map(c => <div key={c.name} className="mt-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><span>{categoryName(c.name)}</span><span>{money(c.value)} · {c.percentage.toFixed(1)}%</span></div><div className="mt-1 h-2 rounded bg-muted"><div className="h-2 rounded bg-teal-600" style={{
+                    width: `${c.percentage}%`
+                  }} /></div></div>) : <p className="mt-2 text-sm text-muted-foreground">{type === 'credito' ? copy.noIncome : copy.noExpense}</p>}</div>)}</div></details>
+          </>}
+        </TabsContent>
+        <TabsContent value="monthly" className="space-y-4">
+          <p className="text-sm text-muted-foreground">{visible.length} {copy.count} {rows.length} {copy.movements}. {copy.subset}</p>
+          {invalidDates ? <p role="alert">{copy.invalidDates}</p> : !visible.length ? <p role="status">{copy.empty}</p> : <>
         <Card role="region" className={panel} aria-label={copy.monthly}>
           <h2 className="font-semibold">{copy.monthly}</h2><p className="mt-1 text-sm text-muted-foreground">{copy.monthlyHelp}</p>
           <div className="mt-4 overflow-x-auto"><table aria-label={language === 'en' ? 'Monthly movement summary' : 'Resumen mensual de movimientos'} className="w-full min-w-[680px] text-left text-sm">
@@ -265,16 +303,10 @@ export function FinancialDashboardPage() {
                     }} /></td><td className="p-3 tabular-nums">{money(m.net)}</td><td className="p-3 tabular-nums">{m.closing === null ? copy.noStatement : money(m.closing)}</td><td className="p-3">{m.closingDate ? date(m.closingDate) : '—'}</td></tr>)}</tbody>
           </table></div>
         </Card>
-        <details className={panel}><summary className="cursor-pointer font-semibold">{copy.categories}</summary><p className="mt-3 text-sm text-muted-foreground">{copy.categoriesHelp}</p><div className="mt-4 grid gap-6 sm:grid-cols-2">{(['credito', 'debito'] as const).map(type => <div key={type}><h3 className="font-medium">{type === 'credito' ? copy.incoming : copy.outgoing}</h3>{bankCategories(visible, type).length ? bankCategories(visible, type).map(c => <div key={c.name} className="mt-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><span>{categoryName(c.name)}</span><span>{money(c.value)} · {c.percentage.toFixed(1)}%</span></div><div className="mt-1 h-2 rounded bg-muted"><div className="h-2 rounded bg-teal-600" style={{
-                    width: `${c.percentage}%`
-                  }} /></div></div>) : <p className="mt-2 text-sm text-muted-foreground">{type === 'credito' ? copy.noIncome : copy.noExpense}</p>}</div>)}</div></details>
-        <details className={panel}><summary className="cursor-pointer font-semibold">{copy.list} ({visible.length})</summary><div className="mt-4 max-h-[32rem] overflow-auto"><table aria-label={copy.list} className="w-full min-w-[560px] text-left text-sm"><thead><tr>{[copy.date, copy.description, copy.direction, copy.amount, copy.category].map(label => <th scope="col" key={label} className="border-b p-2">{label}</th>)}</tr></thead><tbody>{visible.slice(0, rowLimit).map(tx => <tr key={tx.id} className="border-b"><td className="p-2 whitespace-nowrap">{date(tx.fecha)}</td><td className="p-2">{tx.descripcion}</td><td className="p-2">{tx.tipo === 'credito' ? copy.incomePrefix : copy.expensePrefix}</td><td className="p-2 whitespace-nowrap tabular-nums">{money(tx.monto)}</td><td className="p-2">{categoryName(savedCategory(tx))}</td></tr>)}</tbody></table></div>{rowLimit < visible.length && <Button variant="outline" className="mt-3" onClick={() => setRowLimit(n => n + 50)}>{copy.more}</Button>}</details>
-      </>}
-      <Card role="region" className={panel} aria-label={copy.exports}>
-        <h2 className="font-semibold">{copy.exports}</h2><p className="mt-2 max-w-4xl text-sm text-muted-foreground">{copy.exportHelp}</p><div className="mt-4 flex flex-wrap gap-3"><Button variant="outline" disabled={!visible.length || invalidDates} onClick={() => download('transacciones_clasificadas.csv', bankMovementsCSV(visible))}><Download className="mr-2 size-4" />{copy.exportRows}</Button><Button variant="outline" disabled={!summary} onClick={() => {
-            if (summary) download('resumen_mensual_dashboard.csv', summary);
-          }}><Download className="mr-2 size-4" />{copy.exportMonths}</Button></div>
-      </Card>
+          </>}
+          <Card role="region" className={panel} aria-label={copy.exports}><h2 className="font-semibold">{copy.exports}</h2><p className="mt-2 text-sm text-muted-foreground">{copy.exportHelp}</p><Button variant="outline" className="mt-4" disabled={!summary} onClick={() => { if (summary) download('resumen_mensual_dashboard.csv', summary); }}><Download className="mr-2 size-4" />{copy.exportMonths}</Button></Card>
+        </TabsContent>
+      </Tabs>
     </>}
     <details className={panel}><summary className="cursor-pointer font-medium"><Info className="mr-2 inline size-4" />{copy.help}</summary><p className="mt-3 max-w-4xl text-sm text-muted-foreground">{copy.helpText}</p></details>
   </div>;

@@ -9,7 +9,7 @@ const colors = ['#0d9488', '#3b82f6', '#f97316', '#a855f7', '#eab308', '#64748b'
 const translations = {
   es: {
     title: 'Gráficos de la actividad bancaria',
-    chartSelection: 'Otros análisis',
+    chartSelection: 'Elegí un grupo de gráficos',
     chartOverview: 'Vista principal',
     chartCategories: 'Clasificaciones',
     chartDifference: 'Diferencia mensual',
@@ -53,7 +53,7 @@ const translations = {
   },
   en: {
     title: 'Bank activity charts',
-    chartSelection: 'Other analyses',
+    chartSelection: 'Choose a chart group',
     chartOverview: 'Main view',
     chartCategories: 'Classifications',
     chartDifference: 'Monthly difference',
@@ -187,9 +187,25 @@ export function BankActivityCharts({
   </>;
   return <section aria-labelledby={titleId} className="space-y-4">
     <header><h2 id={titleId} className="text-xl font-semibold">{copy.title}</h2><p className="mt-2 max-w-4xl text-sm text-muted-foreground">{copy.scope}</p></header>
-    <label className="flex max-w-sm flex-col gap-1 text-sm font-medium">{copy.chartSelection}<select value={chartView} onChange={event => setChartView(event.target.value)} className="h-10 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
-      <option value="overview">{copy.chartOverview}</option><option value="categories">{copy.chartCategories}</option><option value="difference">{copy.chartDifference}</option><option value="trends">{copy.chartTrends}</option><option value="average">{copy.chartAverage}</option><option value="review">{copy.chartReview}</option>
-    </select></label>
+    <div className="space-y-2">
+      <p className="text-sm font-medium">{copy.chartSelection}</p>
+      <div role="group" aria-label={copy.chartSelection} className="flex flex-wrap gap-2">
+        {([
+          ['overview', copy.chartOverview],
+          ['categories', copy.chartCategories],
+          ['difference', copy.chartDifference],
+          ['trends', copy.chartTrends],
+          ['average', copy.chartAverage],
+          ['review', copy.chartReview],
+        ] as const).map(([value, label]) => <button
+          key={value}
+          type="button"
+          aria-pressed={chartView === value}
+          onClick={() => setChartView(value)}
+          className={`min-h-9 rounded-md border px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${chartView === value ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-foreground hover:bg-accent'}`}
+        >{label}</button>)}
+      </div>
+    </div>
     <div className="grid min-w-0 gap-6 xl:grid-cols-2">
       {chartView === 'overview' && <ChartBox title={copy.flow} description={copy.filtered}>{plot(<BarChart data={series}>{axis}<Bar dataKey="incoming" name={copy.incoming} fill={colors[0]} radius={[4, 4, 0, 0]} isAnimationActive={false} /><Bar dataKey="outgoing" name={copy.outgoing} fill={colors[2]} radius={[4, 4, 0, 0]} isAnimationActive={false} /></BarChart>)}</ChartBox>}
       {chartView === 'overview' && <ChartBox title={copy.balanceTitle} description={copy.source}>{series.some(m => m.closing !== null) ? plot(<AreaChart data={series}>{axis}<Area dataKey="closing" name={copy.balance} stroke={colors[1]} fill={colors[1]} fillOpacity={0.12} connectNulls={false} isAnimationActive={false} /></AreaChart>) : <p className="py-12 text-sm">{copy.unavailable}</p>}</ChartBox>}

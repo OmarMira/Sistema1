@@ -224,19 +224,18 @@ it('retains informative bank charts and review KPIs without inventing business p
   expect(indicators.textContent).not.toMatch(/15,000|rentabilidad|ganancia neta/i);
   openTab('Gráficos');
   const charts = screen.getByRole('region', { name: 'Gráficos de la actividad bancaria' });
-  const selector = within(charts).getByLabelText('Otros análisis');
   const groups: Record<string, string[]> = {
-    overview: ['Entradas y salidas por mes', 'Saldo de los extractos por mes'],
-    categories: ['Salidas por clasificación', 'Entradas por clasificación'],
-    difference: ['Diferencia entre entradas y salidas'],
-    trends: ['Principal clasificación de salidas', 'Principales clasificaciones de salidas', 'Principales clasificaciones de entradas'],
-    average: ['Saldo promedio diario por mes'],
-    review: ['Conciliados y pendientes por mes'],
+    'Vista principal': ['Entradas y salidas por mes', 'Saldo de los extractos por mes'],
+    'Clasificaciones': ['Salidas por clasificación', 'Entradas por clasificación'],
+    'Diferencia mensual': ['Diferencia entre entradas y salidas'],
+    'Evolución de clasificaciones': ['Principal clasificación de salidas', 'Principales clasificaciones de salidas', 'Principales clasificaciones de entradas'],
+    'Saldo promedio': ['Saldo promedio diario por mes'],
+    'Conciliación': ['Conciliados y pendientes por mes'],
   };
-  for (const [value, titles] of Object.entries(groups)) {
-    fireEvent.change(selector, { target: { value } });
+  for (const [name, titles] of Object.entries(groups)) {
+    fireEvent.click(within(charts).getByRole('button', { name }));
     for (const title of titles) expect(within(charts).getByRole('figure', { name: title })).toBeTruthy();
-    if (value === 'categories') {
+    if (name === 'Clasificaciones') {
       expect(within(charts).getByRole('figure', { name: 'Salidas por clasificación' }).textContent).toContain('$127,703.08 · 100.0%');
       expect(within(charts).getByRole('figure', { name: 'Entradas por clasificación' }).textContent).toContain('$104,740.23 · 100.0%');
     }

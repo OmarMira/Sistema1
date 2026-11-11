@@ -16,6 +16,8 @@ const allMonths = () => new Set(Array.from({
 const panel = 'gap-0 rounded-xl border bg-card p-4 text-card-foreground shadow-sm sm:p-6';
 const fieldClass = 'mt-1 h-9 rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-50 dark:bg-input/30';
 const inputClass = `${fieldClass} w-full`;
+const activityTabClass = 'min-h-10 min-w-max rounded-md px-4 py-2 text-foreground hover:bg-accent data-[state=active]:border-primary data-[state=active]:font-semibold';
+const activityTabStyle = (active: boolean) => active ? { backgroundColor: 'var(--app-primary)', color: 'var(--app-primary-foreground)' } : undefined;
 const emptyFilters = (): BankFilters => ({
   start: '',
   end: '',
@@ -202,11 +204,11 @@ export function FinancialDashboardPage() {
     </Card>
     {!data.account || !rows.length && !data.statements.length ? <Card role="region" className={panel}><p role="status">{data.account ? copy.noMovements : copy.noAccounts}</p><Button className="mt-3" onClick={() => setCurrentView('banks')}>{copy.import}</Button></Card> : <>
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <TabsList aria-label={copy.title} className="h-auto w-full flex-wrap justify-start gap-1">
-          <TabsTrigger value="overview">{copy.overviewTab}</TabsTrigger>
-          <TabsTrigger value="movements">{copy.movementsTab}</TabsTrigger>
-          <TabsTrigger value="charts">{copy.chartsTab}</TabsTrigger>
-          <TabsTrigger value="monthly">{copy.monthlyTab}</TabsTrigger>
+        <TabsList aria-label={copy.title} className="flex h-auto w-full justify-start gap-1 overflow-x-auto p-1">
+          <TabsTrigger value="overview" className={activityTabClass} style={activityTabStyle(activeTab === 'overview')}>{copy.overviewTab}</TabsTrigger>
+          <TabsTrigger value="movements" className={activityTabClass} style={activityTabStyle(activeTab === 'movements')}>{copy.movementsTab}</TabsTrigger>
+          <TabsTrigger value="charts" className={activityTabClass} style={activityTabStyle(activeTab === 'charts')}>{copy.chartsTab}</TabsTrigger>
+          <TabsTrigger value="monthly" className={activityTabClass} style={activityTabStyle(activeTab === 'monthly')}>{copy.monthlyTab}</TabsTrigger>
         </TabsList>
         {filtersActive && <p aria-live="polite" className="rounded-md border border-primary/30 bg-primary/10 px-3 py-2 text-sm">{copy.activeFilters}</p>}
         <TabsContent value="overview" className="space-y-4">

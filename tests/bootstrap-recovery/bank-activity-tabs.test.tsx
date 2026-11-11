@@ -27,11 +27,18 @@ it('separates overview, movements, charts and monthly information without hiding
   render(<FinancialDashboardPage />);
   await screen.findByRole('region', { name: 'Actividad bancaria del período' });
   for (const name of ['Resumen', 'Movimientos', 'Gráficos', 'Resumen mensual']) expect(screen.getByRole('tab', { name })).toBeTruthy();
-  expect(screen.getByRole('tab', { name: 'Resumen' }).getAttribute('aria-selected')).toBe('true');
+  const overview = screen.getByRole('tab', { name: 'Resumen' });
+  expect(overview.getAttribute('aria-selected')).toBe('true');
+  expect(overview.getAttribute('style')).toContain('background-color: var(--app-primary)');
+  expect(overview.getAttribute('style')).toContain('color: var(--app-primary-foreground)');
+  expect(screen.getByRole('tab', { name: 'Gráficos' }).getAttribute('style')).toBeNull();
+  expect(screen.getByRole('tablist').className).toContain('overflow-x-auto');
   expect(screen.getByText('$100.00')).toBeTruthy();
   expect(screen.getByText('$115.00')).toBeTruthy();
   expect(screen.queryByRole('table', { name: 'Resumen mensual de movimientos' })).toBeNull();
   fireEvent.mouseDown(screen.getByRole('tab', { name: 'Movimientos' }), { button: 0, ctrlKey: false });
+  expect(overview.style.backgroundColor).toBe('');
+  expect(screen.getByRole('tab', { name: 'Movimientos' }).getAttribute('style')).toContain('background-color: var(--app-primary)');
   expect(screen.getByText('Deposit')).toBeTruthy();
   expect(screen.getByText('Payment')).toBeTruthy();
   expect(screen.getByRole('button', { name: /Exportar movimientos CSV/ })).toBeTruthy();
@@ -72,6 +79,11 @@ it('offers the two main charts first and retains the other analyses behind a sel
   expect(within(charts).getByRole('figure', { name: 'Entradas y salidas por mes' })).toBeTruthy();
   expect(within(charts).getByRole('figure', { name: 'Saldo de los extractos por mes' })).toBeTruthy();
   expect(within(charts).queryByRole('figure', { name: 'Salidas por clasificación' })).toBeNull();
-  fireEvent.change(within(charts).getByLabelText('Otros análisis'), { target: { value: 'categories' } });
+  for (const name of ['Vista principal', 'Clasificaciones', 'Diferencia mensual', 'Evolución de clasificaciones', 'Saldo promedio', 'Conciliación']) {
+    expect(within(charts).getByRole('button', { name })).toBeTruthy();
+  }
+  const categories = within(charts).getByRole('button', { name: 'Clasificaciones' });
+  fireEvent.click(categories);
+  expect(categories.getAttribute('aria-pressed')).toBe('true');
   expect(within(charts).getByRole('figure', { name: 'Salidas por clasificación' })).toBeTruthy();
 });

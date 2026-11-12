@@ -13,6 +13,7 @@ export default defineConfig({
       'tests/services/pdf-profile-recovery.test.ts',
       'tests/services/pdf-ai-errors.test.ts',
       'tests/services/import-ai-response-contract.test.ts',
+      'tests/services/ai-profile-quota-offline.test.ts',
       'tests/file-validation.test.ts',
       'tests/csv-parser.test.ts',
       'tests/ofx-parser.test.ts',

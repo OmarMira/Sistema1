@@ -56,14 +56,16 @@ export function extractTotalTokens(payload: unknown): number {
 }
 
 /** Tokens already spent today by this company (0 when unknown/unreadable). */
-export async function getDailyTokenUsage(companyId: string, now: Date = new Date()): Promise<number> {
+export async function getDailyTokenUsage(companyId: string, now: Date = new Date(), strict = false): Promise<number> {
   const row = await db.systemConfig.findUnique({ where: { key: aiTokenUsageKey(companyId, now) } });
   if (!row) return 0;
   try {
     const parsed = JSON.parse(row.value) as { tokens?: unknown };
     const tokens = Number(parsed?.tokens);
+    if (strict && (typeof parsed?.tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0)) throw new Error('Invalid usage record');
     return Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
   } catch {
+    if (strict) throw new Error('Invalid usage record');
     logger.warn('[AI QUOTA] Unreadable usage record — treating as zero', { companyId });
     return 0;
   }
@@ -121,7 +123,11 @@ export async function recordAiTokenUsage(
  * one warning per process — when no budget is configured, and also when the
  * usage record cannot be read, so telemetry problems never block accounting.
  */
-export async function assertAiCallAllowed(companyId: string, now: Date = new Date()): Promise<void> {
+export async function assertAiCallAllowed(
+  companyId: string,
+  now: Date = new Date(),
+  options?: { failClosedOnStorageError?: boolean },
+): Promise<void> {
   if (isAiDisabled()) {
     throw new AppError(
       503,
@@ -143,8 +149,11 @@ export async function assertAiCallAllowed(companyId: string, now: Date = new Dat
 
   let used: number;
   try {
-    used = await getDailyTokenUsage(companyId, now);
+    used = await getDailyTokenUsage(companyId, now, options?.failClosedOnStorageError);
   } catch (error) {
+    if (options?.failClosedOnStorageError) {
+      throw new AppError(503, 'AI usage could not be verified.', 'AI_QUOTA_UNAVAILABLE');
+    }
     logger.warn('[AI QUOTA] Usage lookup failed — allowing the AI call (fail-open)', {
       companyId,
       error: error instanceof Error ? error.message : String(error),

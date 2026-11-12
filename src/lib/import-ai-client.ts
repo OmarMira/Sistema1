@@ -1,5 +1,7 @@
 import { getAiConfig } from '@/lib/ai-config';
 import { AiConfigMissingError, ImportAiError } from '@/lib/ai-import-error';
+import { AppError } from '@/lib/api-error';
+import { assertAiCallAllowed, extractTotalTokens, recordAiTokenUsage } from '@/lib/ai-quota';
 import {
   AiProviderReconfigurationError,
   providerIdForCanonicalBaseUrl,
@@ -10,7 +12,12 @@ export async function requestImportProfile(
   systemPrompt: string,
   userPrompt: string,
   timeoutMs: number,
+  companyId?: string | null,
 ): Promise<string> {
+  if (typeof companyId !== 'string' || !companyId.trim()) {
+    throw new AppError(403, 'Company context is required for bank profile inference.', 'AI_COMPANY_SCOPE_REQUIRED');
+  }
+  await assertAiCallAllowed(companyId, undefined, { failClosedOnStorageError: true });
   let config;
   try {
     config = await getAiConfig();
@@ -58,6 +65,10 @@ export async function requestImportProfile(
       throw new ImportAiError('AI_PROVIDER_UNAVAILABLE', { reason, providerStatus: response.status });
     }
     const data = await response.json();
+    const tokens = extractTotalTokens(data) || (anthropic
+      ? Math.max(0, Number(data.usage?.input_tokens) || 0) + Math.max(0, Number(data.usage?.output_tokens) || 0)
+      : 0);
+    await recordAiTokenUsage(companyId, tokens);
     if (data.choices?.[0]?.finish_reason === 'length' || data.stop_reason === 'max_tokens') {
       throw new ImportAiError('AI_PROFILE_GENERATION_FAILED', { reason: 'response_truncated' });
     }

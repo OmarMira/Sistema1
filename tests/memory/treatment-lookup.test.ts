@@ -87,6 +87,85 @@ describe('lookupTreatment', () => {
     adapter = createMockAdapter();
   });
 
+  // T3a: explicit requests filter before cardinality; omitted requests stay legacy.
+  async function seedDirection(direction: unknown, glAccountId = 'gl_debit', companyId = 'company_A') {
+    return adapter.record({
+      content: JSON.stringify({ entityId: 'entity_direction', glAccountId, direction }),
+      type: 'classification', companyId,
+    });
+  }
+
+  async function readOnlyLookup(direction?: 'debit' | 'credit') {
+    const snapshot = JSON.stringify(mockItems);
+    const counter = nextId;
+    const writes = adapter.record.mock.calls.length;
+    const result = await lookupTreatment(adapter, 'company_A', 'entity_direction', direction);
+    expect(JSON.stringify(mockItems)).toBe(snapshot);
+    expect(nextId).toBe(counter);
+    expect(adapter.record).toHaveBeenCalledTimes(writes);
+    return result;
+  }
+
+  it.each([false, true])('selects debit and credit independently, reversed=%s', async (reverse) => {
+    const debit = await seedDirection('debit');
+    const credit = await seedDirection('credit', 'gl_credit');
+    if (reverse) mockItems.reverse();
+    for (const [direction, item, glAccountId] of [
+      ['debit', debit, 'gl_debit'], ['credit', credit, 'gl_credit'],
+    ] as const) {
+      expect(await readOnlyLookup(direction)).toEqual({
+        status: 'FOUND', glAccountId, direction, confidence: 'tentative', memoryItemId: item.id,
+      });
+    }
+    expect(await readOnlyLookup()).toEqual({
+      status: 'ERROR', reason: 'Ambiguous active treatment for entity entity_direction: 2 active treatments found',
+    });
+  });
+
+  it.each(['credit', 'invalid', '', undefined, null])('rejects incompatible or unstated stored direction %s for debit', async (direction) => {
+    await seedDirection(direction);
+    expect(await readOnlyLookup('debit')).toEqual({ status: 'NOT_FOUND' });
+  });
+
+  it('rejects debit-only treatment for credit', async () => {
+    await seedDirection('debit');
+    expect(await readOnlyLookup('credit')).toEqual({ status: 'NOT_FOUND' });
+  });
+
+  it('retains intentional any compatibility in both explicit directions', async () => {
+    const item = await seedDirection('any');
+    for (const direction of ['debit', 'credit'] as const) {
+      expect(await readOnlyLookup(direction)).toEqual({
+        status: 'FOUND', glAccountId: 'gl_debit', direction: 'any', confidence: 'tentative', memoryItemId: item.id,
+      });
+    }
+  });
+
+  it.each(['debit', 'any'])('keeps compatible duplicates ambiguous even with same GL (%s)', async (direction) => {
+    await seedDirection('debit');
+    await seedDirection(direction);
+    expect(await readOnlyLookup('debit')).toEqual({
+      status: 'ERROR', reason: 'Ambiguous active treatment for entity entity_direction: 2 active treatments found',
+    });
+  });
+
+  it.each([undefined, null, 'invalid'])('preserves legacy malformed direction %s when omitted', async (direction) => {
+    const item = await seedDirection(direction);
+    expect(await readOnlyLookup()).toEqual({
+      status: 'FOUND', glAccountId: 'gl_debit', direction, confidence: 'tentative', memoryItemId: item.id,
+    });
+  });
+
+  it('explicit lookup retains tenant, entity, active status and malformed JSON isolation', async () => {
+    await seedDirection('debit', 'foreign', 'company_B');
+    await adapter.record({ content: JSON.stringify({ entityId: 'other', direction: 'debit' }), type: 'classification', companyId: 'company_A' });
+    await adapter.record({ content: 'broken{', type: 'classification', companyId: 'company_A' });
+    const inactive = await seedDirection('debit');
+    inactive.status = 'forgotten';
+    expect(await readOnlyLookup('debit')).toEqual({ status: 'NOT_FOUND' });
+    expect(adapter.getByType).toHaveBeenLastCalledWith('company_A', 'classification');
+  });
+
   // Test 1: existing company+entity treatment → FOUND
   it('returns FOUND for known entity treatment', async () => {
     const content: ClassificationContent = {

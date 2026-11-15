@@ -179,7 +179,7 @@ export async function resolveKnowledgeSuggestion(
 
   // Step 2: Treatment Lookup
   const keAdapter = createAdapter(prismaClient, (fn) => prismaClient.$transaction(fn));
-  const treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId);
+  const treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId, _direction ?? undefined);
 
   if (treatment.status === 'ERROR') {
     throw new Error(`KE treatment lookup error: ${treatment.reason}`);

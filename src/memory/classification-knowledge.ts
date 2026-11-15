@@ -2419,7 +2419,11 @@ export type TreatmentLookup = TreatmentFound | TreatmentNotFound | TreatmentErro
 /**
  * Look up accounting treatment for a known entity within a tenant.
  *
- * Identity: companyId + entityId = one logical treatment.
+ * Without direction, preserves the legacy companyId + entityId lookup,
+ * including old content and ambiguity. With an explicit direction, first
+ * filters active items to valid stored debit/credit/any directions compatible
+ * via directionsCompatible. Intentional 'any' is compatible with either side;
+ * missing/null/invalid stored directions are not an implicit 'any'.
  *
  * Reads ALL active classification items for the given entityId.
  *   0 matches → NOT_FOUND
@@ -2429,7 +2433,7 @@ export type TreatmentLookup = TreatmentFound | TreatmentNotFound | TreatmentErro
  * The write path (learnFromCorrection) enforces identity on
  * companyId + type + pattern, NOT companyId + entityId. Therefore
  * multiple active MemoryItems per entity IS a valid write state.
- * Any >1 active match is inherently ambiguous — even with identical GL —
+ * Any >1 eligible active match is inherently ambiguous — even with identical GL —
  * because direction, confidence, or identity may differ.
  *
  * Does NOT call AI, read EntityContext, or invoke the rule engine.
@@ -2438,12 +2442,14 @@ export type TreatmentLookup = TreatmentFound | TreatmentNotFound | TreatmentErro
  * @param adapter - MemoryAdapter for data access
  * @param companyId - Tenant scope (mandatory)
  * @param entityId - Entity identity from CompanyKnowledge (mandatory)
+ * @param direction - Optional explicit movement direction; omitted retains legacy behavior
  * @returns TreatmentLookup: FOUND, NOT_FOUND, or ERROR
  */
 export async function lookupTreatment(
   adapter: MemoryAdapter,
   companyId: string,
   entityId: string,
+  direction?: 'debit' | 'credit',
 ): Promise<TreatmentLookup> {
   if (!companyId || typeof companyId !== 'string') {
     return { status: 'ERROR', reason: 'Invalid companyId' };
@@ -2466,6 +2472,12 @@ export async function lookupTreatment(
       try {
         const content = JSON.parse(item.content) as ClassificationContent;
         if (content.entityId === entityId) {
+          if (direction !== undefined) {
+            // Validate before compatibility: absent/invalid legacy data is not 'any'.
+            const storedDirection = content.direction;
+            if (storedDirection !== 'debit' && storedDirection !== 'credit' && storedDirection !== 'any') continue;
+            if (!directionsCompatible(direction, storedDirection)) continue;
+          }
           matches.push({
             content,
             confidence: item.confidence as ConfidenceLevel,

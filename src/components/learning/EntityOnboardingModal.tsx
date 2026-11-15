@@ -51,6 +51,14 @@ interface EntityCandidate {
   directionProfile: { creditPct: number; debitPct: number };
   sampleDescriptions: string[];
   totalAmount?: number;
+  existingRelationship?: { role: string; source: string };
+}
+
+interface SaveOutcome {
+  role: string;
+  ruleCreated: boolean;
+  requiresReview: boolean;
+  warning?: string;
 }
 
 type EntityState = 'pending' | 'ai-loading' | 'suggestion' | 'manual' | 'saving' | 'saved' | 'error';
@@ -218,7 +226,8 @@ export function EntityOnboardingModal({
   const [glAccountsError, setGlAccountsError] = useState<string | null>(null);
 
   const abortControllers = useRef<Record<string, AbortController>>({});
-  const [savedSet, setSavedSet] = useState<Set<string>>(() => new Set());
+  const [saveOutcomes, setSaveOutcomes] = useState<Record<string, SaveOutcome>>({});
+  const savingNames = useRef(new Set<string>());
 
   /* ── Fetch candidates ──────────────────────────────────────────────── */
   useEffect(() => {
@@ -280,13 +289,22 @@ export function EntityOnboardingModal({
       setGlAccountCodes({});
       setGlAccounts([]);
       setAccountCreationFlags({});
-      setSavedSet(new Set());
+      setSaveOutcomes({});
     };
   }, [companyId, isOpen, language, t]);
 
-  const remainingCandidates = candidates.filter(
-    (c) => !savedSet.has(c.canonicalName),
-  );
+  // Saving a relationship or rule does not apply it to these movements.
+  const remainingCandidates = candidates;
+
+  function outcomeMessage(outcome: SaveOutcome) {
+    return t(outcome.requiresReview ? 'learning.relationshipNeedsReview'
+      : outcome.ruleCreated ? 'learning.ruleSavedPending' : 'learning.relationshipSavedPending');
+  }
+
+  function handleSavedAction(name: string, createRule: boolean) {
+    handleEnterManual(name, saveOutcomes[name]?.role);
+    setCreateRuleFlags((prev) => ({ ...prev, [name]: createRule }));
+  }
 
   function accountGuidanceSection(candidate: EntityCandidate) {
     const name = candidate.canonicalName;
@@ -401,6 +419,9 @@ export function EntityOnboardingModal({
     userDescription?: string,
     extra?: { createRule?: boolean; intent?: string; glAccountCode?: string },
   ) {
+    if (savingNames.current.has(name) || getState(name) === 'saved') return;
+    savingNames.current.add(name);
+    const previousState = getState(name);
     setState(name, 'saving');
     setEntityErrors((prev) => ({ ...prev, [name]: '' }));
 
@@ -423,25 +444,30 @@ export function EntityOnboardingModal({
       });
 
       if (res.ok) {
-        setSavedSet((prev) => {
-          const next = new Set(prev);
-          next.add(name);
-          return next;
-        });
+        const result = await res.json();
+        const requiresReview = result.requiresReview === true || Boolean(result.warning)
+          || (extra?.createRule === true && result.ruleCreated !== true);
+        const outcome: SaveOutcome = {
+          role,
+          ruleCreated: result.ruleCreated === true && !requiresReview,
+          requiresReview,
+          ...(typeof result.warning === 'string' ? { warning: result.warning } : {}),
+        };
+        setSaveOutcomes((prev) => ({ ...prev, [name]: outcome }));
         setState(name, 'saved');
-        toast.success(`${name} → ${ROLE_LABELS[role as EntityRole] || role}`);
+        if (requiresReview) toast.warning(outcomeMessage(outcome));
+        else toast.success(outcomeMessage(outcome));
         if (onComplete) onComplete();
-      } else if (res.status === 409) {
-        setEntityErrors((prev) => ({ ...prev, [name]: t('learning.conflictError') }));
-        setState(name, getState(name) === 'manual' ? 'manual' : 'suggestion');
       } else {
-        setEntityErrors((prev) => ({ ...prev, [name]: t('learning.loadError') }));
-        setState(name, getState(name) === 'manual' ? 'manual' : 'suggestion');
+        setEntityErrors((prev) => ({ ...prev, [name]: t(res.status === 409 ? 'learning.conflictError' : 'learning.loadError') }));
+        setState(name, previousState);
       }
     } catch (err) {
       logger.error('Assign error', { name, error: String(err) });
       setEntityErrors((prev) => ({ ...prev, [name]: t('learning.loadError') }));
-      setState(name, getState(name) === 'manual' ? 'manual' : 'suggestion');
+      setState(name, previousState);
+    } finally {
+      savingNames.current.delete(name);
     }
   }
 
@@ -453,8 +479,11 @@ export function EntityOnboardingModal({
 
   /* ── Enter manual mode (State 1 or 3 → State 6) ───────────────────── */
   function handleEnterManual(name: string, prefillRole?: string) {
-    if (prefillRole) {
-      setManualRoles((prev) => ({ ...prev, [name]: prefillRole }));
+    const role = prefillRole || manualRoles[name] || candidates.find((c) => c.canonicalName === name)?.existingRelationship?.role;
+    if (role) {
+      const isBaseRole = ACTOR_ROLES.some((baseRole) => baseRole === role);
+      setManualRoles((prev) => ({ ...prev, [name]: isBaseRole ? role : CUSTOM_ROLE }));
+      if (!isBaseRole) setCustomRoleNames((prev) => ({ ...prev, [name]: role }));
     }
     setState(name, 'manual');
   }
@@ -506,7 +535,7 @@ export function EntityOnboardingModal({
           <DialogTitle className="flex items-center gap-2">
             {t('learning.onboardingTitle')}
             {remainingCandidates.length > 0 && (
-              <span className="text-xs font-normal text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
+              <span data-testid="pending-count" className="text-xs font-normal text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
                 {remainingCandidates.length}
               </span>
             )}
@@ -567,6 +596,16 @@ export function EntityOnboardingModal({
                       </span>
                     </h4>
                   </div>
+
+                  {candidate.existingRelationship && !saveOutcomes[name] && (
+                    <p className="text-xs text-muted-foreground">
+                      {t('learning.recordedRelationship', { role: candidate.existingRelationship.role })}
+                    </p>
+                  )}
+                  <p className="text-xs text-muted-foreground">{t('learning.relationshipConsequence')}</p>
+                  {createRuleFlags[name] && (
+                    <p className="text-xs text-muted-foreground">{t('learning.ruleConsequence')}</p>
+                  )}
 
                   {/* ── Entity error ────────────────────────────────────── */}
                   {entityError && (
@@ -864,11 +903,13 @@ export function EntityOnboardingModal({
                             onChange={(e) => setCustomRoleNames((prev) => ({ ...prev, [name]: e.target.value }))}
                             className="h-8 text-sm"
                           />
+                          {renderAutomationSection(name, t, createRuleFlags, setCreateRuleFlags, intentValues, setIntentValues, glAccountCodes, setGlAccountCodes, glAccounts, glAccountsLoading, glAccountsError)}
                           <div className="flex items-center justify-center gap-2 pt-1">
                             <Button
                               size="sm"
                               className="h-8 text-xs"
-                              disabled={!customName.trim() || customName.trim().length < 2}
+                              disabled={!customName.trim() || customName.trim().length < 2 || accountCreationFlags[name]
+                                || (createRuleFlags[name] === true && (!intentValues[name] || !glAccountCodes[name]))}
                               onClick={() => handleManualAssign(name)}
                             >
                               ✅ {t('learning.suggestionBanner.accept')}
@@ -903,7 +944,7 @@ export function EntityOnboardingModal({
                         size="sm"
                         variant="ghost"
                         className="h-7 text-xs text-muted-foreground"
-                        onClick={() => setState(name, 'pending')}
+                        onClick={() => setState(name, saveOutcomes[name] ? 'saved' : 'pending')}
                       >
                         {t('common.cancel')}
                       </Button>
@@ -923,12 +964,20 @@ export function EntityOnboardingModal({
                   {/* ════════════════════════════════════════════════════════
                       STATE: SAVED
                      ════════════════════════════════════════════════════════ */}
-                  {state === 'saved' && (
-                    <div className="flex items-center gap-2 p-2 text-sm text-green-600 bg-green-50 dark:bg-green-950 border border-green-200 dark:border-green-800 rounded-md">
-                      <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      {t('learning.suggestionBanner.assigned', {
-                        role: ROLE_LABELS[manualRoles[name] as EntityRole] || manualRoles[name] || suggestions[name]?.suggestedRole || '',
-                      })}
+                  {state === 'saved' && saveOutcomes[name] && (
+                    <div className="space-y-2 border rounded-md p-3 text-sm">
+                      <p role="status">{outcomeMessage(saveOutcomes[name])}</p>
+                      <p>{saveOutcomes[name].role}</p>
+                      {saveOutcomes[name].warning && <p role="alert">{saveOutcomes[name].warning}</p>}
+                      <p className="text-xs text-muted-foreground">{t('learning.applicationPending')}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="outline" onClick={() => handleSavedAction(name, false)}>
+                          {t('learning.editRelationship')}
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => handleSavedAction(name, true)}>
+                          {t('learning.createRuleAction')}
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>

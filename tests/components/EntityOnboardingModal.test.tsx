@@ -64,9 +64,7 @@ vi.mock('@/components/ui/select', () => ({
 const tFn = vi.hoisted(() => vi.fn((key: string, params?: Record<string, any>) => {
   const map: Record<string, string> = {
     'learning.onboardingTitle': 'Classify Entities',
-    'learning.onboardingDesc': 'Assign roles to detected entities',
-    'learning.allClassified': 'All entities classified',
-    'learning.noPendingEntities': 'No pending entities',
+
     'learning.title': 'Classify Entities',
     'learning.transactions': '{count} transactions',
     'learning.directionCredit': 'Mostly credits',
@@ -155,7 +153,9 @@ const tFn = vi.hoisted(() => vi.fn((key: string, params?: Record<string, any>) =
     'common.cancel': 'Cancel',
     'settings.aiConfigTab': 'AI Config',
   };
-  let value = map[key] ?? key;
+  let realValue: any = en;
+  for (const part of key.split('.')) realValue = realValue?.[part];
+  let value = map[key] ?? (typeof realValue === 'string' ? realValue : key);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       value = value.replace(`{${k}}`, String(v));
@@ -362,7 +362,7 @@ describe('EntityOnboardingModal', () => {
       expect(mockFetch.mock.calls.filter(([url]) => url.includes('/suggest-role'))).toHaveLength(2);
       expect(mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'))).toHaveLength(0);
       await user.click(screen.getByTestId('accept-suggestion-btn'));
-      await screen.findByText('All entities classified');
+      await screen.findByText('Relationship saved; accounting pending.');
       const saves = mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'));
       expect(saves).toHaveLength(1);
       expect(JSON.parse(saves[0][1].body)).toEqual({
@@ -415,6 +415,110 @@ describe('EntityOnboardingModal', () => {
     });
   });
 
+  describe('accounting remains pending', () => {
+    it.each([
+      { ruleCreated: false, requiresReview: true, warning: 'Review fictitious conflict' },
+      { ruleCreated: false },
+      { ruleCreated: true, warning: 'Review fictitious conflict' },
+    ])('does not claim rule creation for an unconfirmed/review result: %j', async (result) => {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      setupFetch([mixedCandidate], { classifyResponse: { success: true, ...result } });
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByText('MIXED ENTITY');
+      await selectRole(user, 0, 'PROVEEDOR');
+      expect(screen.getByText(en.learning.relationshipConsequence)).toBeInTheDocument();
+      await user.click(screen.getByTestId('create-rule-toggle'));
+      expect(screen.getByText(en.learning.ruleConsequence)).toBeInTheDocument();
+      await user.selectOptions(screen.getByTestId('intent-select'), 'OPERATING_EXPENSE');
+      await user.selectOptions(screen.getByTestId('gl-account-select'), '4010');
+      await user.click(screen.getByRole('button', { name: /Save entity and create rule/i }));
+      await screen.findByText('Relationship saved; rule needs review. Accounting pending.');
+      expect(screen.queryByText('Rule created; accounting pending.')).not.toBeInTheDocument();
+      if (result.warning) expect(screen.getByText(result.warning)).toBeInTheDocument();
+      expect(mockToast.success).not.toHaveBeenCalled();
+      expect(mockToast.warning).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('pending-count')).toHaveTextContent('1');
+      expect(mockFetch.mock.calls.filter(([url, req]) => req?.method === 'POST').map(([url]) => url)).toEqual(['/api/learning/classify-entity']);
+    });
+
+    it('offers deliberate rule creation after saving without automatic saves or application', async () => {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      setupFetch([debitCandidate]);
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByText('DEBIT ENTITY');
+      await selectRole(user, 0, 'PROVEEDOR');
+      await user.click(screen.getByRole('button', { name: /Save entity/i }));
+      await screen.findByText('Relationship saved; accounting pending.');
+      await user.click(screen.getByRole('button', { name: 'Create rule' }));
+      expect(screen.getByTestId('role-select')).toHaveValue('PROVEEDOR');
+      expect(screen.getByTestId('create-rule-toggle')).toBeChecked();
+      expect(screen.getByRole('button', { name: /Save entity and create rule/i })).toBeDisabled();
+      expect(screen.getByTestId('pending-count')).toHaveTextContent('1');
+      expect(mockFetch.mock.calls.filter(([url, req]) => req?.method === 'POST').map(([url]) => url)).toEqual(['/api/learning/classify-entity']);
+    });
+
+    it('retains a custom relationship when deliberately preparing a rule', async () => {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      setupFetch([debitCandidate], { suggestRoleResponse: {
+        suggestedRole: 'PLATAFORMA', confidence: 0.8, explanation: 'Fictitious platform', isNewRole: true,
+      } });
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await user.click(await screen.findByTestId('pre-classify-btn'));
+      await user.click(await screen.findByRole('button', { name: /Use this role/i }));
+      await screen.findByText('Relationship saved; accounting pending.');
+      await user.click(screen.getByRole('button', { name: 'Create rule' }));
+      expect(screen.getByPlaceholderText('Ej: FIDEICOMISO, PLATAFORMA, INVERSOR...')).toHaveValue('PLATAFORMA');
+      expect(screen.getByTestId('create-rule-toggle')).toBeChecked();
+      expect(screen.getByRole('button', { name: /Assign/i })).toBeDisabled();
+      expect(mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'))).toHaveLength(1);
+    });
+
+    it('shows stored relationship as advisory context without confirming identity or saving on open', async () => {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      setupFetch([{ ...mixedCandidate, existingRelationship: { role: 'CLIENTE', source: 'ai' } }]);
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByText('Recorded relationship (name match, review identity): CLIENTE');
+      await user.click(screen.getByTestId('manual-select-btn'));
+      expect(screen.getByTestId('role-select')).toHaveValue('CLIENTE');
+      expect(mockFetch.mock.calls.filter(([url, req]) => req?.method === 'POST')).toHaveLength(0);
+    });
+
+    it.each(['en', 'es'])('uses real %s consequences and eligible-movements empty copy', async (locale) => {
+      vi.useRealTimers();
+      languageState.language = locale;
+      const copy = locale === 'es' ? es.learning : en.learning;
+      expect(copy.relationshipConsequence).toBe(locale === 'es'
+        ? 'Guardar relación conserva el vínculo. No crea una regla ni aplica cambios a movimientos.'
+        : 'Saving a relationship records the link. It does not create a rule or apply changes to movements.');
+      expect(copy.ruleConsequence).toBe(locale === 'es'
+        ? 'Crear regla guarda una automatización para este concepto y cuenta. Aplicar a movimientos es un paso separado; aquí no se aplica.'
+        : 'Creating a rule saves automation for this concept and account. Applying it to movements is a separate step; nothing is applied here.');
+      setupFetch([]);
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByText(locale === 'es' ? 'No hay movimientos elegibles pendientes.' : 'No eligible pending movements.');
+      expect(screen.getByText(copy.noPendingEntities)).toBeInTheDocument();
+      expect(mockFetch.mock.calls.filter(([url, req]) => req?.method === 'POST')).toHaveLength(0);
+    });
+
+    it('keeps manual selections and pending count on save failure', async () => {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      setupFetch([debitCandidate], { classifyStatus: 500 });
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByText('DEBIT ENTITY');
+      await selectRole(user, 0, 'CLIENTE');
+      await user.click(screen.getByRole('button', { name: /Save entity/i }));
+      await screen.findByText('Error loading data');
+      expect(screen.getByTestId('role-select')).toHaveValue('CLIENTE');
+      expect(screen.getByTestId('pending-count')).toHaveTextContent('1');
+      expect(mockToast.success).not.toHaveBeenCalled();
+    });
+  });
+
   describe('account guidance for non-expert users', () => {
     const rentAccount = { id: 'rent', code: '4020', name: 'Ingresos por alquileres', accountType: 'revenue', normalBalance: 'credit', parentId: null, isActive: true };
     const guidance = {
@@ -439,7 +543,7 @@ describe('EntityOnboardingModal', () => {
       const requests = mockFetch.mock.calls.filter(([url]) => url.includes('/suggest-role'));
       expect(requests[0][1].headers).toMatchObject({ 'x-locale': 'en' });
       await user.click(screen.getByTestId('accept-suggestion-btn'));
-      await screen.findByText('All entities classified');
+      await screen.findByText('Relationship saved; accounting pending.');
       const saves = mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'));
       expect(JSON.parse(saves[0][1].body)).toMatchObject({ glAccountCode: '4020', intent: 'RENT_PAYMENT', createRule: false });
     });
@@ -458,7 +562,7 @@ describe('EntityOnboardingModal', () => {
       await user.click(screen.getByRole('button', { name: es.learning.accountGuidance.useSuggested }));
       expect(screen.getByText('Cobro de alquiler')).toBeInTheDocument();
       await user.click(screen.getByTestId('accept-suggestion-btn'));
-      await screen.findByText(es.learning.allClassified);
+      await screen.findByText('Relación guardada; contabilidad pendiente.');
       for (const [, req] of mockFetch.mock.calls.filter(([url]) => url.includes('/suggest-role') || url.includes('/classify-entity'))) {
         expect(req.headers).toMatchObject({ 'x-locale': 'es' });
       }
@@ -474,7 +578,7 @@ describe('EntityOnboardingModal', () => {
       await user.click(await screen.findByTestId('pre-classify-btn'));
       await user.selectOptions(await screen.findByTestId('guidance-account-select'), '4030');
       await user.click(screen.getByTestId('accept-suggestion-btn'));
-      await screen.findByText('All entities classified');
+      await screen.findByText('Relationship saved; accounting pending.');
       const saves = mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'));
       expect(JSON.parse(saves[0][1].body)).toMatchObject({ glAccountCode: '4030', createRule: false });
       expect(mockFetch.mock.calls.filter(([url, req]) => url.includes('/api/accounts') && req?.method === 'POST')).toHaveLength(0);
@@ -712,10 +816,9 @@ describe('EntityOnboardingModal', () => {
       });
       await user.click(screen.getByRole('button', { name: /assign/i }));
 
-      await waitFor(() => {
-        expect(screen.getByText('All entities classified')).toBeInTheDocument();
-      });
-      expect(screen.getByText('No pending entities')).toBeInTheDocument();
+      await screen.findByText('Relationship saved; accounting pending.');
+      expect(screen.getByText('DEBIT ENTITY')).toBeInTheDocument();
+      expect(screen.queryByText('No pending entities')).not.toBeInTheDocument();
     });
 
     it('FR-6: clicking "Edit role manually" allows selecting a different role', async () => {
@@ -1020,14 +1123,12 @@ describe('EntityOnboardingModal', () => {
 
       await user.click(screen.getByRole('button', { name: /Save entity/i }));
 
-      await waitFor(() => {
-        expect(screen.getByText('All entities classified')).toBeInTheDocument();
-      });
+      await screen.findByText('Relationship saved; accounting pending.');
     });
 
     it('success ON saves entity and creates rule', async () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      setupFetch([debitCandidate]);
+      setupFetch([debitCandidate], { classifyResponse: { success: true, ruleCreated: true } });
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
 
       await waitFor(() => {
@@ -1044,9 +1145,10 @@ describe('EntityOnboardingModal', () => {
 
       await user.click(screen.getByRole('button', { name: /Save entity and create rule/i }));
 
-      await waitFor(() => {
-        expect(screen.getByText('All entities classified')).toBeInTheDocument();
-      });
+      await screen.findByText('Rule created; accounting pending.');
+      expect(screen.getByText('DEBIT ENTITY')).toBeInTheDocument();
+      expect(screen.getByTestId('pending-count')).toHaveTextContent('1');
+      expect(mockFetch.mock.calls.filter(([url]) => /apply|simulate/.test(url))).toHaveLength(0);
     });
 
     it('FR-7: existing-role suggestion button is disabled when toggle ON without intent/account', async () => {
@@ -1119,8 +1221,8 @@ describe('EntityOnboardingModal', () => {
     });
   });
 
-  describe('E1 — saved entities leave candidates and reset on reopen', () => {
-    it('after saving a candidate it is removed, no duplicate HTTP save, and reopen resets', async () => {
+  describe('E1 — saved relationships retain pending candidates and reset on reopen', () => {
+    it('after saving a candidate it remains pending, no duplicate HTTP save, and reopen resets', async () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       setupFetch([debitCandidate]);
       const { rerender } = render(
@@ -1136,14 +1238,14 @@ describe('EntityOnboardingModal', () => {
       // 2) successful save
       await selectRole(user, 0, 'PROVEEDOR');
       await user.click(screen.getByRole('button', { name: /Save entity/i }));
-      await waitFor(() => {
-        expect(screen.getByText('All entities classified')).toBeInTheDocument();
-      });
+      await screen.findByText('Relationship saved; accounting pending.');
+      expect(screen.getByText('DEBIT ENTITY')).toBeInTheDocument();
+      expect(screen.getByTestId('pending-count')).toHaveTextContent('1');
 
-      // 3) candidate disappears from remaining candidates (no pending save affordance)
+      // 3) no repeated save affordance until a deliberate new action
       expect(screen.queryByTestId('manual-select-btn')).not.toBeInTheDocument();
 
-      // 4) the same candidate was POSTed exactly once (no duplicate HTTP save) together with the removal
+      // 4) the same candidate was POSTed exactly once (no duplicate HTTP save)
       const classifyCalls = mockFetch.mock.calls.filter(
         ([u, r]) =>
           typeof u === 'string' &&
@@ -1152,7 +1254,7 @@ describe('EntityOnboardingModal', () => {
       );
       expect(classifyCalls).toHaveLength(1);
 
-      // 5) close and reopen resets the saved set so the candidate is offered again
+      // 5) close and reopen reloads eligible pending candidates
       rerender(<EntityOnboardingModal isOpen={false} onClose={vi.fn()} companyId="comp_1" />);
       rerender(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
       await waitFor(() => {
@@ -1171,9 +1273,13 @@ describe('EntityOnboardingModal', () => {
       });
       await selectRole(user, 0, 'PROVEEDOR');
       await user.click(screen.getByRole('button', { name: /Save entity/i }));
-      await waitFor(() => {
-        expect(screen.getByText('All entities classified')).toBeInTheDocument();
-      });
+      await screen.findByText('Relationship saved; accounting pending.');
+      expect(screen.queryByRole('button', { name: /Save entity/i })).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Edit relationship' }));
+      expect(screen.getByTestId('role-select')).toHaveValue('PROVEEDOR');
+      expect(screen.getByTestId('create-rule-toggle')).not.toBeChecked();
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      await screen.findByText('Relationship saved; accounting pending.');
 
       const classifyCalls = mockFetch.mock.calls.filter(
         ([u, r]) =>

@@ -17,6 +17,7 @@ export default defineConfig({
     fileParallelism: false,
     include: [
       'tests/api/suggest-role-refresh.test.ts',
+      'tests/api/smart-classify-pending.test.ts',
       'tests/components/EntityOnboardingModal.test.tsx',
       'tests/components/batch-otro-classification.test.tsx',
     ],

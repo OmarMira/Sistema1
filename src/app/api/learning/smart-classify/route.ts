@@ -44,49 +44,43 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
     const config = loadConfig();
     const candidates = clusterByBehavior(rawTransactions, config);
 
-    // ── Filter out entities already classified ──
-    // Check EntityContext (onboarding modal) and CompanyKnowledge (CK page) independently.
-    // If one table is missing or errors, the other still works.
-    let filtered = candidates;
+    // Relationship context is advisory, never evidence that movements are resolved.
+    // Keep the existing exact normalized-name lookup; do not infer confirmed identity.
+    const relationships = new Map<string, { role: string; source: string }>();
     try {
-      const classifiedPatterns = new Set<string>();
-
-      // Query EntityContext (always exists)
       const entityContexts = await db.entityContext.findMany({
         where: { companyId },
-        select: { pattern: true },
+        select: { pattern: true, role: true, source: true },
       });
       for (const ctx of entityContexts) {
-        classifiedPatterns.add(normalizeForComparison(ctx.pattern));
+        relationships.set(normalizeForComparison(ctx.pattern), { role: ctx.role, source: ctx.source });
       }
-
-      // Query CompanyKnowledge (may not exist in all environments)
-      try {
-        const knowledgeEntries = await db.companyKnowledge.findMany({
-          where: { companyId, status: 'active' },
-          select: { canonicalName: true, aliases: true },
-        });
-        for (const e of knowledgeEntries) {
-          classifiedPatterns.add(normalizeForComparison(e.canonicalName));
-          for (const alias of e.aliases ?? []) {
-            classifiedPatterns.add(normalizeForComparison(alias));
-          }
-        }
-      } catch {
-        // CompanyKnowledge table may not exist — skip silently
-      }
-
-      filtered = candidates.filter((c) => {
-        const normalized = normalizeForComparison(c.canonicalName);
-        return !classifiedPatterns.has(normalized);
-      });
-    } catch (filterError) {
-      logger.warn('SMART_CLASSIFY_FILTER_ERROR', {
-        error: filterError instanceof Error ? filterError.message : String(filterError),
-      });
+    } catch (error) {
+      logger.warn('SMART_CLASSIFY_CONTEXT_ERROR', { error: String(error) });
     }
 
-    return NextResponse.json({ data: filtered });
+    try {
+      const knowledgeEntries = await db.companyKnowledge.findMany({
+        where: { companyId, status: 'active' },
+        select: { canonicalName: true, aliases: true, relationship: true, source: true },
+      });
+      for (const entry of knowledgeEntries) {
+        if (!entry.relationship) continue;
+        for (const name of [entry.canonicalName, ...(entry.aliases ?? [])]) {
+          const key = normalizeForComparison(name);
+          if (!relationships.has(key)) {
+            relationships.set(key, { role: entry.relationship, source: entry.source });
+          }
+        }
+      }
+    } catch {
+      // CompanyKnowledge may not exist. Missing context must not hide pending work.
+    }
+
+    return NextResponse.json({ data: candidates.map((candidate) => {
+      const existingRelationship = relationships.get(normalizeForComparison(candidate.canonicalName));
+      return existingRelationship ? { ...candidate, existingRelationship } : candidate;
+    }) });
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : 'Internal server error';
     logger.error('SMART_CLASSIFY_ERROR', { error: msg });

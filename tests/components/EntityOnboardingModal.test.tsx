@@ -415,6 +415,58 @@ describe('EntityOnboardingModal', () => {
     });
   });
 
+  describe('direction-scoped rule saves', () => {
+    it.each(['debit', 'credit'])('requires explicit %s for a 90%% profile and resets on reopen', async (direction) => {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      setupFetch([debitCandidate], { classifyResponse: { success: true, ruleCreated: true } });
+      const { rerender } = render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByText('DEBIT ENTITY');
+      await selectRole(user, 0, 'PROVEEDOR');
+      await user.click(screen.getByTestId('create-rule-toggle'));
+      await user.selectOptions(screen.getByTestId('intent-select'), 'OPERATING_EXPENSE');
+      await user.selectOptions(screen.getByTestId('gl-account-select'), '4010');
+      const save = screen.getByRole('button', { name: /Save entity and create rule/i });
+      expect(save).toBeDisabled();
+      expect(mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'))).toHaveLength(0);
+      await user.selectOptions(screen.getByTestId('rule-direction-select'), direction);
+      await user.click(save);
+      await screen.findByText('Rule created; accounting pending.');
+      const saves = mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'));
+      expect(saves).toHaveLength(1);
+      expect(JSON.parse(saves[0][1].body)).toMatchObject({ transactionDirection: direction, intent: 'OPERATING_EXPENSE', glAccountCode: '4010', createRule: true });
+      expect(mockFetch.mock.calls.filter(([url]) => /apply|simulate/.test(url))).toHaveLength(0);
+      rerender(<EntityOnboardingModal isOpen={false} onClose={vi.fn()} companyId="comp_1" />);
+      rerender(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByTestId('manual-select-btn');
+      await selectRole(user, 0, 'PROVEEDOR');
+      await user.click(screen.getByTestId('create-rule-toggle'));
+      expect(screen.getByTestId('rule-direction-select')).toHaveValue('');
+    });
+    it.each(['debit', 'credit'])('prefills only a wholly known %s profile', async (direction) => {
+      vi.useRealTimers();
+      const user = userEvent.setup();
+      setupFetch([{ ...debitCandidate, directionProfile: { debitPct: direction === 'debit' ? 1 : 0, creditPct: direction === 'credit' ? 1 : 0 } }]);
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByText('DEBIT ENTITY');
+      await selectRole(user, 0, 'PROVEEDOR');
+      await user.click(screen.getByTestId('create-rule-toggle'));
+      expect(screen.getByTestId('rule-direction-select')).toHaveValue(direction);
+    });
+    it('leaves unknown profile unselected with localized scope guidance', async () => {
+      vi.useRealTimers();
+      languageState.language = 'es';
+      const user = userEvent.setup();
+      setupFetch([{ ...mixedCandidate, directionProfile: { creditPct: 0, debitPct: 0 } }]);
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await screen.findByText('MIXED ENTITY');
+      await selectRole(user, 0, 'PROVEEDOR');
+      await user.click(screen.getByTestId('create-rule-toggle'));
+      expect(screen.getByTestId('rule-direction-select')).toHaveValue('');
+      expect(screen.getByText(es.learning.ruleDirectionScope)).toBeInTheDocument();
+    });
+  });
+
   describe('accounting remains pending', () => {
     it.each([
       { ruleCreated: false, requiresReview: true, warning: 'Review fictitious conflict' },
@@ -430,6 +482,7 @@ describe('EntityOnboardingModal', () => {
       expect(screen.getByText(en.learning.relationshipConsequence)).toBeInTheDocument();
       await user.click(screen.getByTestId('create-rule-toggle'));
       expect(screen.getByText(en.learning.ruleConsequence)).toBeInTheDocument();
+      await user.selectOptions(screen.getByTestId('rule-direction-select'), 'debit');
       await user.selectOptions(screen.getByTestId('intent-select'), 'OPERATING_EXPENSE');
       await user.selectOptions(screen.getByTestId('gl-account-select'), '4010');
       await user.click(screen.getByRole('button', { name: /Save entity and create rule/i }));
@@ -1016,6 +1069,7 @@ describe('EntityOnboardingModal', () => {
       const intentSelect = screen.getByTestId('intent-select');
       await user.selectOptions(intentSelect, 'OPERATING_EXPENSE');
 
+      await user.selectOptions(screen.getByTestId('rule-direction-select'), 'debit');
       const glSelect = screen.getByTestId('gl-account-select');
       await user.selectOptions(glSelect, '4010');
 
@@ -1047,6 +1101,7 @@ describe('EntityOnboardingModal', () => {
       const toggle = screen.getByTestId<HTMLInputElement>('create-rule-toggle');
       await user.click(toggle);
 
+      await user.selectOptions(screen.getByTestId('rule-direction-select'), 'debit');
       await user.selectOptions(screen.getByTestId('intent-select'), 'LOAN_PAYMENT');
       await user.selectOptions(screen.getByTestId('gl-account-select'), '4010');
 
@@ -1095,7 +1150,7 @@ describe('EntityOnboardingModal', () => {
 
       const toggle = screen.getByTestId<HTMLInputElement>('create-rule-toggle');
       await user.click(toggle);
-
+      await user.selectOptions(screen.getByTestId('rule-direction-select'), 'debit');
       await user.selectOptions(screen.getByTestId('intent-select'), 'OPERATING_EXPENSE');
       await user.selectOptions(screen.getByTestId('gl-account-select'), '4010');
 
@@ -1139,7 +1194,7 @@ describe('EntityOnboardingModal', () => {
 
       const toggle = screen.getByTestId<HTMLInputElement>('create-rule-toggle');
       await user.click(toggle);
-
+      await user.selectOptions(screen.getByTestId('rule-direction-select'), 'debit');
       await user.selectOptions(screen.getByTestId('intent-select'), 'OPERATING_EXPENSE');
       await user.selectOptions(screen.getByTestId('gl-account-select'), '4010');
 

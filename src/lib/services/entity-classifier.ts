@@ -166,6 +166,13 @@ export async function classifyEntity(
 ): Promise<{ context: EntityContext; warning?: string }> {
   const { companyId, pattern, role, roles, glAccountCode, source, userId, transactionDirection, userDescription, intent, autoAssign, createRule } = input;
   const decidedToCreate = createRule === true;
+  // Match the downstream autoAssign truthiness boundary before any writes.
+  const automaticOperation = decidedToCreate || Boolean(autoAssign);
+  const direction = transactionDirection === 'debit' || transactionDirection === 'credit'
+    ? transactionDirection : undefined;
+  if (automaticOperation && !direction) {
+    throw new ValidationError('Movement direction must be debit or credit.');
+  }
   const finalRole = role ?? 'OTRO';
   const finalRoles = roles?.length ? roles : undefined;
   const trimmedUserDescription = typeof userDescription === 'string' ? userDescription.trim() : userDescription;
@@ -204,10 +211,8 @@ export async function classifyEntity(
       ...(autoAssign ? { autoAssignedAt: new Date() } : {}),
     }, tx);
 
-    const direction = await computeDirectionProfile(companyId, pattern);
-
     let warning: string | undefined;
-    if (decidedToCreate || autoAssign) {
+    if (automaticOperation && direction) {
       if (intent && glAccountId) {
         const result = await autoCreateRule(companyId, { entityContextId: context.id, pattern, glAccountId }, direction, intent, tx);
         warning = result.warning;

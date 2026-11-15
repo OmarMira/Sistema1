@@ -28,6 +28,10 @@ vi.mock('@/lib/logger', () => ({
   logger: { info: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock('@/memory/classification-knowledge', () => ({
+  createAdapter: vi.fn(), recordEntityRoleKnowledge: vi.fn().mockResolvedValue({ status: 'OK' }),
+}));
+
 // ─── Imports after mocks ──────────────────────────────────────────────
 
 import { db } from '@/lib/db';
@@ -247,6 +251,7 @@ describe('classifyEntity()', () => {
         glAccountCode: '9999',
         intent: 'OPERATING_EXPENSE',
         createRule: true,
+        transactionDirection: 'debit',
       }),
     ).rejects.toThrow(ValidationError);
 
@@ -289,6 +294,7 @@ describe('classifyEntity()', () => {
       intent: 'OPERATING_EXPENSE', // Different intent!
       glAccountCode: '5000',
       createRule: true,
+      transactionDirection: 'debit',
     });
 
     // Should create a NEW rule!
@@ -304,7 +310,7 @@ describe('classifyEntity()', () => {
         id: 'rule-loan',
         entityContextId: 'ctx-1',
         intent: 'LOAN_PAYMENT',
-        transactionDirection: 'any', // default direction for mock
+        transactionDirection: 'debit', // explicit direction-specific signature
         conditionValue: 'toyota',
         glAccountId: 'gl-old-loan', // different account!
         isActive: true,
@@ -329,6 +335,7 @@ describe('classifyEntity()', () => {
         intent: 'LOAN_PAYMENT',
         glAccountCode: '2040',
         createRule: true,
+        transactionDirection: 'debit',
       })
     ).rejects.toThrow(ConflictError);
   });
@@ -361,7 +368,7 @@ describe('classifyEntity()', () => {
     const result = await autoCreateRule(
       'comp-1',
       {
-        id: 'ctx-1',
+        entityContextId: 'ctx-1',
         pattern: 'TOYOTA',
         glAccountId: 'gl-001',
         conditions: [
@@ -376,6 +383,57 @@ describe('classifyEntity()', () => {
 
     expect(mockCreate).not.toHaveBeenCalled();
     expect(result.warning).toBeUndefined();
+  });
+});
+
+describe('explicit automatic-accounting direction', () => {
+  const rule = { findMany: vi.fn(), create: vi.fn(), update: vi.fn() };
+  const request = { companyId: 'fictional-co', pattern: 'Fictional', role: 'PROVEEDOR', intent: 'OPERATING_EXPENSE' as const, glAccountCode: '5010' };
+  beforeEach(() => {
+    vi.clearAllMocks();
+    rule.findMany.mockResolvedValue([]);
+    mockDb.glAccount.findFirst.mockResolvedValue({ id: 'fictional-gl' });
+    mockDb.$transaction.mockImplementation(async (fn: Function) => fn({ bankRule: rule }));
+    vi.mocked(saveContext).mockResolvedValue({ id: 'fictional-context' } as never);
+  });
+  it.each([
+    ['debit', [100, 100, 100, 100, -10], false],
+    ['credit', [-100, 100], false],
+    ['debit', [], true],
+    ['credit', [], true],
+  ] as const)('persists %s and its GL side regardless of history %j (autoAssign=%s)', async (direction, history, autoAssign) => {
+    mockDb.bankTransaction.findMany.mockResolvedValue(history.map((amount) => ({ amount })));
+    await classifyEntity({ ...request, transactionDirection: direction, createRule: !autoAssign, autoAssign });
+    expect(saveContext).toHaveBeenCalledWith(expect.objectContaining({ transactionDirection: direction }), expect.anything());
+    expect(rule.create).toHaveBeenCalledTimes(1);
+    const data = rule.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ companyId: request.companyId, transactionDirection: direction, glAccountId: 'fictional-gl', [`${direction}GlAccountId`]: 'fictional-gl' });
+    expect(data[direction === 'debit' ? 'creditGlAccountId' : 'debitGlAccountId']).toBeUndefined();
+  });
+  it.each([undefined, null, 'any', 'mixed', ''])('rejects %j before any automatic-operation writes', async (transactionDirection) => {
+    for (const flags of [{ createRule: true }, { autoAssign: true }, { autoAssign: 'true' as never }]) {
+      await expect(classifyEntity({ ...request, ...flags, transactionDirection })).rejects.toThrow(ValidationError);
+    }
+    expect(saveContext).not.toHaveBeenCalled();
+    expect(mockDb.$transaction).not.toHaveBeenCalled();
+    expect(rule.findMany).not.toHaveBeenCalled();
+    expect(rule.create).not.toHaveBeenCalled();
+    expect(rule.update).not.toHaveBeenCalled();
+  });
+  it('reactivates only the explicit direction signature and its GL side', async () => {
+    rule.findMany.mockResolvedValue([
+      { id: 'opposite', intent: request.intent, transactionDirection: 'credit', isActive: true, glAccountId: 'other' },
+      { id: 'same', intent: request.intent, transactionDirection: 'debit', isActive: false, glAccountId: 'old' },
+    ]);
+    await classifyEntity({ ...request, createRule: true, transactionDirection: 'debit' });
+    expect(rule.create).not.toHaveBeenCalled();
+    expect(rule.update).toHaveBeenCalledExactlyOnceWith({ where: { id: 'same' }, data: { isActive: true, glAccountId: 'fictional-gl', debitGlAccountId: 'fictional-gl' } });
+  });
+  it('preserves relationship-only contextual saves without direction', async () => {
+    await classifyEntity(request);
+    expect(saveContext).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ glAccountId: 'fictional-gl', role: 'PROVEEDOR' }), expect.anything());
+    expect(rule.create).not.toHaveBeenCalled();
+    expect(rule.update).not.toHaveBeenCalled();
   });
 });
 

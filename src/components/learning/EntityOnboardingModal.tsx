@@ -219,6 +219,15 @@ export function EntityOnboardingModal({
   const [intentValues, setIntentValues] = useState<Record<string, string>>({});
   // Per-entity selected GL account code
   const [glAccountCodes, setGlAccountCodes] = useState<Record<string, string>>({});
+  const [ruleDirections, setRuleDirections] = useState<Record<string, string>>({});
+
+  function ruleDirection(name: string): string {
+    if (ruleDirections[name] !== undefined) return ruleDirections[name];
+    const profile = candidates.find((candidate) => candidate.canonicalName === name)?.directionProfile;
+    if (profile?.debitPct === 1 && profile.creditPct === 0) return 'debit';
+    if (profile?.creditPct === 1 && profile.debitPct === 0) return 'credit';
+    return '';
+  }
   // Shared GL accounts list
   const [glAccounts, setGlAccounts] = useState<GuidanceAccount[]>([]);
   const [accountCreationFlags, setAccountCreationFlags] = useState<Record<string, boolean>>({});
@@ -287,6 +296,7 @@ export function EntityOnboardingModal({
       setCreateRuleFlags({});
       setIntentValues({});
       setGlAccountCodes({});
+      setRuleDirections({});
       setGlAccounts([]);
       setAccountCreationFlags({});
       setSaveOutcomes({});
@@ -420,6 +430,8 @@ export function EntityOnboardingModal({
     extra?: { createRule?: boolean; intent?: string; glAccountCode?: string },
   ) {
     if (savingNames.current.has(name) || getState(name) === 'saved') return;
+    const direction = ruleDirection(name);
+    if (extra?.createRule && direction !== 'debit' && direction !== 'credit') return;
     savingNames.current.add(name);
     const previousState = getState(name);
     setState(name, 'saving');
@@ -432,6 +444,7 @@ export function EntityOnboardingModal({
         userInput: name,
         role,
         createRule: extra?.createRule ?? false,
+        ...(extra?.createRule ? { transactionDirection: direction } : {}),
         ...((userDescription || descriptions[name]?.trim()) ? { userDescription: userDescription || descriptions[name]?.trim() } : {}),
         ...(extra?.intent ? { intent: extra.intent } : {}),
         ...(extra?.glAccountCode ? { glAccountCode: extra.glAccountCode } : {}),
@@ -607,6 +620,22 @@ export function EntityOnboardingModal({
                     <p className="text-xs text-muted-foreground">{t('learning.ruleConsequence')}</p>
                   )}
 
+                  {(state === 'manual' || state === 'suggestion') && createRuleFlags[name] && (
+                    <div className="space-y-1">
+                      <Label htmlFor={`rule-direction-${candidate.id}`}>{t('learning.ruleDirectionLabel')}</Label>
+                      <Select value={ruleDirection(name)} onValueChange={(value) => setRuleDirections((prev) => ({ ...prev, [name]: value }))}>
+                        <SelectTrigger id={`rule-direction-${candidate.id}`} data-testid="rule-direction-select">
+                          <SelectValue placeholder={t('learning.ruleDirectionLabel')} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="debit">{t('learning.ruleDirectionDebit')}</SelectItem>
+                          <SelectItem value="credit">{t('learning.ruleDirectionCredit')}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">{t('learning.ruleDirectionScope')}</p>
+                    </div>
+                  )}
+
                   {/* ── Entity error ────────────────────────────────────── */}
                   {entityError && (
                     <div className="flex items-start gap-2 p-2.5 text-sm text-amber-700 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded-md">
@@ -703,7 +732,7 @@ export function EntityOnboardingModal({
                               className="h-8 text-sm"
                               disabled={
                                 accountCreationFlags[name] || (createRuleFlags[name] ?? false) &&
-                                (!intentValues[name] || !glAccountCodes[name])
+                                (!intentValues[name] || !glAccountCodes[name] || !ruleDirection(name))
                               }
                               onClick={() => handleAssign(name, suggestion.suggestedRole, undefined, {
                                 createRule: createRuleFlags[name],
@@ -760,7 +789,7 @@ export function EntityOnboardingModal({
                               data-testid="accept-suggestion-btn"
                               disabled={
                                 accountCreationFlags[name] || (createRuleFlags[name] ?? false) &&
-                                (!intentValues[name] || !glAccountCodes[name])
+                                (!intentValues[name] || !glAccountCodes[name] || !ruleDirection(name))
                               }
                               onClick={() => handleAssign(name, suggestion.suggestedRole, undefined, {
                                 createRule: createRuleFlags[name],
@@ -909,7 +938,7 @@ export function EntityOnboardingModal({
                               size="sm"
                               className="h-8 text-xs"
                               disabled={!customName.trim() || customName.trim().length < 2 || accountCreationFlags[name]
-                                || (createRuleFlags[name] === true && (!intentValues[name] || !glAccountCodes[name]))}
+                                || (createRuleFlags[name] === true && (!intentValues[name] || !glAccountCodes[name] || !ruleDirection(name)))}
                               onClick={() => handleManualAssign(name)}
                             >
                               ✅ {t('learning.suggestionBanner.accept')}
@@ -928,7 +957,7 @@ export function EntityOnboardingModal({
                             className="h-8 text-sm"
                             disabled={
                               accountCreationFlags[name] || (createRuleFlags[name] ?? false) &&
-                              (!intentValues[name] || !glAccountCodes[name])
+                              (!intentValues[name] || !glAccountCodes[name] || !ruleDirection(name))
                             }
                             onClick={() => handleManualAssign(name)}
                           >

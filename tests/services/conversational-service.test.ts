@@ -22,6 +22,10 @@ vi.mock('@/lib/services/audit-service', () => ({
   safeAuditLog: vi.fn().mockResolvedValue(undefined),
 }));
 
+vi.mock('@/lib/services/entity-context-service', () => ({ findContext: vi.fn().mockResolvedValue(null) }));
+vi.mock('@/lib/ai-config', () => ({ getAiConfig: vi.fn().mockResolvedValue({}) }));
+vi.mock('@/lib/ai-quota', () => ({ assertAiCallAllowed: vi.fn(), recordAiTokenUsage: vi.fn(), extractTotalTokens: () => 0 }));
+
 vi.mock('@/lib/logger', () => ({
   logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
@@ -51,7 +55,7 @@ describe('parseConversationalContext — engine-based flow (real engine)', () =>
     const result = await parseConversationalContext(
       'company-1',
       'gasto de materiales',
-      'compra de materiales para oficina',
+      'compra de materiales para oficina', undefined, undefined, undefined, 'debit',
     );
 
     expect(db.glAccount.findFirst).toHaveBeenCalled();
@@ -72,7 +76,7 @@ describe('parseConversationalContext — engine-based flow (real engine)', () =>
     const result = await parseConversationalContext(
       'company-1',
       'gasto de oficina',
-      'compra de suministros',
+      'compra de suministros', undefined, undefined, undefined, 'debit',
     );
 
     expect(result.glAccountCode).toBe('5000');
@@ -91,7 +95,7 @@ describe('parseConversationalContext — engine-based flow (real engine)', () =>
     const result = await parseConversationalContext(
       'company-1',
       'gasto de oficina',
-      'compra de suministros',
+      'compra de suministros', undefined, undefined, undefined, 'debit',
     );
 
     expect(result).toHaveProperty('role');
@@ -399,7 +403,7 @@ describe('parseConversationalContext — exact confidence semantics (KE-EVOL-003
   it('T18: exact certain → KE GL assigned, no AI, normal disclosure', async () => {
     setupKeLookup('certain');
 
-    const result = await parseConversationalContext('comp_1', 'ke entity', 'compra');
+    const result = await parseConversationalContext('comp_1', 'ke entity', 'compra', undefined, undefined, undefined, 'debit');
 
     expect(result.glAccountId).toBe('gl-ke');
     expect(result.glAccountCode).toBe('7777');
@@ -413,7 +417,7 @@ describe('parseConversationalContext — exact confidence semantics (KE-EVOL-003
   it('T19: exact tentative → KE GL assigned, no AI, tentative disclosure', async () => {
     setupKeLookup('tentative');
 
-    const result = await parseConversationalContext('comp_1', 'ke entity', 'compra');
+    const result = await parseConversationalContext('comp_1', 'ke entity', 'compra', undefined, undefined, undefined, 'debit');
 
     expect(result.glAccountId).toBe('gl-ke');
     expect(result.glAccountCode).toBe('7777');
@@ -427,7 +431,7 @@ describe('parseConversationalContext — exact confidence semantics (KE-EVOL-003
   it('T20: exact uncertain → no KE decision, fallback continues with disclosure', async () => {
     setupKeLookup('uncertain');
 
-    const result = await parseConversationalContext('comp_1', 'zxqwmklp acbd', 'qbrxzn wyvkm pld');
+    const result = await parseConversationalContext('comp_1', 'zxqwmklp acbd', 'qbrxzn wyvkm pld', undefined, undefined, undefined, 'debit');
 
     // The questioned KE GL was NOT presented as a decision
     expect(result.glAccountId).not.toBe('gl-ke');
@@ -444,7 +448,7 @@ describe('parseConversationalContext — exact confidence semantics (KE-EVOL-003
   it('T21: exact uncertain never presented as 0.95/high', async () => {
     setupKeLookup('uncertain');
 
-    const result = await parseConversationalContext('comp_1', 'zxqwmklp acbd', 'qbrxzn wyvkm pld');
+    const result = await parseConversationalContext('comp_1', 'zxqwmklp acbd', 'qbrxzn wyvkm pld', undefined, undefined, undefined, 'debit');
 
     const presentedAsAuthoritative = result.glAccountId === 'gl-ke' && result.confidence === 0.95 && result.confidenceLabel === 'high';
     expect(presentedAsAuthoritative).toBe(false);
@@ -454,7 +458,7 @@ describe('parseConversationalContext — exact confidence semantics (KE-EVOL-003
   it('T22: questioned exact treatment stays observable in the result disclosure', async () => {
     setupKeLookup('uncertain');
 
-    const result = await parseConversationalContext('comp_1', 'ke entity', 'compra');
+    const result = await parseConversationalContext('comp_1', 'ke entity', 'compra', undefined, undefined, undefined, 'debit');
 
     expect(result.uncertaintyReasons.join(' ')).toContain('mem_questioned');
     expect(result.uncertaintyReasons.join(' ')).toContain('gl-ke');

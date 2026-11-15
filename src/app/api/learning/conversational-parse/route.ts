@@ -7,7 +7,7 @@ import { safeAuditLog } from '@/lib/services/audit-service';
 import { logger } from '@/lib/logger';
 import { readJsonConfig, fileExists } from '@/lib/config-loader';
 import { db } from '@/lib/db';
-import { conversationalParseSchema } from '@/lib/validations/conversational-parse';
+import { conversationalParseSchema, movementDirectionSchema } from '@/lib/validations/conversational-parse';
 import { serverT } from '@/lib/server-i18n';
 
 // ── POST /api/learning/conversational-parse ──────────────────────
@@ -20,11 +20,15 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
 
   try {
     const raw = await request.json();
+    if (raw.transactionDirection !== undefined && !movementDirectionSchema.safeParse(raw.transactionDirection).success) {
+      return NextResponse.json({ error: serverT(locale, 'learning.movementDirectionInvalid') }, { status: 400 });
+    }
     const parsed = conversationalParseSchema.safeParse(raw);
 
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.issues.map((i) => i.message).join('; ') },
+        { error: parsed.error.issues.map((i) => i.path[0] === 'directionProfile'
+          ? serverT(locale, 'learning.movementProfileInvalid') : i.message).join('; ') },
         { status: 400 },
       );
     }
@@ -32,14 +36,13 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     const { pattern, directionProfile } = parsed.data;
     const userInput = (parsed.data.userInput || parsed.data.userAnswer)!.trim();
 
-    // Derive direction from profile for heuristic fallback
-    const threshold = 0.9;
-    const direction: 'debit' | 'credit' | undefined =
-      directionProfile.creditPct >= threshold
-        ? 'credit'
-        : directionProfile.debitPct >= threshold
-          ? 'debit'
-          : undefined;
+    // Dominance is not a movement fact. Only an explicit selection or a
+    // wholly one-direction valid profile can scope the account proposal.
+    const direction = parsed.data.transactionDirection ?? (
+      directionProfile.creditPct === 1 && directionProfile.debitPct === 0 ? 'credit'
+        : directionProfile.debitPct === 1 && directionProfile.creditPct === 0 ? 'debit'
+          : undefined
+    );
 
     // Ejecutar el parser (con userId para auditoría de respuesta IA externa)
     const result = await parseConversationalContext(
@@ -53,9 +56,12 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       locale,
     );
 
+    // Clarification is a read-only pending result, not a classified context.
+    if (!direction) return NextResponse.json({ success: true, data: result });
+
     // ─── VALIDACIÓN CRÍTICA DE DIRECCIONALIDAD (EXTERNALIZADA) ───
-    const creditPct = directionProfile.creditPct;
-    const debitPct = directionProfile.debitPct;
+    const creditPct = parsed.data.transactionDirection ? Number(direction === 'credit') : directionProfile.creditPct;
+    const debitPct = parsed.data.transactionDirection ? Number(direction === 'debit') : directionProfile.debitPct;
 
     // Look up accountType from DB instead of inferring from code prefix
     let suggestedAccountType: string | undefined;

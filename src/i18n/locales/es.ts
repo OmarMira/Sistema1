@@ -1516,6 +1516,9 @@ const es = {
     aiRequestFailed: 'El servicio de IA no respondió. Intentá de nuevo.',
     aiInvalidData: 'La IA devolvió datos inesperados. Intentá de nuevo.',
     aiUnexpectedError: 'Ocurrió un error inesperado. Intentá de nuevo.',
+    movementDirectionRequired: 'Seleccioná débito o crédito para este movimiento y aportá su contexto antes de proponer una cuenta.',
+    movementDirectionInvalid: 'La dirección del movimiento debe ser débito o crédito.',
+    movementProfileInvalid: 'Las proporciones de dirección deben estar entre cero y uno y no sumar más de uno.',
     directionCreditError:
       'La cuenta sugerida no es válida para transacciones de INGRESO. Ajustá la relación o seleccioná una cuenta de Ingreso/Pasivo.',
     directionDebitError:

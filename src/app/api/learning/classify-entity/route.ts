@@ -8,6 +8,7 @@ import { classifyEntity, getEntityCandidates } from '@/lib/services/entity-class
 import { parseConversationalContext } from '@/lib/services/conversational-service';
 import { safeAuditLog } from '@/lib/services/audit-service';
 import { db } from '@/lib/db';
+import { movementDirectionSchema } from '@/lib/validations/conversational-parse';
 import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 import { logger } from '@/lib/logger';
 import { serverT } from '@/lib/server-i18n';
@@ -28,6 +29,16 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
         { error: serverT(locale, 'learning.patternRequired') },
         { status: 400 },
       );
+    }
+
+    const directionResult = movementDirectionSchema.optional().safeParse(transactionDirection);
+    if (!directionResult.success) {
+      return NextResponse.json({ error: serverT(locale, 'learning.movementDirectionInvalid') }, { status: 400 });
+    }
+    const movementDirection = directionResult.data;
+    // Relationship-only saves remain independent of movement classification.
+    if ((!role || autoAssign || createRule === true) && !movementDirection) {
+      return NextResponse.json({ error: serverT(locale, 'learning.movementDirectionRequired') }, { status: 400 });
     }
 
     // Validate intent only when a concrete value is provided; null/undefined mean no intent.
@@ -59,9 +70,12 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
         userId,
         undefined,
         undefined,
-        undefined,
+        movementDirection,
         locale,
       );
+      if (!parseResult.role) {
+        return NextResponse.json({ error: serverT(locale, 'learning.movementDirectionRequired') }, { status: 400 });
+      }
       finalRole = parseResult.role;
       finalGlAccountCode = finalGlAccountCode || parseResult.glAccountCode;
     }
@@ -90,7 +104,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       glAccountCode: finalGlAccountCode || undefined,
       source: 'user',
       userId,
-      transactionDirection: transactionDirection ?? undefined,
+      transactionDirection: movementDirection,
       userDescription: trimmedUserDescription ?? null,
       intent: parsedIntent,
       createRule: createRule === true,

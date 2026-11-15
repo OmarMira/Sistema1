@@ -349,6 +349,20 @@ export async function parseConversationalContext(
   direction?: 'debit' | 'credit',
   locale?: string,
 ): Promise<ConversationalParseResult> {
+  // Direction is a movement fact, never inferred from entity identity or 'any'.
+  // Guard before knowledge/config/provider access, including untyped callers.
+  if (direction !== 'debit' && direction !== 'credit') {
+    const clarification = serverT(locale, 'learning.movementDirectionRequired');
+    return {
+      role: '', glAccountCode: '', glAccountId: null,
+      suggestSubAccount: false, subAccountName: null,
+      account: { code: '', name: serverT(locale, 'accounts.unclassified') },
+      conditions: [{ field: 'description', operator: 'contains', value: pattern }],
+      confidence: 0, confidenceLabel: 'low',
+      explanation: clarification, uncertaintyReasons: [clarification],
+    };
+  }
+
   // Unknown structural ambiguity (added when a structural match was ambiguous)
   // appended to fallback results so a KE verdict is never falsely attributed.
   // KE-EVOL-003: questionedKnowledge carries explicit disclosure about KE
@@ -388,7 +402,7 @@ export async function parseConversationalContext(
     const keAdapter = createAdapter(prismaClient ?? db, (fn) => (prismaClient ?? db).$transaction(fn));
     let treatment;
     try {
-      treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId);
+      treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId, direction);
     } catch (error) {
       logger.error('[KE] Treatment lookup threw in conversational path', {
         companyId,
@@ -508,7 +522,7 @@ export async function parseConversationalContext(
           companyId,
           entityResolution.entityId,
           pattern,
-          direction ?? 'any',
+          direction,
         );
       } catch (structuralError) {
         logger.error('[KE] Structural match threw in conversational path', {

@@ -1494,6 +1494,9 @@ const en = {
     aiRequestFailed: 'AI service did not respond. Please try again.',
     aiInvalidData: 'AI returned unexpected data. Please try again.',
     aiUnexpectedError: 'An unexpected error occurred. Please try again.',
+    movementDirectionRequired: 'Select debit or credit for this movement and provide its context before proposing an account.',
+    movementDirectionInvalid: 'Movement direction must be debit or credit.',
+    movementProfileInvalid: 'Movement direction proportions must be between zero and one and total no more than one.',
     directionCreditError:
       'The suggested account is not valid for INCOME transactions. Adjust the relationship or select an Income/Liability account.',
     directionDebitError:

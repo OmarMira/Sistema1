@@ -103,7 +103,7 @@ export interface ImportResult {
 // ─── Import Decision (KE → Rule Engine) ──────────────────────────
 
 export interface ImportDecision {
-  source: 'ke' | 'rule_engine' | 'ke_error';
+  source: 'ke' | 'rule_engine' | 'ke_error' | 'pending';
   glAccountId: string | null;
   matchedRuleId: string | null;
 }
@@ -197,8 +197,9 @@ function persistImportRuleExecutionAudits(
  * Entity Resolution → Treatment Lookup → Rule Engine fallback.
  *
  * Flow:
+ *   0. Missing/invalid movement direction → pending, without lookup/fallback
  *   1. resolveEntity(companyId, description) → KNOWN / UNKNOWN / ERROR
- *   2. If KNOWN: lookupTreatment(companyId, entityId) → FOUND / NOT_FOUND / ERROR
+ *   2. If KNOWN: direction-scoped lookupTreatment → FOUND / NOT_FOUND / ERROR
  *   3. FOUND → use KE treatment (glAccountId), skip rule engine
  *   4. NOT_FOUND → rule engine
  *   5. Any ERROR → ke_error (no rule engine, no AI)
@@ -208,6 +209,7 @@ function persistImportRuleExecutionAudits(
  * @param companyId — Company scope
  * @param description — Transaction description to classify
  * @param resolveRule — Callback that runs the rule engine (only called on MISS/UNKNOWN)
+ * @param direction — Validated movement direction; omission is pending, never 'any'
  * @returns ImportDecision with source, glAccountId, and matchedRuleId
  */
 export async function resolveImportDecision(
@@ -215,9 +217,11 @@ export async function resolveImportDecision(
   companyId: string,
   description: string,
   resolveRule: () => Promise<{ matchedRuleId: string | null; glAccountId: string | null }>,
+  direction?: 'debit' | 'credit',
 ): Promise<ImportDecision> {
-  let matchedRuleId: string | null = null;
-  let glAccountId: string | null = null;
+  if (direction !== 'debit' && direction !== 'credit') {
+    return { source: 'pending', glAccountId: null, matchedRuleId: null };
+  }
 
   // Step 1: Entity Resolution
   let entityResolution;
@@ -255,7 +259,7 @@ export async function resolveImportDecision(
   // Step 3: KNOWN → Treatment Lookup
   let treatment;
   try {
-    treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId);
+    treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId, direction);
   } catch (treatmentError) {
     logger.error('[KE] Treatment lookup threw — not falling back to rule engine', {
       companyId,
@@ -308,7 +312,7 @@ export async function resolveImportDecision(
   if (treatment.status === 'NOT_FOUND') {
   let structural: AuthorizedPatternMatch;
   try {
-    structural = await matchAuthorizedPattern(keAdapter, companyId, entityResolution.entityId, description, 'any');
+    structural = await matchAuthorizedPattern(keAdapter, companyId, entityResolution.entityId, description, direction);
   } catch (structuralError) {
     logger.error('[KE] Structural match threw — not falling back to rule engine', {
       companyId,
@@ -835,6 +839,11 @@ export class ImportService {
       throw new ValidationError('No hay transacciones para importar');
     }
 
+    // A pending classification is not permission to store invalid money.
+    if (transactions.some((txn) => !Number.isFinite(txn.amount))) {
+      throw new ValidationError('El importe del movimiento debe ser un número finito.');
+    }
+
     const sorted = [...transactions].sort((a, b) => a.date.getTime() - b.date.getTime());
 
     const startDate = balanceInfo?.startDate || sorted[0]!.date;
@@ -1003,6 +1012,9 @@ export class ImportService {
 
       for (let idx = 0; idx < uniqueTransactions.length; idx++) {
         const txn = uniqueTransactions[idx]!;
+        const direction = Number.isFinite(txn.amount) && txn.amount !== 0
+          ? (txn.amount < 0 ? 'debit' : 'credit')
+          : undefined;
 
         // ─── KE → Rule Engine decision (productive function) ──────
         const decision = await resolveImportDecision(
@@ -1028,20 +1040,20 @@ export class ImportService {
             // usable outcome (winning rule + action, or a genuine no-match).
             // Never authority: no confidence promotion, no permanent
             // knowledge, no classification change.
-            if (resolution.matchedRuleId && resolution.glAccountId) {
+            if (direction && resolution.matchedRuleId && resolution.glAccountId) {
               await recordRuleExecutionEvidence(keAdapter, companyId, {
                 kind: 'RULE_MATCHED',
                 ruleId: resolution.matchedRuleId,
                 glAccountId: resolution.glAccountId,
                 originalDescription: txn.description,
-                direction: txn.amount < 0 ? 'debit' : 'credit',
+                direction,
                 transactionId: uniqueHashes[idx],
               });
-            } else if (!resolution.matchedRuleId) {
+            } else if (direction && !resolution.matchedRuleId) {
               await recordRuleExecutionEvidence(keAdapter, companyId, {
                 kind: 'RULE_NOT_MATCHED',
                 originalDescription: txn.description,
-                direction: txn.amount < 0 ? 'debit' : 'credit',
+                direction,
                 transactionId: uniqueHashes[idx],
               });
             }
@@ -1068,6 +1080,7 @@ export class ImportService {
 
             return resolution;
           },
+          direction,
         );
 
         const matchedRuleId = decision.matchedRuleId;
@@ -1099,7 +1112,7 @@ export class ImportService {
           });
         }
 
-        if (shadowEnabled && shadowSummary) {
+        if (decision.source !== 'pending' && shadowEnabled && shadowSummary) {
           const execResult = runShadowComparison(
             {
               id: uniqueHashes[idx],

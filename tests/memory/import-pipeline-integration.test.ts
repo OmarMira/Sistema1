@@ -143,6 +143,7 @@ describe('KE_HIT skips rule engine (real function)', () => {
       'company_1',
       'AMZN MKTPLACE',
       resolveRule,
+      'debit',
     );
 
     expect(decision.source).toBe('ke');
@@ -170,6 +171,7 @@ describe('KE_MISS continues to rule engine (real function)', () => {
       'company_1',
       'UNKNOWN VENDOR',
       resolveRule,
+      'debit',
     );
 
     expect(decision.source).toBe('rule_engine');
@@ -224,6 +226,7 @@ describe('Company isolation in pipeline (real function)', () => {
       'company_2',
       'AMZN MKTPLACE',
       resolveRule,
+      'debit',
     );
 
     expect(decision.source).toBe('rule_engine');
@@ -251,6 +254,7 @@ describe('KE does not bypass AI fallback (real function)', () => {
       'company_1',
       'NEW VENDOR',
       resolveRule,
+      'debit',
     );
 
     expect(decision.source).toBe('rule_engine');
@@ -280,6 +284,7 @@ describe('KE error does NOT fall back to rule engine (real function)', () => {
       'company_1',
       'SOME TRANSACTION',
       resolveRule,
+      'debit',
     );
 
     // KE errored — must be distinguishable from MISS
@@ -352,6 +357,10 @@ vi.mock('@/lib/db', () => {
   },
 };
 });
+
+// Keep parsing dependencies offline; this suite exercises the CSV production path.
+vi.mock('@/lib/pdf-processor', () => ({ parsePDFAsync: vi.fn() }));
+vi.mock('@/lib/services/bank-profile-proposal.service', () => ({ createBankProfileProposal: vi.fn(), resolveApprovedBankProfile: vi.fn() }));
 
 // Mock other dependencies
 vi.mock('@/lib/services/journal-entry.service', () => ({
@@ -428,12 +437,12 @@ vi.mock('@/lib/logger', () => ({
   },
 }));
 
-describe('KE_ERROR rollback through ImportService.importFile()', () => {
+describe('KE_ERROR rejection through ImportService.importFile() (mocked transaction)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('KE failure → importFile() throws, statement creation rolled back', async () => {
+  it('KE failure → importFile() throws before transaction batch persistence', async () => {
     // Entity resolution throws (simulating database connection lost)
     _hoistedCompanyKnowledgeFindMany.mockRejectedValue(new Error('Database connection lost'));
 
@@ -458,7 +467,7 @@ describe('KE_ERROR rollback through ImportService.importFile()', () => {
     expect(mockBankStatementCreate).toHaveBeenCalledOnce();
     // Transaction batch was never persisted (KE_ERROR threw before createMany)
     expect(mockBankTransactionCreateMany).not.toHaveBeenCalled();
-    // The $transaction mock returns fn(tx) directly, so the AppError propagates
-    // In real PostgreSQL, this would rollback the statement creation too
+    // This callback-only mock proves rejection before batch persistence,
+    // not PostgreSQL rollback/atomicity.
   });
 });

@@ -97,10 +97,15 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       }
 
       case 'CONFIRMATION_REQUIRED':
+        // S6: surface conflicts BEFORE applying so the operator can
+        // decide with the ambiguity visible.
         return NextResponse.json({
           status: 'CONFIRMATION_REQUIRED',
           decision: enforcement.decision,
           context: enforcement.context,
+          ...(ambiguousTransactions && ambiguousTransactions.length > 0
+            ? { ambiguousTransactions }
+            : {}),
         });
 
       case 'BLOCKED':

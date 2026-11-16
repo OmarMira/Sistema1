@@ -37,11 +37,13 @@ export interface ImportResult {
   newAccountCreated: boolean;
   bankAccountName: string;
   skippedNote?: string;
+  suspiciousInstruction?: boolean;
   policyObservation?: PolicyObservationResponse;
 }
 
 export interface ValidationResult {
   requiresApproval: boolean;
+  suspiciousInstruction?: boolean;
   fileName: string;
   extractedHolder: string;
   score: number;

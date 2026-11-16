@@ -302,6 +302,38 @@ describe('BankRulesPage', () => {
       });
     });
 
+    it('CONFIRMATION_REQUIRED renders the ambiguity list before applying', async () => {
+      setupApplyAllFetch({
+        status: 'CONFIRMATION_REQUIRED',
+        decision: { reasonCode: 'READINESS_NOT_MET', summary: 'Readiness not met', profileId: 'standard-enforcement-v1', profileVersion: '1.0.0', readinessStatus: 'NOT_READY' },
+        context: { transactionCount: 12, matchedRuleCount: 3 },
+        ambiguousTransactions: [
+          {
+            transactionId: 'tx-999999',
+            candidates: [
+              { ruleId: 'r1', ruleName: 'Walmart purchases', confidenceLabel: 'high', matchQuality: 0.9, specificityScore: 0.8, evaluatedConditions: [{ type: 'contains', detail: 'WALMART' }] },
+              { ruleId: 'r2', ruleName: 'Uber rides', confidenceLabel: 'medium', matchQuality: 0.6, specificityScore: 0.4, evaluatedConditions: [{ type: 'contains', detail: 'UBER' }] },
+            ],
+          },
+        ],
+      });
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      await openApplyAllDialog();
+      await clickApplyAllInDialog();
+
+      await waitFor(() => {
+        const dialog = screen.getByRole('dialog');
+        expect(within(dialog).getByText('bankRules.ambiguousTxTitle')).toBeInTheDocument();
+        // Only the last 6 chars of the transaction id are shown, not the full id.
+        expect(within(dialog).getByText(/999999/)).toBeInTheDocument();
+        expect(within(dialog).getAllByText('Uber rides').length).toBeGreaterThanOrEqual(1);
+        expect(within(dialog).getByText('bankRules.confidenceHigh')).toBeInTheDocument();
+        expect(within(dialog).getByText('bankRules.confidenceMedium')).toBeInTheDocument();
+      });
+    });
+
     // Resolve dotted keys against a real locale so these tests assert the
     // actual human copy the user sees (not the key strings from the mock t).
     const makeLocaleT =

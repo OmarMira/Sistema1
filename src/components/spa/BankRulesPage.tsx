@@ -101,6 +101,7 @@ interface ApplyAllConfirmation {
   status: 'CONFIRMATION_REQUIRED';
   decision: { reasonCode: string; summary: string; profileId: string; profileVersion: string; readinessStatus: string };
   context: { transactionCount: number; matchedRuleCount: number };
+  ambiguousTransactions?: AmbiguousTx[];
 }
 
 interface ApplyAllBlocked {
@@ -1020,6 +1021,35 @@ export function BankRulesPage() {
                     </div>
                   </CardContent>
                 </Card>
+                {/* S6: conflicts visible BEFORE applying */}
+                {applyState.data.ambiguousTransactions && applyState.data.ambiguousTransactions.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                      {t('bankRules.ambiguousTxTitle')}
+                    </p>
+                    <div className="divide-y rounded-lg border border-amber-200 dark:border-amber-800">
+                      {applyState.data.ambiguousTransactions.map((ambTx) => (
+                        <div key={ambTx.transactionId} className="px-3 py-2 text-sm">
+                          <p className="font-mono text-xs text-muted-foreground mb-2">
+                            {t('bankRules.transaction')} #{ambTx.transactionId.slice(-6)}
+                          </p>
+                          {ambTx.candidates.map((cand) => (
+                            <div key={cand.ruleId} className="flex items-center gap-2 py-1">
+                              <span className="font-medium truncate">{cand.ruleName}</span>
+                              <span className="text-xs text-muted-foreground">
+                                {cand.confidenceLabel === 'high'
+                                  ? t('bankRules.confidenceHigh')
+                                  : cand.confidenceLabel === 'medium'
+                                    ? t('bankRules.confidenceMedium')
+                                    : t('bankRules.confidenceLow')}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
               <DialogFooter>
                 <Button variant="outline" onClick={handleCancelApplyAll}>

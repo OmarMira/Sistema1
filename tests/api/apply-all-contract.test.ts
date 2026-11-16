@@ -313,3 +313,71 @@ describe('POST /api/bank-rules/apply-all — current HTTP contract', () => {
     expect(body.rulesApplied).toEqual([]);
   });
 });
+
+// ===================================================================
+// S6 — conflicts are surfaced BEFORE applying, in the confirmation step
+// ===================================================================
+describe('S6: ambiguous conflicts before applying', () => {
+  const ambiguousTransactions = [
+    {
+      transactionId: 'tx-9',
+      candidates: [
+        {
+          ruleId: 'r1',
+          ruleName: 'Rule 1',
+          confidenceLabel: 'low' as const,
+          matchQuality: 40,
+          specificityScore: 0.3,
+          evaluatedConditions: [{ type: 'description', detail: 'contains' }],
+        },
+      ],
+    },
+  ];
+
+  const matchResultWithAmbiguity = () => ({
+    matchResult: {
+      matchedRules: [{ rule: { id: 'r1', name: 'Rule 1', priority: 1 }, txIds: ['tx-1'] }],
+      transactions: [{ id: 'tx-1', amount: -100, description: 'test' }],
+      totalAmount: -100,
+      totalCount: 1,
+      remaining: 0,
+      ambiguousTransactions,
+    },
+    applyResult: { appliedCount: 0, journalEntryCount: 0 },
+  });
+
+  it('includes ambiguousTransactions in CONFIRMATION_REQUIRED before applying', async () => {
+    mockExecuteApplyAllUseCase.mockResolvedValue(
+      makeUseCaseResult({
+        ...matchResultWithAmbiguity(),
+        enforcement: {
+          status: 'CONFIRMATION_REQUIRED',
+          decision: { reasonCode: 'READINESS_NOT_MET', readinessStatus: 'NOT_READY' },
+          context: { transactionCount: 1, matchedRuleCount: 1 },
+        },
+      }),
+    );
+
+    const req = createApplyAllRequest({ companyId: 'c1' });
+    const res = await POST(req, { params: Promise.resolve({}) });
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.status).toBe('CONFIRMATION_REQUIRED');
+    expect(body.ambiguousTransactions).toHaveLength(1);
+    expect(body.ambiguousTransactions[0].transactionId).toBe('tx-9');
+    expect(body.ambiguousTransactions[0].candidates[0].ruleName).toBe('Rule 1');
+  });
+
+  it('includes ambiguousTransactions in EXECUTED result', async () => {
+    mockExecuteApplyAllUseCase.mockResolvedValue(matchResultWithAmbiguity());
+
+    const req = createApplyAllRequest({ companyId: 'c1' });
+    const res = await POST(req, { params: Promise.resolve({}) });
+    const body = await res.json();
+
+    expect(body.status).toBe('EXECUTED');
+    expect(body.ambiguousTransactions).toHaveLength(1);
+    expect(body.ambiguousTransactions[0].transactionId).toBe('tx-9');
+  });
+});

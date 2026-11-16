@@ -18,6 +18,7 @@ import {
 import type { RuleRecord } from '@/lib/services/rule-precedence-import-resolver';
 import { JournalEntryService } from '@/lib/services/journal-entry.service';
 import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
+import { orderStableBatch } from '@/lib/services/apply-all-batch';
 import {
   isRulePrecedenceShadowEnabled,
   toRulePrecedenceRule,
@@ -241,7 +242,7 @@ async function executeMatching(
   const pendingHumanDecisionHashes =
     await loadPendingHumanDecisionImportHashes(db, companyId);
 
-  let unmatchedTransactions = await db.bankTransaction.findMany({
+  const unmatchedRows = await db.bankTransaction.findMany({
     where: {
       AND: [
         eligibleForClassificationWhere({
@@ -252,13 +253,11 @@ async function executeMatching(
     },
   });
 
-  const totalUnmatched = unmatchedTransactions.length;
-  let remaining = 0;
-
-  if (unmatchedTransactions.length > effectiveCap) {
-    unmatchedTransactions = unmatchedTransactions.slice(0, effectiveCap);
-    remaining = totalUnmatched - effectiveCap;
-  }
+  const totalUnmatched = unmatchedRows.length;
+  // S5: stable total order (date asc, id asc) so batches advance explicitly
+  // and never re-pick the same subset across consecutive runs.
+  const { batch, remaining } = orderStableBatch(unmatchedRows, effectiveCap);
+  const unmatchedTransactions = batch;
 
   const winnerMap = new Map<string, {
     ruleId: string;

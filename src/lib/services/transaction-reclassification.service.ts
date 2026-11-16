@@ -508,8 +508,8 @@ async function executeKnowledgeEnginePhase(
       // User explicitly confirmed entity identity → persist it and learn treatment
       const entityResolution = await resolveEntity(companyId, transactionDescription);
 
-      if (entityResolution.status === 'UNKNOWN') {
-        // UNKNOWN + user confirms → create CompanyKnowledge record
+      // UNKNOWN or approximate-only CANDIDATE + user confirms → create CompanyKnowledge record
+      if (entityResolution.status === 'UNKNOWN' || entityResolution.status === 'CANDIDATE') {
         const confirmed = await confirmEntityIdentity({
           companyId,
           canonicalName: confirmedEntity.canonicalName,
@@ -734,8 +734,9 @@ async function executeKnowledgeEnginePhase(
           // questioned knowledge via existing C11 infrastructure.
           await degradeOnPersistedConflict(conflictResult.conflictId, transactionId, companyId, entityResolution.entityId);
         }
-      } else if (entityResolution.status === 'UNKNOWN') {
-        logger.info('[KE] Unknown entity — learning skipped', {
+      } else if (entityResolution.status === 'UNKNOWN' || entityResolution.status === 'CANDIDATE') {
+        // No confirmed identity (unknown or approximate-only) — learning skipped
+        logger.info('[KE] Unknown or candidate-only entity — learning skipped', {
           transactionId,
           companyId,
           description: transactionDescription,

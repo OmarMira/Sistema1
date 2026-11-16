@@ -161,8 +161,8 @@ describe('resolveEntity', () => {
     expect(result).toEqual({ status: 'UNKNOWN' });
   });
 
-  // Test 5: partial match → UNKNOWN
-  it('returns UNKNOWN for partial match (no substring matching)', async () => {
+  // Test 5 (S7): partial match → CANDIDATE (approximate), never KNOWN
+  it('returns CANDIDATE for a substring-like approximate match', async () => {
     mockRecords = [
       {
         id: 'entity_005',
@@ -175,11 +175,11 @@ describe('resolveEntity', () => {
 
     // "VENDOR" is a substring of "VENDOR X" but NOT an exact match
     const result = await resolveEntity('company_A', 'VENDOR');
-    expect(result).toEqual({ status: 'UNKNOWN' });
+    expect(result.status).toBe('CANDIDATE');
   });
 
-  // Test 6: fuzzy match → UNKNOWN
-  it('returns UNKNOWN for fuzzy/similar match (no similarity matching)', async () => {
+  // Test 6 (S7): fuzzy match → CANDIDATE (approximate), never KNOWN
+  it('returns CANDIDATE (not KNOWN) for an approximate match', async () => {
     mockRecords = [
       {
         id: 'entity_006',
@@ -190,7 +190,38 @@ describe('resolveEntity', () => {
       },
     ];
 
-    // Similar but not exact
+    const result = await resolveEntity('company_A', 'VENDOR Y');
+    expect(result.status).toBe('CANDIDATE');
+    if (result.status !== 'CANDIDATE') throw new Error('unreachable');
+    expect(result.entityId).toBe('entity_006');
+    expect(result.score).toBeGreaterThanOrEqual(0.85);
+    expect(result.score).toBeLessThan(1);
+    expect(result).toHaveProperty('source');
+    expect(result).toHaveProperty('consultedAt');
+    expect(Number.isNaN(Date.parse(result.consultedAt))).toBe(false);
+  });
+
+  it('keeps a clearly dissimilar description as UNKNOWN', async () => {
+    mockRecords = [
+      {
+        id: 'entity_006',
+        companyId: 'company_A',
+        canonicalName: 'VENDOR X',
+        aliases: [],
+        status: 'active',
+      },
+    ];
+
+    const result = await resolveEntity('company_A', 'ZZZZZZZZZZZ QWERTYUIOP');
+    expect(result).toEqual({ status: 'UNKNOWN' });
+  });
+
+  it('returns UNKNOWN when >1 distinct entity are approximate matches (no confirmable candidate)', async () => {
+    mockRecords = [
+      { id: 'entity_A1', companyId: 'company_A', canonicalName: 'VENDOR X1', aliases: [], status: 'active' },
+      { id: 'entity_A2', companyId: 'company_A', canonicalName: 'VENDOR X2', aliases: [], status: 'active' },
+    ];
+
     const result = await resolveEntity('company_A', 'VENDOR Y');
     expect(result).toEqual({ status: 'UNKNOWN' });
   });

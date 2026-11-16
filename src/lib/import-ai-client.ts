@@ -1,4 +1,5 @@
 import { getAiConfig } from '@/lib/ai-config';
+import { prepareAiRequestBody } from '@/lib/ai-provider-request';
 import { AiConfigMissingError, ImportAiError } from '@/lib/ai-import-error';
 import { AppError } from '@/lib/api-error';
 import { assertAiCallAllowed, extractTotalTokens, recordAiTokenUsage } from '@/lib/ai-quota';
@@ -54,7 +55,7 @@ export async function requestImportProfile(
       headers: anthropic
         ? { 'Content-Type': 'application/json', 'x-api-key': config.apiKey, 'anthropic-version': '2023-06-01' }
         : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
-      body: JSON.stringify(body),
+      body: JSON.stringify(prepareAiRequestBody(config.baseUrl, body)),
       signal: AbortSignal.timeout(timeoutMs),
       redirect: 'error',
     });

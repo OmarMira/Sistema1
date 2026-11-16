@@ -347,14 +347,14 @@ describe('POST /api/config/ai/verify with the masked placeholder', () => {
     expect(res.status).toBe(400);
     const body = await res.json();
     expect(body.code).toBe('AI_API_KEY_MASKED');
-    expect(body.success).toBeUndefined();
+    expect(body.success).toBe(false);
     expect(body.warning).toBeUndefined();
     // The masked value is never used for egress: no chance to see a 429 that
     // would come back as success-with-warning.
     expect(safeFetchMock).not.toHaveBeenCalled();
   });
 
-  it('still reports success-with-warning on HTTP 429 for a real key', async () => {
+  it('reports HTTP 429 as unverified even for a real key', async () => {
     safeFetchMock.mockResolvedValue({ status: 429 } as never);
 
     const res = await postVerify({
@@ -363,10 +363,11 @@ describe('POST /api/config/ai/verify with the masked placeholder', () => {
       providerId: 'openrouter',
     });
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(429);
     const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(body.warning).toContain('Rate Limit');
+    expect(body.success).toBe(false);
+    expect(body.code).toBe('AI_RATE_LIMITED');
+    expect(body.warning).toBeUndefined();
   });
 
   it('still rejects an invalid real key with 401', async () => {
@@ -380,6 +381,7 @@ describe('POST /api/config/ai/verify with the masked placeholder', () => {
 
     expect(res.status).toBe(401);
     const body = await res.json();
-    expect(body.error).toBe('API Key inválida o sin permisos.');
+    expect(body.error).toBe('El proveedor no aceptó la clave de API.');
+    expect(body.code).toBe('AI_AUTHENTICATION_FAILED');
   });
 });

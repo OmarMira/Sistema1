@@ -14,6 +14,7 @@ import { searchEntity } from '@/lib/services/web-search-service';
 import { getAiConfig } from '@/lib/ai-config';
 import { assertAiCallAllowed, extractTotalTokens, recordAiTokenUsage } from '@/lib/ai-quota';
 import { safeFetch } from '@/lib/security/safe-fetch';
+import { prepareAiRequestBody } from '@/lib/ai-provider-request';
 import { resolveAccountGuidance, type AccountGuidanceInput, type GuidanceAccount } from '@/lib/services/entity-account-guidance';
 
 // ── POST /api/learning/suggest-role ──────────────────────────────────
@@ -338,7 +339,7 @@ ${freshRequest ? 'Also include: "accountCode" (existing catalog code or null), "
             Authorization: `Bearer ${apiKey}`,
             'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
           },
-          body: JSON.stringify({
+          body: JSON.stringify(prepareAiRequestBody(baseUrl, {
             model: currentModel,
             temperature: 0.1,
             max_tokens: 1000,
@@ -346,7 +347,7 @@ ${freshRequest ? 'Also include: "accountCode" (existing catalog code or null), "
               { role: 'system', content: systemPrompt },
               { role: 'user', content: userPrompt },
             ],
-          }),
+          })),
           signal: controller.signal,
         });
 
@@ -437,12 +438,12 @@ Based on this additional context, re-evaluate the role.`;
                 Authorization: `Bearer ${apiKey}`,
                 'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
               },
-              body: JSON.stringify({
+              body: JSON.stringify(prepareAiRequestBody(baseUrl, {
                 model,
                 temperature: 0.1,
                 max_tokens: 1000,
                 messages: rePromptMessages,
-              }),
+              })),
               signal: reController.signal,
             });
 

@@ -94,7 +94,8 @@ describe('structured PDF inference contract', () => {
     const [, init] = mocks.fetch.mock.calls[0];
     const body = JSON.parse(init.body);
     expect(body.model).toBe(provider.defaultModel);
-    expect(body.max_tokens).toBe(1500);
+    const tokenField = provider.id === 'openai' ? 'max_completion_tokens' : 'max_tokens';
+    expect(body[tokenField]).toBe(1500);
     expect(body).not.toHaveProperty('provider');
     expect(body).not.toHaveProperty('response_format');
     expect(new Headers(init.headers).get(provider.id === 'anthropic' ? 'x-api-key' : 'authorization')).toBe(provider.id === 'anthropic' ? key : `Bearer ${key}`);

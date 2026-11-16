@@ -8,6 +8,7 @@ import { requireCompanyRole } from '@/lib/rbac';
 import { AI_CONFIG } from '@/lib/constants/ai-config';
 import { getAiConfig } from '@/lib/ai-config';
 import { safeFetch } from '@/lib/security/safe-fetch';
+import { prepareAiRequestBody } from '@/lib/ai-provider-request';
 import { createAuditLogWithRetry } from '@/lib/audit';
 import { extractKeywords } from '@/lib/memory/keyword-extractor';
 import { checkPromptInjection, addSystemDelimiter } from '@/lib/guardrails';
@@ -983,7 +984,7 @@ async function callAI(
           Authorization: `Bearer ${apiKey}`,
           'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(prepareAiRequestBody(baseUrl, body)),
         signal: controller.signal,
       });
 

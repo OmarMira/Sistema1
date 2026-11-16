@@ -253,11 +253,18 @@ async function executeMatching(
     },
   });
 
-  const totalUnmatched = unmatchedRows.length;
-  // S5: stable total order (date asc, id asc) so batches advance explicitly
-  // and never re-pick the same subset across consecutive runs.
-  const { batch, remaining } = orderStableBatch(unmatchedRows, effectiveCap);
-  const unmatchedTransactions = batch;
+  if (!Number.isInteger(effectiveCap) || effectiveCap < 1) {
+    throw new Error('orderStableBatch: cap must be a positive integer');
+  }
+
+  // Scan in stable order, but cap applications rather than the unmatched
+  // prefix: rows with no winner must not permanently hide later matches.
+  const { batch: unmatchedTransactions } = orderStableBatch(
+    unmatchedRows, Math.max(1, unmatchedRows.length),
+  );
+  let remaining = 0;
+  let matchedCount = 0;
+  let evaluatedCount = 0;
 
   const winnerMap = new Map<string, {
     ruleId: string;
@@ -291,6 +298,11 @@ async function executeMatching(
   }
 
   for (const tx of unmatchedTransactions) {
+    if (matchedCount >= effectiveCap) {
+      remaining = unmatchedTransactions.length - evaluatedCount;
+      break;
+    }
+    evaluatedCount += 1;
     const resolution = await resolveApplyAllRule(
       {
         id: tx.id,
@@ -343,6 +355,7 @@ async function executeMatching(
       continue;
     }
 
+    matchedCount += 1;
     const existing = winnerMap.get(resolution.resolvedRule.id);
     if (existing) {
       existing.txIds.push(tx.id);

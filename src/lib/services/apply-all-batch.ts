@@ -4,8 +4,8 @@
  * Bulk rule application selects a capped subset of eligible movements.
  * Without a deterministic order, repeated runs can pick an arbitrary
  * subset, re-processing some movements and starving others. This helper
- * imposes a total order (date asc, id asc) so batches advance explicitly
- * and never duplicate an application across consecutive runs.
+ * imposes a total order (date asc, id asc). The caller must implement
+ * progression: a sorted slice alone cannot advance past unmatched rows.
  */
 export interface BatchableRow {
   id: string;

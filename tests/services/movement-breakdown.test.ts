@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     bankTransaction: { findFirst: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     glAccount: { findMany: vi.fn(), findFirst: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     journalEntry: { create: vi.fn() },
+    bankRule: { create: vi.fn(), createMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn(), delete: vi.fn(), deleteMany: vi.fn() },
     pendingApproval: { findFirst: vi.fn() },
     journalLine: { aggregate: vi.fn() },
   },
@@ -17,6 +18,9 @@ vi.mock('@/lib/journal-chain', () => ({ appendEntryToJournalChain: mocks.chain }
 vi.mock('@/lib/final-decision-trace', () => ({ recordFinalDecisionTrace: mocks.trace }));
 import { submitMovementBreakdown, requiresMovementBreakdown } from '@/lib/services/movement-breakdown';
 import { reclassifyTransaction } from '@/lib/services/transaction-reclassification.service';
+import { MemoryAdapter } from '@/memory/adapter';
+import { createAdapter } from '@/memory/classification-knowledge';
+import { db } from '@/lib/db';
 
 const tx = {
   id: 'payment', description: 'Pago préstamo capital e intereses', amount: -100,
@@ -57,6 +61,40 @@ const expectNoWrites = () => {
 };
 
 describe('Individual movement clarification', () => {
+  it('no-learning boundary: rejects memory-adapter or rule writes even when errors are swallowed', async () => {
+    const adapterWrites = ['record', 'relate', 'update', 'evolve', 'forget', 'confirm', 'reject', 'updateConfidence'] as const;
+    const guards = [
+      ...adapterWrites.map(method => vi.spyOn(MemoryAdapter.prototype, method)),
+      ...Object.keys(mocks.db.bankRule).map(method => vi.spyOn(mocks.db.bankRule, method as keyof typeof mocks.db.bankRule)),
+    ];
+    const rejectWrite = () => { throw new Error('Forbidden learning or rule write'); };
+    const assertNoLearningWrites = () => {
+      for (const guard of guards) expect(guard).not.toHaveBeenCalled();
+    };
+    try {
+      for (const guard of guards) guard.mockImplementation(rejectWrite);
+      // Negative controls prove each real boundary is instrumented. Swallow
+      // the error as best-effort learning might: the assertion must still fail.
+      const adapter = createAdapter(mocks.db as unknown as Parameters<typeof createAdapter>[0], fn => mocks.db.$transaction(fn));
+      const targets = [
+        ...adapterWrites.map(method => () => Reflect.apply(adapter[method], adapter, [])),
+        ...Object.keys(mocks.db.bankRule).map(method => () => Reflect.apply(db.bankRule[method as keyof typeof mocks.db.bankRule], db.bankRule, [])),
+      ];
+      for (const [index, guard] of guards.entries()) {
+        try { targets[index]!(); } catch { /* deliberately swallowed */ }
+        expect(guard).toHaveBeenCalledTimes(1);
+        expect(assertNoLearningWrites).toThrow();
+        guard.mockClear();
+      }
+      assertNoLearningWrites();
+      await expect(submit()).resolves.toEqual({ transactionId: 'payment', glAccountId: 'loan', journalEntryId: 'entry' });
+      expect(mocks.db.journalEntry.create).toHaveBeenCalledTimes(1);
+      expect(mocks.trace).toHaveBeenCalledTimes(1);
+      assertNoLearningWrites();
+    } finally {
+      for (const guard of guards) guard.mockRestore();
+    }
+  });
   it('prevents the existing single-account authority from bypassing a pending breakdown', async () => {
     const outcome = await reclassifyTransaction({ companyId: 'company', transactionId: 'payment', glAccountId: 'loan' })
       .catch(error => ({ error }));

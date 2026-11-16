@@ -1,4 +1,6 @@
 import { db } from '@/lib/db';
+import { AppError } from '@/lib/api-error';
+import { isUnclassifiedMovement, requiresMovementBreakdown } from './movement-breakdown-policy';
 import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
 import { JournalEntryService } from '@/lib/services/journal-entry.service';
 import { logger } from '@/lib/logger';
@@ -386,6 +388,13 @@ export async function reclassifyTransaction(
 
   if (!transaction) {
     return { status: 'TRANSACTION_NOT_FOUND' } as const;
+  }
+
+  // An unclassified mixed payment cannot be turned into a single-account
+  // correction by PATCH or another caller of this shared authority.
+  // Existing explicit corrections of already-classified movements are unchanged.
+  if (isUnclassifiedMovement(transaction) && requiresMovementBreakdown(transaction.description)) {
+    throw new AppError(409, 'Principal and interest breakdown required; movement remains pending', 'BREAKDOWN_REQUIRED');
   }
 
   // Verify the GL account exists and belongs to the company

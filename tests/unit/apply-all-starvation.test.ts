@@ -33,6 +33,17 @@ describe('Apply All progression through unmatched prefixes', () => {
     mockDb.pendingApproval.findMany.mockResolvedValue([]);
   });
 
+  it('leaves a loan needing clarification pending while another movement proceeds', async () => {
+    mockDb.bankRule.findMany.mockResolvedValue([{ ...rule, conditionValue: 'payment' }]);
+    mockDb.bankTransaction.findMany.mockResolvedValue([
+      row('01', 'Loan payment principal and interest'), row('02', 'Office payment'),
+    ]);
+    const result = await matchTransactions('c1');
+    expect(result.transactions.map(tx => tx.id)).toEqual(['02']);
+    expect(result.totalCount).toBe(1);
+    expect(result.remaining).toBe(0);
+  });
+
   it('reaches later matches across consecutive batches without consuming the cap on unmatched rows', async () => {
     const rows = [row('01', 'Unclassified alpha'), row('02', 'Unclassified beta'),
       row('03', 'GAS A'), row('04', 'GAS B'), row('05', 'GAS C')];

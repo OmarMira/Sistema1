@@ -19,6 +19,7 @@ import type { RuleRecord } from '@/lib/services/rule-precedence-import-resolver'
 import { JournalEntryService } from '@/lib/services/journal-entry.service';
 import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
 import { orderStableBatch } from '@/lib/services/apply-all-batch';
+import { requiresMovementBreakdown } from '@/lib/services/movement-breakdown-policy';
 import {
   isRulePrecedenceShadowEnabled,
   toRulePrecedenceRule,
@@ -303,6 +304,9 @@ async function executeMatching(
       break;
     }
     evaluatedCount += 1;
+    // A generic rule must not silently resolve an unanswered mixed loan payment.
+    // Keep it eligible for explicit review without consuming another row's slot.
+    if (requiresMovementBreakdown(tx.description)) continue;
     const resolution = await resolveApplyAllRule(
       {
         id: tx.id,

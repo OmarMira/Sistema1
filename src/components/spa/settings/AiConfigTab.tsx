@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useLanguageStore } from '@/store/language-store';
 import { AI_PROVIDERS, type ProviderId } from '@/lib/constants/ai-config';
 
@@ -96,213 +96,147 @@ export default function AiConfigTab() {
 
   const [provider, setProvider] = useState<ProviderId>('openrouter');
   const [apiKey, setApiKey] = useState('');
-  // Exactly what GET /api/config/ai returned for the stored key (a masked
-  // placeholder such as 'sk-1...wxyz'). While the field still holds it, the
-  // stored key is unchanged and must never be re-sent to verify/save as a key.
   const [savedKeyDisplay, setSavedKeyDisplay] = useState<string | null>(null);
-  const [model, setModel] = useState('');
+  const [savedProvider, setSavedProvider] = useState<ProviderId | null>(null);
+  const [model, setModel] = useState<string>(AI_PROVIDERS[0].defaultModel);
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [configLoading, setConfigLoading] = useState(true);
   const [showKey, setShowKey] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
   const [aiAlive, setAiAlive] = useState<boolean | null>(null);
   const [needsReconfiguration, setNeedsReconfiguration] = useState(false);
-
-  const activeModel = model;
+  const revision = useRef(0);
+  const verifiedRevision = useRef<number | null>(null);
   const instructions = getProviderInstructions(isEn)[provider];
+  const recommendation = AI_PROVIDERS.find(item => item.id === provider)!.defaultModel;
+  const keyUnchanged = savedProvider === provider && savedKeyDisplay !== null && apiKey.trim() === savedKeyDisplay;
 
   useEffect(() => {
-    fetch('/api/config/ai')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.needsReconfiguration) {
-          setNeedsReconfiguration(true);
-          setIsSaved(true);
-          setAiAlive(false);
-        } else if (data.isSaved) {
-          setIsSaved(true);
-          setAiAlive(data.aiAlive ?? false);
-          if (data.apiKey) {
-            setApiKey(data.apiKey);
-            setSavedKeyDisplay(data.apiKey);
-          }
-          if (data.providerId && AI_PROVIDERS.some((p) => p.id === data.providerId)) {
-            setProvider(data.providerId);
-          }
-          if (data.model) setModel(data.model);
-        } else {
-          setIsSaved(false);
-          setAiAlive(false);
-        }
-      })
-      .catch(() => {
-        if (localStorage.getItem('ai_key_saved') === 'true') {
-          setIsSaved(true);
-          setAiAlive(null);
-        }
-      });
-  }, []);
+    let active = true;
+    fetch('/api/config/ai').then(res => {
+      if (!res.ok) throw new Error('Configuration unavailable');
+      return res.json();
+    }).then(data => {
+      if (!active || revision.current !== 0) return;
+      setIsSaved(data.isSaved === true);
+      setNeedsReconfiguration(data.needsReconfiguration === true);
+      setAiAlive(typeof data.aiAlive === 'boolean' ? data.aiAlive : null);
+      if (data.isSaved && !data.needsReconfiguration) {
+        const selected = AI_PROVIDERS.find(item => item.id === data.providerId);
+        if (selected) { setProvider(selected.id); setSavedProvider(selected.id); }
+        if (typeof data.apiKey === 'string') { setApiKey(data.apiKey); setSavedKeyDisplay(data.apiKey); }
+        if (typeof data.model === 'string' && data.model.trim()) setModel(data.model);
+      }
+    }).catch(() => {
+      if (active) setStatus(isEn ? '❌ Could not load saved settings. Retry before editing.' : '❌ No se pudo cargar la configuración guardada. Reintentá antes de editar.');
+    }).finally(() => { if (active) setConfigLoading(false); });
+    return () => { active = false; };
+  }, [isEn]);
 
-  const handleProviderChange = (id: ProviderId) => {
+  function invalidateVerification() {
+    revision.current += 1;
+    verifiedRevision.current = null;
+    setStatus('');
+    setLoading(false);
+  }
+
+  function handleProviderChange(id: ProviderId) {
+    invalidateVerification();
     setProvider(id);
-    const p = AI_PROVIDERS.find((x) => x.id === id);
-    if (p) {
-      setModel(p.defaultModel);
+    setModel(AI_PROVIDERS.find(item => item.id === id)!.defaultModel);
+    setApiKey('');
+    setSavedKeyDisplay(null);
+    setShowKey(false);
+  }
+
+  function failureMessage(code: string | undefined, httpStatus?: number) {
+    const messages: Record<string, [string, string]> = {
+      AI_AUTHENTICATION_FAILED: ['La clave no fue aceptada. Ingresá una clave propia de este proveedor.', 'The key was not accepted. Enter a key for this provider.'],
+      AI_PERMISSION_DENIED: ['Tu cuenta no tiene permisos para usar este modelo.', 'Your account cannot access this model.'],
+      AI_CREDITS_REQUIRED: ['El proveedor requiere saldo o facturación habilitada.', 'The provider requires credits or enabled billing.'],
+      AI_MODEL_NOT_FOUND: ['El modelo no está disponible. Revisá su nombre o usá el recomendado.', 'The model is unavailable. Check its name or use the recommendation.'],
+      AI_RATE_LIMITED: ['El proveedor alcanzó un límite de solicitudes o cuota. Reintentá más tarde; la conexión no quedó verificada.', 'The provider reached a request or quota limit. Retry later; the connection is not verified.'],
+      AI_REQUEST_REJECTED: ['El proveedor rechazó la solicitud. Revisá el modelo y su configuración.', 'The provider rejected the request. Review the model and its settings.'],
+      AI_EMPTY_RESPONSE: ['El proveedor no devolvió contenido utilizable. Probá otro modelo.', 'The provider returned no usable content. Try another model.'],
+      AI_PROVIDER_UNAVAILABLE: ['El proveedor no está disponible en este momento. Reintentá más tarde.', 'The provider is currently unavailable. Retry later.'],
+      AI_TIMEOUT: ['El proveedor tardó demasiado en responder. Reintentá más tarde.', 'The provider took too long to respond. Retry later.'],
+      AI_CONNECTION_FAILED: ['No se pudo conectar con el proveedor. Revisá la conexión y reintentá.', 'Could not connect to the provider. Check your connection and retry.'],
+      AI_KEY_REQUIRED_FOR_PROVIDER_CHANGE: ['Ingresá la clave propia del nuevo proveedor.', 'Enter a key for the newly selected provider.'],
+      AI_NOT_CONFIGURED: ['Ingresá tu clave de API.', 'Enter your API key.'],
+      AI_API_KEY_MASKED: ['Verificá la clave guardada o ingresá una clave completa.', 'Verify the saved key or enter a complete key.'],
+      AI_PROVIDER_RECONFIGURATION_REQUIRED: ['Elegí un proveedor soportado y volvé a configurar la conexión.', 'Choose a supported provider and reconfigure the connection.'],
+    };
+    const fallbackCode = ({ 401: 'AI_AUTHENTICATION_FAILED', 402: 'AI_CREDITS_REQUIRED', 403: 'AI_PERMISSION_DENIED', 404: 'AI_MODEL_NOT_FOUND', 429: 'AI_RATE_LIMITED' } as Record<number, string>)[httpStatus ?? 0];
+    const message = messages[code || fallbackCode];
+    return '❌ ' + (message ? message[isEn ? 1 : 0] : isEn ? 'Verification failed. Review the provider and model.' : 'No se pudo verificar la conexión. Revisá el proveedor y el modelo.');
+  }
+
+  async function verifySelection(version: number) {
+    if (!apiKey.trim() || !model.trim()) {
+      setStatus(isEn ? '❌ Enter an API key and model.' : '❌ Ingresá una clave de API y un modelo.');
+      return false;
     }
-  };
-
-  const keyUnchanged = savedKeyDisplay !== null && apiKey.trim() === savedKeyDisplay;
-
-  const handleSave = async () => {
-    setStatus('');
-    setLoading(true);
-
-    if (!apiKey.trim()) {
-      setStatus('❌ Ingresá tu clave de API.');
-      setLoading(false);
-      return;
-    }
-
     try {
-      let verifyWarning: string | undefined;
-
-      if (!keyUnchanged) {
-        const verifyRes = await fetch('/api/config/ai/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ apiKey, model: activeModel, providerId: provider }),
-        });
-        const verifyData = await verifyRes.json();
-
-        if (!verifyRes.ok && !verifyData.warning) {
-          setStatus(`❌ ${t('aiAssistant.verificationFailed')}` + (verifyData.error || t('aiAssistant.invalidKeyNoSave')));
-          setLoading(false);
-          return;
-        }
-        verifyWarning = verifyData.warning;
-      }
-
-      const res = await fetch('/api/config/ai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey, model: activeModel, providerId: provider }),
+      const response = await fetch('/api/config/ai/verify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId: provider, model: model.trim(),
+          ...(keyUnchanged ? { useSavedKey: true } : { apiKey: apiKey.trim() }) }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        localStorage.setItem('ai_key_saved', 'true');
-        setStatus(
-          data.keyUnchanged
-            ? `✅ ${
-                isEn
-                  ? 'Settings saved. Your API key stays the same.'
-                  : 'Configuración guardada. Tu clave de API no cambió.'
-              }`
-            : verifyWarning
-              ? `⚠️ ${verifyWarning}`
-              : `✅ ${t('aiAssistant.configSaveSuccess')}`,
-        );
-        setIsSaved(true);
-        setNeedsReconfiguration(false);
-      } else {
-        setStatus(`❌ ${t('aiAssistant.configSaveError')} ` + (data.error || ''));
+      const data = await response.json();
+      if (version !== revision.current) return false;
+      if (!response.ok || data.success !== true || data.warning) {
+        verifiedRevision.current = null;
+        setStatus(failureMessage(data.code, response.status));
+        return false;
       }
+      verifiedRevision.current = version;
+      setStatus(isEn ? '✅ Connection verified for this provider and model.' : '✅ Conexión verificada para este proveedor y modelo.');
+      return true;
     } catch {
-      setStatus(`❌ ${t('aiAssistant.configNetworkError')}`);
-    } finally {
-      setLoading(false);
+      if (version === revision.current) setStatus(failureMessage('AI_CONNECTION_FAILED'));
+      return false;
     }
-  };
+  }
 
-  const handleVerify = async () => {
-    setStatus('');
-    setLoading(true);
+  async function handleVerify() {
+    const version = revision.current;
+    verifiedRevision.current = null;
+    setLoading(true); setStatus('');
+    try { await verifySelection(version); }
+    finally { if (version === revision.current) setLoading(false); }
+  }
 
-    if (!apiKey.trim()) {
-      setStatus('❌ Ingresá tu clave de API.');
-      setLoading(false);
-      return;
-    }
-
-    // The stored key is already displayed masked: there is nothing to verify
-    // (and sending a placeholder would only produce a misleading result).
-    if (keyUnchanged) {
-      setStatus(
-        `⚠️ ${
-          isEn
-            ? 'This key is already saved. Enter a new key to verify it.'
-            : 'Esta clave ya está guardada. Ingresá una clave nueva para verificarla.'
-        }`,
-      );
-      setLoading(false);
-      return;
-    }
-
+  async function handleSave() {
+    const version = revision.current;
+    setLoading(true); setStatus('');
     try {
-      const res = await fetch('/api/config/ai/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apiKey, model: activeModel, providerId: provider }),
+      if (verifiedRevision.current !== version && !await verifySelection(version)) return;
+      if (version !== revision.current) return;
+      setSaving(true);
+      const response = await fetch('/api/config/ai', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey: apiKey.trim(), model: model.trim(), providerId: provider }),
       });
-      const data = await res.json();
-      if (res.ok) {
-        setStatus(data.warning ? `⚠️ ${data.warning}` : `✅ ${t('aiAssistant.connectionSuccess')}`);
-      } else {
-        setStatus(`❌ ${t('aiAssistant.verificationFailed')}` + (data.error || t('aiAssistant.invalidKey')));
+      const data = await response.json();
+      if (version !== revision.current) return;
+      if (!response.ok || data.success !== true) {
+        setStatus(failureMessage(data.code, response.status));
+        return;
       }
+      const normalizedKey = apiKey.trim();
+      const mask = keyUnchanged ? normalizedKey : normalizedKey.slice(0, 4) + '...' + normalizedKey.slice(-4);
+      setApiKey(mask); setSavedKeyDisplay(mask); setSavedProvider(provider); setShowKey(false);
+      localStorage.setItem('ai_key_saved', 'true');
+      setIsSaved(true); setAiAlive(true); setNeedsReconfiguration(false);
+      setStatus(isEn ? '✅ Settings saved. AI is ready to test.' : '✅ Configuración guardada. La IA está lista para probar.');
     } catch {
-      setStatus(`❌ ${t('aiAssistant.networkErrorVerify')}`);
+      if (version === revision.current) setStatus(isEn ? '❌ Could not save the settings. Retry.' : '❌ No se pudo guardar la configuración. Reintentá.');
     } finally {
-      setLoading(false);
+      if (version === revision.current) setLoading(false);
+      setSaving(false);
     }
-  };
-
-  if (isSaved && !needsReconfiguration) {
-    if (aiAlive === null) {
-      return (
-        <div className="max-w-md mx-auto bg-white rounded-xl shadow-md p-8 border border-gray-200 text-center">
-          <div className="text-5xl mb-4 animate-pulse">🤖</div>
-          <p className="text-gray-500 text-sm">
-            {isEn ? 'Verifying AI connection...' : 'Verificando conexión con IA...'}
-          </p>
-        </div>
-      );
-    }
-
-    if (aiAlive) {
-      return (
-        <div className="max-w-md mx-auto bg-white rounded-xl shadow-md p-8 border border-green-200 text-center">
-          <div className="text-5xl mb-4">🤖✨</div>
-          <h2 className="text-2xl font-bold text-gray-800 mb-2">{t('aiAssistant.assistantActivated')}</h2>
-          <p className="text-gray-600 mb-8">{t('aiAssistant.savedSuccessDesc')}</p>
-          <button
-            onClick={() => { setIsSaved(false); setStatus(''); }}
-            className="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-6 py-2 rounded-lg transition-colors"
-          >
-            {t('aiAssistant.editSettings')}
-          </button>
-        </div>
-      );
-    }
-
-    return (
-      <div className="max-w-md mx-auto bg-white rounded-xl shadow-md p-8 border border-red-200 text-center">
-        <div className="text-5xl mb-4">⚠️</div>
-        <h2 className="text-xl font-bold text-gray-800 mb-2">
-          {isEn ? 'AI connection failed' : 'La conexión con IA falló'}
-        </h2>
-        <p className="text-gray-600 mb-4 text-sm">
-          {isEn
-            ? 'The API key is saved but the AI is not responding. Check your configuration below.'
-            : 'La clave está guardada pero la IA no responde. Verificá tu configuración abajo.'}
-        </p>
-        <button
-          onClick={() => { setIsSaved(false); setStatus(''); }}
-          className="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-6 py-2 rounded-lg transition-colors"
-        >
-          {t('aiAssistant.editSettings')}
-        </button>
-      </div>
-    );
   }
 
   return (
@@ -341,6 +275,8 @@ export default function AiConfigTab() {
             </label>
             <select
               className="w-full p-2.5 border border-gray-300 rounded-lg bg-white text-black focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm font-medium"
+              aria-label={isEn ? 'AI provider' : 'Proveedor de IA'}
+              disabled={saving || configLoading}
               value={provider}
               onChange={(e) => handleProviderChange(e.target.value as ProviderId)}
             >
@@ -374,12 +310,21 @@ export default function AiConfigTab() {
 
           {/* Info del modelo seleccionado */}
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
-            <strong>{isEn ? 'Model:' : 'Modelo:'}</strong> {model}
-            {provider === 'openrouter' && (
+            <label htmlFor="ai-model" className="block font-semibold mb-2">{isEn ? 'Model' : 'Modelo'}</label>
+            <input id="ai-model" value={model} disabled={saving || configLoading}
+              onChange={event => { invalidateVerification(); setModel(event.target.value); }}
+              className="w-full p-2 border rounded bg-white text-black" autoComplete="off" />
+            <p className="mt-2">{isEn ? 'Recommended:' : 'Recomendado:'} {recommendation}</p>
+            <button type="button" disabled={saving || configLoading} className="underline mt-2"
+              onClick={() => { invalidateVerification(); setModel(recommendation); }}>
+              {isEn ? 'Use recommended model' : 'Usar modelo recomendado'}
+            </button>
+            <p className="mt-2">{isEn ? 'Each provider needs its own API key, model access and quota. Paid models may incur charges.' : 'Cada proveedor necesita su propia clave, acceso al modelo y cuota. Los modelos pagos pueden generar cargos.'}</p>
+            {provider === 'openrouter' && model === 'openrouter/free' && (
               <span className="block mt-1 text-amber-600">
                 {isEn
-                  ? 'OpenRouter routes to the best free model available.'
-                  : 'OpenRouter enruta automáticamente al mejor modelo gratuito disponible.'}
+                  ? 'OpenRouter selects an available free model; availability and rate limits vary.'
+                  : 'OpenRouter elige un modelo gratuito disponible; la disponibilidad y los límites varían.'}
               </span>
             )}
           </div>
@@ -394,10 +339,13 @@ export default function AiConfigTab() {
             </label>
             <div className="relative">
               <input
+                aria-label={isEn ? 'API key' : 'Clave de API'}
+                disabled={saving || configLoading}
+                autoComplete="off"
                 type={showKey ? 'text' : 'password'}
                 className="w-full p-2.5 pr-16 border border-gray-300 rounded-lg bg-white text-black focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm font-mono"
                 value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
+                onChange={(e) => { invalidateVerification(); setApiKey(e.target.value); }}
                 placeholder={instructions.keyHint}
               />
               <button
@@ -417,14 +365,14 @@ export default function AiConfigTab() {
             </label>
             <div className="flex gap-3">
               <button
-                disabled={loading || !apiKey}
+                disabled={loading || saving || configLoading || !apiKey.trim() || !model.trim()}
                 className="flex-1 bg-gray-200 hover:bg-gray-300 disabled:opacity-50 text-gray-700 text-sm font-medium px-4 py-2.5 rounded-lg transition-colors"
                 onClick={handleVerify}
               >
                 {t('aiAssistant.verifyConnection')}
               </button>
               <button
-                disabled={loading || !apiKey}
+                disabled={loading || saving || configLoading || !apiKey.trim() || !model.trim()}
                 className="flex-1 bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white text-sm font-medium px-4 py-2.5 rounded-lg transition-colors"
                 onClick={handleSave}
               >
@@ -433,9 +381,12 @@ export default function AiConfigTab() {
             </div>
           </div>
 
+          {isSaved && <p className="text-xs text-muted-foreground">{isEn ? 'A configuration is saved. Verify any changes before saving.' : 'Hay una configuración guardada. Verificá los cambios antes de guardarlos.'} {aiAlive === false && (isEn ? 'The saved configuration did not respond when it was loaded.' : 'La configuración guardada no respondió durante su carga.')}</p>}
+
           {/* Status */}
           {status && (
             <div
+              role={status.startsWith('✅') ? 'status' : 'alert'}
               className={`p-3 rounded-lg text-sm font-medium border ${
                 status.includes('✅')
                   ? 'bg-green-50 border-green-200 text-green-800'

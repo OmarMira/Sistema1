@@ -27,6 +27,15 @@ describe('Documented provider payload policies', () => {
     expect(prepareAiRequestBody('https://api.deepseek.com/v1', { model: 'deepseek-flash', messages })).toMatchObject({ thinking: { type: 'disabled' } });
     expect(prepareAiRequestBody('https://generativelanguage.googleapis.com/v1beta/openai', { model: 'gemini-3.6-flash', messages })).toMatchObject({ reasoning_effort: 'minimal' });
   });
+  it('does not overwrite explicitly enabled DeepSeek thinking', () => {
+    expect(prepareAiRequestBody('https://api.deepseek.com/v1', { thinking: { type: 'enabled' } }).thinking).toEqual({ type: 'enabled' });
+  });
+  it('keeps zero token limits when adapting modern OpenAI requests', () => {
+    const body = prepareAiRequestBody('https://api.openai.com/v1', { model: 'gpt-5.4-mini', max_tokens: 0, temperature: 0, messages });
+    expect(body.max_completion_tokens).toBe(0);
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('temperature');
+  });
   it('retains OpenRouter structured routing and native Claude importer fields', () => {
     const router = { model: 'openrouter/free', response_format: { type: 'json_object' }, provider: { require_parameters: true }, messages };
     expect(prepareAiRequestBody('https://openrouter.ai/api/v1', router)).toEqual(router);

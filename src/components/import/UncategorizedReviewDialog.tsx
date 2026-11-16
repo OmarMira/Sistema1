@@ -26,6 +26,8 @@ import { useAuthStore } from '@/store/auth-store';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { AiProposalSection } from '@/components/import/AiProposalSection';
 import { logger } from '@/lib/logger';
+import { MovementBreakdownForm } from './MovementBreakdownForm';
+import { requiresMovementBreakdown } from '@/lib/services/movement-breakdown-policy';
 
 interface UncategorizedTransaction {
   id: string;
@@ -48,6 +50,7 @@ type FetchState = 'loading' | 'loaded' | 'error';
 
 export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogProps) {
   const t = useLanguageStore((s) => s.t);
+  const language = useLanguageStore((s) => s.language);
   const activeCompany = useAuthStore((s) => s.activeCompany);
   const companyId = activeCompany?.id ?? null;
 
@@ -239,6 +242,11 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                         </TableCell>
                         <TableCell className="max-w-[220px] truncate">
                           <span className="block truncate">{tx.description}</span>
+                          {!tx.isReconciled && requiresMovementBreakdown(tx.description) && (
+                            <Badge variant="outline" className="mt-0.5 text-[10px]">
+                              {language === 'es' ? 'Requiere desglose' : 'Needs breakdown'}
+                            </Badge>
+                          )}
                           {proposalPending && (
                             <Badge
                               variant="outline"
@@ -285,6 +293,10 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                   {new Date(selectedTx.date).toLocaleDateString()} · {selectedTx.description} ·{' '}
                   {selectedTx.amount.toFixed(2)}
                 </p>
+                {!selectedTx.isReconciled && requiresMovementBreakdown(selectedTx.description) ? (
+                  <MovementBreakdownForm key={selectedTx.id} transaction={selectedTx} accounts={accounts} companyId={companyId ?? ''}
+                    onResolved={() => { void fetchQueue(); setSelectedTxId(null); setSelectedGlId(null); }} />
+                ) : <>
                 <AccountSelector
                   accounts={accounts}
                   value={selectedGlId}
@@ -307,6 +319,7 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                     )}
                   </Button>
                 </DialogFooter>
+                </>}
               </div>
             )}
           </div>

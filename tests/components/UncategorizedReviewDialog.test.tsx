@@ -116,6 +116,25 @@ function renderDialog() {
 }
 
 describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
+  it('asks for a breakdown on the selected loan payment without blocking a different movement', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([
+        { ...TX_A, description: 'Pago préstamo capital e intereses' },
+        { ...TX_A, id: 'other', description: 'Office supplies' },
+      ]);
+      if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+    const user = userEvent.setup();
+    renderDialog();
+    await user.click(await screen.findByText('Pago préstamo capital e intereses'));
+    expect(screen.getByText('Pending clarification')).toBeInTheDocument();
+    expect(screen.queryByTestId('confirm-classify-btn')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
+    await user.click(screen.getByText('Office supplies'));
+    expect(screen.queryByText('Pending clarification')).not.toBeInTheDocument();
+    expect(screen.getByTestId('confirm-classify-btn')).toBeInTheDocument();
+  });
   it('T8: the review queue is displayed', async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);

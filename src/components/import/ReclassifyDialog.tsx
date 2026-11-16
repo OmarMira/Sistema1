@@ -16,6 +16,8 @@ import { useLanguageStore } from '@/store/language-store';
 import { useAuthStore } from '@/store/auth-store';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { logger } from '@/lib/logger';
+import { MovementBreakdownForm } from './MovementBreakdownForm';
+import { requiresMovementBreakdown } from '@/lib/services/movement-breakdown-policy';
 import type { EntityType } from '@/internal/company-knowledge/entity/types';
 
 interface ReclassifyTransaction {
@@ -207,7 +209,10 @@ export function ReclassifyDialog({
           <DialogDescription>{t('banks.reclassifyTx.description')}</DialogDescription>
         </DialogHeader>
 
-        {transaction && (
+        {transaction && !transaction.glAccountId && requiresMovementBreakdown(transaction.description) ? (
+          <MovementBreakdownForm key={transaction.id} transaction={transaction} accounts={accounts} companyId={activeCompany?.id ?? ''}
+            onResolved={(accountId) => { onReclassified(transaction.id, accountId); onOpenChange(false); }} />
+        ) : transaction && (
           <div className="space-y-4">
             <div className="space-y-1 rounded-md border p-3 text-sm">
               <p className="font-medium">{transaction.description}</p>

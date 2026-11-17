@@ -15,10 +15,26 @@ The existing known/unknown/error behavior and company/direction lookup boundarie
 remain unchanged. This does not itself confirm aliases, merge identities, create
 rules or apply anything to bank movements.
 
+## Confirmed identities before grouping
+
+The smart-classify queue extracts each eligible movement independently before
+assigning a unique exact active identity. Confirmed aliases then share a stable
+CompanyKnowledge ID. A known identity stays visible even with one movement.
+Original descriptions, total amounts and weighted debit/credit profiles remain
+available. Different concepts are not declared equivalent by identity grouping.
+
+Only existing manual (`user`) and identity-service (`company_knowledge`) records
+establish this projection; AI or unknown provenance remains advisory. Ambiguous
+exact owners, retired identities and merely similar names never lend confirmation.
+Unresolved movements retain the previous detector/frequency behavior. In
+particular, lossy punctuation-normalized clusters are never labeled KNOWN after
+they have already combined different spellings.
+
 ## Offline checks
 
 ```sh
 node node_modules/vitest/vitest.mjs run --config vitest.entity-memory.config.ts
+node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-grouping.config.ts
 node node_modules/typescript/bin/tsc --noEmit --incremental false
 ```
 

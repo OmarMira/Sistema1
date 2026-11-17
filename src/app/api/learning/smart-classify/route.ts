@@ -3,7 +3,8 @@ import { db } from '@/lib/db';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
 import { requireCompanyContext } from '@/lib/context-storage';
-import { loadConfig, clusterByBehavior } from '@/lib/services/entity-detector';
+import { loadConfig } from '@/lib/services/entity-detector';
+import { clusterWithConfirmedIdentities, type ConfirmedIdentityRecord } from '@/lib/services/confirmed-identity-grouping';
 import { logger } from '@/lib/logger';
 import { toNum } from '@/lib/utils/decimal';
 import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
@@ -42,7 +43,7 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
     }));
 
     const config = loadConfig();
-    const candidates = clusterByBehavior(rawTransactions, config);
+    let identities: ConfirmedIdentityRecord[] = [];
 
     // Relationship context is advisory, never evidence that movements are resolved.
     // Keep the existing exact normalized-name lookup; do not infer confirmed identity.
@@ -62,8 +63,9 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
     try {
       const knowledgeEntries = await db.companyKnowledge.findMany({
         where: { companyId, status: 'active' },
-        select: { canonicalName: true, aliases: true, relationship: true, source: true },
+        select: { id: true, canonicalName: true, aliases: true, relationship: true, source: true, mergedIntoId: true },
       });
+      identities = knowledgeEntries;
       for (const entry of knowledgeEntries) {
         if (!entry.relationship) continue;
         for (const name of [entry.canonicalName, ...(entry.aliases ?? [])]) {
@@ -77,6 +79,7 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
       // CompanyKnowledge may not exist. Missing context must not hide pending work.
     }
 
+    const candidates = clusterWithConfirmedIdentities(rawTransactions, config, identities);
     return NextResponse.json({ data: candidates.map((candidate) => {
       const existingRelationship = relationships.get(normalizeForComparison(candidate.canonicalName));
       return existingRelationship ? { ...candidate, existingRelationship } : candidate;

@@ -9,7 +9,7 @@ vi.mock('@/lib/api-handler', () => ({ apiHandler: (handler: unknown) => handler 
 vi.mock('@/lib/context-storage', () => ({ requireCompanyContext: mocks.context }));
 vi.mock('@/lib/module-entitlement-guard', () => ({ requireModuleEntitlement: mocks.entitlement }));
 vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn(), error: vi.fn() } }));
-vi.mock('@/lib/services/entity-detector', () => ({ loadConfig: () => ({}), clusterByBehavior: mocks.cluster }));
+vi.mock('@/lib/services/entity-detector', () => ({ loadConfig: () => ({ validation: { minOccurrences: 2 } }), clusterByBehavior: mocks.cluster, clusterCandidates: mocks.cluster }));
 vi.mock('@/lib/db', () => ({ db: {
   bankTransaction: { findMany: mocks.transactions, update: mocks.write, updateMany: mocks.write },
   entityContext: { findMany: mocks.contexts, upsert: mocks.write },
@@ -53,6 +53,16 @@ describe('smart-classify eligible accounting queue', () => {
     expect(mocks.write).not.toHaveBeenCalled();
   });
 
+  it('groups confirmed alias singletons before cutoff while preserving tenant authority and original samples', async () => {
+    mocks.contexts.mockResolvedValue([]);
+    mocks.knowledge.mockResolvedValue([{ id: 'confirmed-1', canonicalName: 'Confirmed Example', aliases: ['NUBE FICTICIA', 'OTRA FICTICIA'], source: 'company_knowledge', relationship: 'CLIENTE', mergedIntoId: null }]);
+    mocks.cluster.mockReturnValue([{ ...candidate, occurrences: 1 }, { ...unknown, occurrences: 1 }]);
+    const res = await request();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ data: [{ ...candidate, id: 'confirmed-1', resolvedEntityId: 'confirmed-1', identityStatus: 'KNOWN', canonicalName: 'Confirmed Example', existingRelationship: { role: 'CLIENTE', source: 'company_knowledge' } }] });
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
+
   it('uses tenant authority and every eligibility invariant without any writes', async () => {
     const res = await request();
     expect(res.status).toBe(200);
@@ -65,7 +75,7 @@ describe('smart-classify eligible accounting queue', () => {
     });
     expect(mocks.contexts).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'active-company' } }));
     expect(mocks.knowledge).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'active-company', status: 'active' } }));
-    expect(mocks.cluster).toHaveBeenCalledWith([{ description: 'Security deposit', amount: 50, date: '2026-01-01T00:00:00.000Z' }], {});
+    expect(mocks.cluster).toHaveBeenCalledWith([{ description: 'Security deposit', amount: 50, date: '2026-01-01T00:00:00.000Z' }], { validation: { minOccurrences: 2 } }, { mode: 'exact', extraNumberStrip: true, smartFrequency: true, minOccurrences: 1 });
     expect(mocks.write).not.toHaveBeenCalled();
   });
 
@@ -75,7 +85,7 @@ describe('smart-classify eligible accounting queue', () => {
     const res = await request();
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ data: [] });
-    expect(mocks.cluster).toHaveBeenCalledWith([], {});
+    expect(mocks.cluster).toHaveBeenCalledWith([], { validation: { minOccurrences: 2 } }, { mode: 'exact', extraNumberStrip: true, smartFrequency: true });
     expect(mocks.write).not.toHaveBeenCalled();
   });
 

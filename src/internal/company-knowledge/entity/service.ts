@@ -1146,6 +1146,10 @@ export interface ConfirmEntityIdentityInput {
   canonicalName: string;
   observedAlias: string;
   entityType: EntityType;
+  /** Bind an existing-identity selection under the same company lock. */
+  targetEntityId?: string;
+  /** Explicit review must not claim confirmation by silently reusing AI records. */
+  rejectUnconfirmedExisting?: boolean;
   reason?: string;
 }
 
@@ -1197,6 +1201,20 @@ export async function confirmEntityIdentity(
     const records = await tx.companyKnowledge.findMany({
       where: { companyId: input.companyId, status: 'active' },
     });
+
+    const canonicalOwners = records.filter(record => normalizeForResolution(record.canonicalName) === normalizedCanonical);
+    if (input.rejectUnconfirmedExisting && (canonicalOwners.length > 1 || canonicalOwners.some(record =>
+      record.mergedIntoId || !['user', 'company_knowledge'].includes(record.source)))) {
+      throw new Error('Existing identity requires review');
+    }
+    if (input.targetEntityId) {
+      const selected = records.find(record => record.id === input.targetEntityId);
+      if (canonicalOwners.length !== 1 || !selected || selected.mergedIntoId ||
+          normalizeForResolution(selected.canonicalName) !== normalizedCanonical ||
+          !['user', 'company_knowledge'].includes(selected.source)) {
+        throw new Error('Selected identity is no longer available');
+      }
+    }
 
     // 4. Check for alias conflict: same alias already on a DIFFERENT entity
     for (const record of records) {

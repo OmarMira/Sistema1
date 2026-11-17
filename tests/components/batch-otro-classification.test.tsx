@@ -127,6 +127,7 @@ vi.mock('@/lib/logger', () => ({
 // ─── Test data ────────────────────────────────────────────────────────
 const debitCandidate = {
   id: 'can_1',
+  resolvedEntityId: 'confirmed-debit', identityStatus: 'KNOWN',
   canonicalName: 'DEBIT ENTITY',
   occurrences: 5,
   directionProfile: { creditPct: 0.1, debitPct: 0.9 },
@@ -135,6 +136,7 @@ const debitCandidate = {
 
 const otroCandidate1 = {
   id: 'can_2',
+  resolvedEntityId: 'confirmed-other-one', identityStatus: 'KNOWN',
   canonicalName: 'OTHER ENTITY ONE',
   occurrences: 3,
   directionProfile: { creditPct: 0.3, debitPct: 0.7 },
@@ -143,6 +145,7 @@ const otroCandidate1 = {
 
 const otroCandidate2 = {
   id: 'can_3',
+  resolvedEntityId: 'confirmed-other-two', identityStatus: 'KNOWN',
   canonicalName: 'OTHER ENTITY TWO',
   occurrences: 7,
   directionProfile: { creditPct: 0.5, debitPct: 0.5 },

@@ -289,6 +289,32 @@ describe('confirmEntityIdentity', () => {
     expect(mockAuditEntries).toHaveLength(1); // no create / add_alias audit entry
   });
 
+  it('rejects a selected stable identity that no longer matches the canonical name without writes', async () => {
+    const entity = await confirmEntityIdentity({ companyId: 'company_A', canonicalName: 'Example Company', observedAlias: 'Original Alias', entityType: 'company' });
+    const before = JSON.stringify(mockRecords);
+    const auditCount = mockAuditEntries.length;
+    await expect(confirmEntityIdentity({ companyId: 'company_A', canonicalName: 'Different Company', observedAlias: 'New Alias', entityType: 'company', targetEntityId: entity.id })).rejects.toThrow('Selected identity is no longer available');
+    expect(JSON.stringify(mockRecords)).toBe(before);
+    expect(mockAuditEntries).toHaveLength(auditCount);
+  });
+
+  it('rejects duplicate canonical owners rather than substituting a different stable ID', async () => {
+    const selected = await confirmEntityIdentity({ companyId: 'company_A', canonicalName: 'Example Company', observedAlias: 'Existing Alias', entityType: 'company' });
+    // Imported legacy corruption: a proposal owns the same canonical name.
+    mockRecords.unshift({ ...mockRecords[0], id: 'wrong-row', source: 'ai', aliases: ['Bank Alias'] });
+    const before = JSON.stringify(mockRecords), audits = mockAuditEntries.length;
+    await expect(confirmEntityIdentity({ companyId: 'company_A', canonicalName: 'Example Company', observedAlias: 'Bank Alias', entityType: 'company', targetEntityId: selected.id })).rejects.toThrow('Selected identity is no longer available');
+    expect(JSON.stringify(mockRecords)).toBe(before); expect(mockAuditEntries).toHaveLength(audits);
+  });
+
+  it.each(['ai', 'unknown-source'])('rejects unconfirmed canonical reuse for explicit review (%s) without alias or audit writes', async source => {
+    await confirmEntityIdentity({ companyId: 'company_A', canonicalName: 'Example Company', observedAlias: 'Original Alias', entityType: 'company' });
+    mockRecords[0].source = source;
+    const before = JSON.stringify(mockRecords), audits = mockAuditEntries.length;
+    await expect(confirmEntityIdentity({ companyId: 'company_A', canonicalName: 'Example Company', observedAlias: 'Bank Alias', entityType: 'company', rejectUnconfirmedExisting: true })).rejects.toThrow('Existing identity requires review');
+    expect(JSON.stringify(mockRecords)).toBe(before); expect(mockAuditEntries).toHaveLength(audits);
+  });
+
   // TEST 6: AI proposal without confirmation → NOTHING persisted
   it('TEST 6: AI proposal alone persists nothing', async () => {
     // Simulate: AI produces a proposal but user does NOT confirm

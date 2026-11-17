@@ -30,11 +30,38 @@ Unresolved movements retain the previous detector/frequency behavior. In
 particular, lossy punctuation-normalized clusters are never labeled KNOWN after
 they have already combined different spellings.
 
+## Review an observed identity
+
+Unresolved wizard rows now offer **New entity**, **Existing entity** and **Leave
+pending** before relationship controls. Choosing pending performs no write.
+Existing identities are loaded from the paginated active-company catalog; only
+manual/identity-service provenance is selectable. Confirmation explicitly links
+the observed bank name to the chosen canonical name, never merges two existing
+records or changes the original bank descriptions. Existing-record conflicts
+must use the separate guarded entity-management merge flow.
+
+`POST /api/company-knowledge/confirm-identity` accepts only `canonicalName`,
+`observedAlias`, `entityType` (`person`, `company`, `financial_product`, `platform`,
+`asset`) and optional `targetEntityId`. Authentication, active-tenant and CSRF
+checks remain owned by the existing API wrapper. Confirmation requires a company
+administrator. An existing-ID selection is checked under the company lock before
+alias/audit writes. It cannot silently create a different identity if the selected
+name was changed, retired, moved, ambiguous or unavailable. Existing AI/unknown
+provenance cannot be promoted by new-identity confirmation: that command rejects
+without alias/audit writes, leaving the existing record for explicit review.
+
+The endpoint returns the stable ID/canonical name, or 400 for invalid fields and
+409 for an unresolved identity conflict. A failed confirmation stays pending.
+Identity-only confirmation does not save a business relationship, create/activate
+a rule, assign an account or modify a transaction. Wizard state uses candidate
+IDs rather than editable names, preserving subsequent role review after renaming.
+
 ## Offline checks
 
 ```sh
 node node_modules/vitest/vitest.mjs run --config vitest.entity-memory.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-grouping.config.ts
+node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-review.config.ts
 node node_modules/typescript/bin/tsc --noEmit --incremental false
 ```
 

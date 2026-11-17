@@ -32,6 +32,7 @@ import { useLanguageStore } from '@/store/language-store';
 import { useAuthStore } from '@/store/auth-store';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
+import { EntityIdentityReview } from './EntityIdentityReview';
 import { ROLE_LABELS } from '@/lib/constants/entity-roles';
 import type { EntityRole } from '@/lib/constants/entity-roles';
 import { TRANSACTION_INTENT_VALUES } from '@/lib/constants/transaction-intent';
@@ -52,6 +53,8 @@ interface EntityCandidate {
   sampleDescriptions: string[];
   totalAmount?: number;
   existingRelationship?: { role: string; source: string };
+  resolvedEntityId?: string;
+  identityStatus?: 'KNOWN';
 }
 
 interface SaveOutcome {
@@ -201,7 +204,7 @@ export function EntityOnboardingModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Per-entity state: canonicalName → state machine
+  // Per-candidate stable ID → state machine (names can change after alias confirmation).
   const [entityStates, setEntityStates] = useState<Record<string, EntityState>>({});
   // Per-entity suggestion data
   const [suggestions, setSuggestions] = useState<Record<string, SuggestionData>>({});
@@ -223,7 +226,7 @@ export function EntityOnboardingModal({
 
   function ruleDirection(name: string): string {
     if (ruleDirections[name] !== undefined) return ruleDirections[name];
-    const profile = candidates.find((candidate) => candidate.canonicalName === name)?.directionProfile;
+    const profile = candidates.find((candidate) => candidate.id === name)?.directionProfile;
     if (profile?.debitPct === 1 && profile.creditPct === 0) return 'debit';
     if (profile?.creditPct === 1 && profile.debitPct === 0) return 'credit';
     return '';
@@ -317,7 +320,7 @@ export function EntityOnboardingModal({
   }
 
   function accountGuidanceSection(candidate: EntityCandidate) {
-    const name = candidate.canonicalName;
+    const name = candidate.id;
     const guidance = suggestions[name]?.accountGuidance;
     if (glAccountsLoading) return <p className="text-sm text-muted-foreground">{t('learning.loadingAccounts')}</p>;
     if (glAccountsError) return <p role="alert" className="text-sm text-destructive">{glAccountsError}</p>;
@@ -346,7 +349,7 @@ export function EntityOnboardingModal({
 
   /* ── AI suggest (State 1 → State 2 → State 3) ─────────────────────── */
   const handleAskAI = useCallback(async (candidate: EntityCandidate) => {
-    const name = candidate.canonicalName;
+    const name = candidate.id;
     if (entityStates[name] === 'ai-loading') return;
 
     setState(name, 'ai-loading');
@@ -356,8 +359,8 @@ export function EntityOnboardingModal({
     abortControllers.current[name] = controller;
 
     const body: Record<string, unknown> = {
-      entityName: name,
-      description: descriptions[name] || name,
+      entityName: candidate.canonicalName,
+      description: descriptions[name] || candidate.canonicalName,
       companyId,
       directionProfile: candidate.directionProfile,
       sampleDescriptions: candidate.sampleDescriptions,
@@ -429,6 +432,8 @@ export function EntityOnboardingModal({
     userDescription?: string,
     extra?: { createRule?: boolean; intent?: string; glAccountCode?: string },
   ) {
+    const candidate = candidates.find(item => item.id === name);
+    if (!candidate?.resolvedEntityId || candidate.identityStatus !== 'KNOWN') return;
     if (savingNames.current.has(name) || getState(name) === 'saved') return;
     const direction = ruleDirection(name);
     if (extra?.createRule && direction !== 'debit' && direction !== 'credit') return;
@@ -440,8 +445,8 @@ export function EntityOnboardingModal({
     try {
       const body: Record<string, unknown> = {
         companyId,
-        pattern: name,
-        userInput: name,
+        pattern: candidate.canonicalName,
+        userInput: candidate.canonicalName,
         role,
         createRule: extra?.createRule ?? false,
         ...(extra?.createRule ? { transactionDirection: direction } : {}),
@@ -492,7 +497,7 @@ export function EntityOnboardingModal({
 
   /* ── Enter manual mode (State 1 or 3 → State 6) ───────────────────── */
   function handleEnterManual(name: string, prefillRole?: string) {
-    const role = prefillRole || manualRoles[name] || candidates.find((c) => c.canonicalName === name)?.existingRelationship?.role;
+    const role = prefillRole || manualRoles[name] || candidates.find((c) => c.id === name)?.existingRelationship?.role;
     if (role) {
       const isBaseRole = ACTOR_ROLES.some((baseRole) => baseRole === role);
       setManualRoles((prev) => ({ ...prev, [name]: isBaseRole ? role : CUSTOM_ROLE }));
@@ -508,7 +513,7 @@ export function EntityOnboardingModal({
     if (role === 'OTRO') {
       const desc = descriptions[name]?.trim();
       if (!desc || desc.length < 5) return;
-      const candidate = candidates.find((c) => c.canonicalName === name);
+      const candidate = candidates.find((c) => c.id === name);
       if (candidate) {
         await handleAskAI(candidate);
       }
@@ -576,7 +581,8 @@ export function EntityOnboardingModal({
         ) : (
           <div className="flex-1 overflow-y-auto space-y-3 pr-1">
             {remainingCandidates.map((candidate) => {
-              const name = candidate.canonicalName;
+              const name = candidate.id;
+              const identityReady = candidate.identityStatus === 'KNOWN' && Boolean(candidate.resolvedEntityId);
               const state = getState(name);
               const suggestion = suggestions[name];
               const manualRole = manualRoles[name] ?? '';
@@ -601,7 +607,7 @@ export function EntityOnboardingModal({
                   {/* ── Header: always visible ──────────────────────────── */}
                   <div className="flex items-center justify-between">
                     <h4 className="font-bold text-base truncate text-primary">
-                      {name}
+                      {candidate.canonicalName}
                       <span className="text-muted-foreground font-normal text-xs ml-1.5">
                         {t('learning.transactions').replace('{count}', String(candidate.occurrences))}
                         {' · '}
@@ -610,6 +616,12 @@ export function EntityOnboardingModal({
                     </h4>
                   </div>
 
+                  {!identityReady && <EntityIdentityReview key={`${companyId}:${candidate.id}`} companyId={companyId}
+                    observedName={candidate.canonicalName} locale={language} onConfirmed={(identity) => {
+                      setCandidates(previous => previous.map(item => item.id === candidate.id
+                        ? { ...item, canonicalName: identity.canonicalName, resolvedEntityId: identity.id, identityStatus: 'KNOWN' } : item));
+                    }} />}
+                  {identityReady && <>
                   {candidate.existingRelationship && !saveOutcomes[name] && (
                     <p className="text-xs text-muted-foreground">
                       {t('learning.recordedRelationship', { role: candidate.existingRelationship.role })}
@@ -1009,6 +1021,7 @@ export function EntityOnboardingModal({
                       </div>
                     </div>
                   )}
+                  </>}
                 </div>
               );
             })}

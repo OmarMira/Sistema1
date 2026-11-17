@@ -191,6 +191,7 @@ vi.mock('@/lib/logger', () => ({
 
 const mixedCandidate = {
   id: 'can_1',
+  resolvedEntityId: 'confirmed-mixed', identityStatus: 'KNOWN',
   canonicalName: 'MIXED ENTITY',
   occurrences: 10,
   directionProfile: { creditPct: 0.45, debitPct: 0.55 },
@@ -199,6 +200,7 @@ const mixedCandidate = {
 
 const debitCandidate = {
   id: 'can_2',
+  resolvedEntityId: 'confirmed-debit', identityStatus: 'KNOWN',
   canonicalName: 'DEBIT ENTITY',
   occurrences: 5,
   directionProfile: { creditPct: 0.1, debitPct: 0.9 },
@@ -207,6 +209,7 @@ const debitCandidate = {
 
 const creditCandidate = {
   id: 'can_3',
+  resolvedEntityId: 'confirmed-credit', identityStatus: 'KNOWN',
   canonicalName: 'CREDIT ENTITY',
   occurrences: 3,
   directionProfile: { creditPct: 0.95, debitPct: 0.05 },
@@ -306,6 +309,38 @@ describe('EntityOnboardingModal', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  describe('identity decisions before relationship review', () => {
+    it('keeps unresolved identity pending without suggestion or classification writes', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      setupFetch([{ ...debitCandidate, resolvedEntityId: undefined, identityStatus: undefined }]);
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await user.click(await screen.findByRole('button', { name: 'Leave pending' }));
+      expect(screen.queryByTestId('manual-select-btn')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('pre-classify-btn')).not.toBeInTheDocument();
+      expect(mockFetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
+    });
+
+    it('confirms identity without relationship writes then offers relationship review under the canonical name', async () => {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      setupFetch([{ ...debitCandidate, resolvedEntityId: undefined, identityStatus: undefined }]);
+      const previous = mockFetch.getMockImplementation()!;
+      mockFetch.mockImplementation((url: string, options?: RequestInit) => String(url).includes('/confirm-identity')
+        ? Promise.resolve({ ok: true, json: async () => ({ data: { id: 'canonical-1', canonicalName: 'Confirmed Example', identityStatus: 'KNOWN' } }) })
+        : previous(url, options));
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await user.click(await screen.findByRole('button', { name: 'New entity' }));
+      await user.click(screen.getByRole('button', { name: 'Confirm identity only' }));
+      await screen.findByTestId('manual-select-btn');
+      expect(screen.getByText('Confirmed Example')).toBeInTheDocument();
+      expect(mockFetch.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
+      expect(mockFetch.mock.calls.filter(([url]) => String(url).includes('classify-entity'))).toHaveLength(0);
+      await user.click(screen.getByTestId('pre-classify-btn'));
+      await screen.findByTestId('accept-suggestion-btn');
+      const suggestionCall = mockFetch.mock.calls.find(([url]) => String(url).includes('suggest-role'))!;
+      expect(JSON.parse(suggestionCall[1].body).entityName).toBe('Confirmed Example');
+    });
   });
 
   describe('per-entity suggestion lifecycle', () => {

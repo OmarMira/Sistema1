@@ -233,6 +233,25 @@ describe('suggestGlAccount', () => {
     expect(mockLookupTreatment).toHaveBeenLastCalledWith(expect.anything(), 'comp_1', 'ent_1', direction ?? undefined);
   });
 
+  it.each(['debit', 'credit', null] as const)('does not inherit a treatment from an unconfirmed CANDIDATE (%s)', async direction => {
+    vi.clearAllMocks();
+    mockResolveEntity.mockResolvedValue({
+      status: 'CANDIDATE', entityId: 'similar-entity', score: 0.99,
+      source: 'import', consultedAt: '2026-01-01T00:00:00.000Z',
+    });
+    // A usable treatment exists: the identity boundary must stop its lookup,
+    // not merely conceal an absent account after consulting another entity.
+    mockLookupTreatment.mockResolvedValue({ status: 'FOUND', glAccountId: 'gla_1' });
+    const result = await suggestGlAccount('comp_1', 'ACME VARIANT', null, direction, mockGlAccounts, mockPrismaClient);
+    expect(result).toBeNull();
+    expect(mockResolveEntity).toHaveBeenCalledExactlyOnceWith('comp_1', 'ACME VARIANT');
+    expect(mockCreateAdapter).not.toHaveBeenCalled();
+    expect(mockLookupTreatment).not.toHaveBeenCalled();
+    expect(mockMatchAuthorizedPattern).not.toHaveBeenCalled();
+    expect(mockGetByType).not.toHaveBeenCalled();
+    expect(mockAdapterCreate).not.toHaveBeenCalled();
+  });
+
   it('returns null when UNKNOWN', async () => {
     mockResolveEntity.mockResolvedValue({ status: 'UNKNOWN' });
     const result = await suggestGlAccount('comp_1', 'unknown vendor', null, 'debit', mockGlAccounts, mockPrismaClient);

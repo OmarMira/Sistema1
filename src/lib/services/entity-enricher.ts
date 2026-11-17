@@ -173,7 +173,9 @@ export async function resolveKnowledgeSuggestion(
     throw new Error(`KE entity resolution error: ${entityResolution.reason}`);
   }
 
-  if (entityResolution.status === 'UNKNOWN') {
+  // Similarity is evidence for human identity review, not authority to read
+  // another entity's accounting treatment. Only a confirmed identity proceeds.
+  if (entityResolution.status !== 'KNOWN') {
     return resolution;
   }
 

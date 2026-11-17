@@ -401,7 +401,7 @@ describe('EntityOnboardingModal', () => {
       const saves = mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'));
       expect(saves).toHaveLength(1);
       expect(JSON.parse(saves[0][1].body)).toEqual({
-        companyId: 'comp_1', pattern: 'DEBIT ENTITY', userInput: 'DEBIT ENTITY', role: 'PROVEEDOR', createRule: false,
+        companyId: 'comp_1', pattern: 'DEBIT ENTITY', userInput: 'DEBIT ENTITY', entityId: 'confirmed-debit', role: 'PROVEEDOR', createRule: false,
       });
     });
 

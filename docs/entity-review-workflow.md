@@ -80,6 +80,23 @@ notes changed since the proposal. No rule, financial record, member or permissio
 is written by this flow. A failed or unapproved proposal is not presented as an
 active partner relationship.
 
+## Identity-bound operational relationship review
+
+The wizard sends the confirmed `entityId` with explicit relationship saves to
+`POST /api/learning/classify-entity`. This optional field preserves legacy
+name-only callers. When supplied, the service locks the active company and
+requires exactly one active, nonmerged canonical/alias owner, of manual or
+identity-service provenance, matching that ID and name. Missing, foreign,
+ambiguous or unconfirmed identity evidence is rejected before context/rule writes.
+
+The saved operational context uses the canonical name. Its role-memory projection
+carries the same canonical ID and actor provenance, inside the lock-owning
+transaction. An ID-bound memory failure rejects the transaction rather than
+reporting a partial success. A name-only caller retains the previous best-effort
+post-commit null-ID bridge. Identity/role
+confirmation does not implicitly create a rule or change bank movements. The
+separate Company Knowledge business-fact approval policy is not bypassed.
+
 ## Offline checks
 
 ```sh
@@ -87,6 +104,7 @@ node node_modules/vitest/vitest.mjs run --config vitest.entity-memory.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-grouping.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-review.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.company-linked-people.config.ts
+node node_modules/vitest/vitest.mjs run --config vitest.entity-relationship-review.config.ts
 node node_modules/typescript/bin/tsc --noEmit --incremental false
 ```
 

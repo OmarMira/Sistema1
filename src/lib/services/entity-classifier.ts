@@ -5,7 +5,7 @@ import { normalizePattern } from '@/lib/services/pattern-normalizer';
 import { normalize } from '@/lib/services/rule-engine-adapter/conditions-normalizer';
 import { logger } from '@/lib/logger';
 import type { EntityCandidate } from '@/lib/services/entity-detector';
-import type { EntityContext } from '@prisma/client';
+import { Prisma, type EntityContext } from '@prisma/client';
 import type { TransactionIntent } from '@/lib/constants/transaction-intent';
 import type { EntityRole } from '@/lib/constants/entity-roles';
 import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
@@ -17,6 +17,7 @@ type TxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
 export interface ClassifyEntityInput {
   companyId: string;
   pattern: string;
+  entityId?: string;
   role?: string | null;
   roles?: string[];
   glAccountCode?: string;
@@ -197,10 +198,65 @@ export async function classifyEntity(
     throw new ValidationError(`GL account not found: ${glAccountCode}`);
   }
 
+  async function projectRole(
+    context: EntityContext,
+    client: Parameters<typeof createAdapter>[0],
+    runTransaction: Parameters<typeof createAdapter>[1],
+    entityId: string | null,
+  ) {
+    try {
+      const bridge = await recordEntityRoleKnowledge(
+        createAdapter(client, runTransaction),
+        companyId,
+        {
+          entityContextId: context.id,
+          pattern: context.pattern,
+          entityId,
+          role: context.role,
+          roles: context.roles
+            ? (JSON.parse(context.roles) as string[])
+            : null,
+          source: source === 'ai' ? 'system_suggested' : 'user_confirmed',
+          actor: userId,
+        },
+      );
+      if (bridge.status === 'ERROR') {
+        if (entityId !== null) throw new Error(bridge.error || 'Role memory unavailable');
+        logger.info('[ROLE MEMORY BRIDGE FAILED]', {
+          companyId,
+          pattern,
+          error: bridge.error,
+        });
+      }
+    } catch (error) {
+      logger.info('[ROLE MEMORY BRIDGE FAILED]', {
+        companyId,
+        pattern,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (entityId !== null) throw error;
+    }
+  }
+
   const txResult = await db.$transaction(async (tx) => {
+    let canonicalPattern = pattern;
+    if (input.entityId !== undefined) {
+      if (typeof input.entityId !== 'string' || !input.entityId.trim() || typeof pattern !== 'string' || !pattern.trim()) throw new ValidationError('Invalid entity identity.');
+      const locked = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT id FROM "Company" WHERE id = ${companyId} FOR UPDATE`);
+      if (!locked.length) throw new ValidationError('Identity must be confirmed for this company');
+      const records = await tx.companyKnowledge.findMany({ where: { companyId, status: 'active' } });
+      const exact = (name: string) => name.trim().replace(/\s+/g, ' ').toUpperCase();
+      const owners = records.filter(record => !record.mergedIntoId &&
+        [record.canonicalName, ...record.aliases].some(name => exact(name) === exact(pattern)));
+      const selected = owners.find(record => record.id === input.entityId);
+      if (owners.length !== 1 || !selected || selected.companyId !== companyId || selected.status !== 'active' || !['user', 'company_knowledge'].includes(selected.source)) {
+        throw new ValidationError('Identity must be confirmed for this company');
+      }
+      canonicalPattern = selected.canonicalName;
+    }
     const context = await saveContext({
       companyId,
-      pattern,
+      pattern: canonicalPattern,
       role: finalRole,
       roles: finalRoles,
       glAccountId,
@@ -221,47 +277,20 @@ export async function classifyEntity(
       }
     }
 
+    if (input.entityId !== undefined) {
+      const client = tx as unknown as Parameters<typeof createAdapter>[0];
+      await projectRole(context, client, (fn) => fn(client), input.entityId);
+    }
+
     logger.info('[ENTITY CLASSIFIED]', { companyId, pattern, role: finalRole, roles: finalRoles, warning });
 
     return { context, warning };
   });
 
-  // §GAP8-2C MINIMAL ROLE MEMORY BRIDGE (human classify flow): projection
-  // already committed inside the transaction above; the memory claim is a
-  // best-effort follow-up write that must never fail the classification.
-  // C11: human source → certain via human_confirmation; source 'ai' →
-  // tentative (repetition never promotes).
-  if (txResult.context) {
-    try {
-      const bridge = await recordEntityRoleKnowledge(
-        createAdapter(db, (fn) => db.$transaction(fn)),
-        companyId,
-        {
-          entityContextId: txResult.context.id,
-          pattern: txResult.context.pattern,
-          entityId: null,
-          role: txResult.context.role,
-          roles: txResult.context.roles
-            ? (JSON.parse(txResult.context.roles) as string[])
-            : null,
-          source: source === 'ai' ? 'system_suggested' : 'user_confirmed',
-          actor: userId,
-        },
-      );
-      if (bridge.status === 'ERROR') {
-        logger.info('[ROLE MEMORY BRIDGE FAILED]', {
-          companyId,
-          pattern,
-          error: bridge.error,
-        });
-      }
-    } catch (error) {
-      logger.info('[ROLE MEMORY BRIDGE FAILED]', {
-        companyId,
-        pattern,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+  // Preserve the existing best-effort, post-commit bridge for legacy name-only
+  // callers. ID-bound calls project inside the lock-owning transaction instead.
+  if (txResult.context && input.entityId === undefined) {
+    await projectRole(txResult.context, db, (fn) => db.$transaction(fn), null);
   }
 
   return txResult;

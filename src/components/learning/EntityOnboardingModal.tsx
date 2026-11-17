@@ -447,6 +447,7 @@ export function EntityOnboardingModal({
         companyId,
         pattern: candidate.canonicalName,
         userInput: candidate.canonicalName,
+        entityId: candidate.resolvedEntityId,
         role,
         createRule: extra?.createRule ?? false,
         ...(extra?.createRule ? { transactionDirection: direction } : {}),

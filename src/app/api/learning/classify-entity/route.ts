@@ -31,6 +31,10 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       );
     }
 
+    if (body.entityId !== undefined && (typeof body.entityId !== 'string' || !body.entityId.trim() || body.entityId.length > 200)) {
+      return NextResponse.json({ error: 'Invalid entity identity.' }, { status: 400 });
+    }
+
     const directionResult = movementDirectionSchema.optional().safeParse(transactionDirection);
     if (!directionResult.success) {
       return NextResponse.json({ error: serverT(locale, 'learning.movementDirectionInvalid') }, { status: 400 });
@@ -99,6 +103,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     const classifyResult = await classifyEntity({
       companyId,
       pattern,
+      ...(body.entityId !== undefined ? { entityId: body.entityId } : {}),
       role: finalRole,
       roles: [finalRole],
       glAccountCode: finalGlAccountCode || undefined,

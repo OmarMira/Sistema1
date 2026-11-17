@@ -50,6 +50,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
+import { CompanyLinkedPeople } from '@/components/learning/CompanyLinkedPeople';
 
 /* ─── Animation Variants ──────────────────────────────────────── */
 
@@ -130,6 +131,7 @@ const US_STATES = [
 
 export function CompanyDataTab() {
   const t = useLanguageStore((s) => s.t);
+  const locale = useLanguageStore((s) => s.language);
   const user = useAuthStore((s) => s.user);
   const activeCompany = useAuthStore((s) => s.activeCompany);
   const companyId = activeCompany?.id;
@@ -824,6 +826,7 @@ export function CompanyDataTab() {
           </Card>
         </motion.div>
       )}
+      {companyId && <CompanyLinkedPeople key={companyId} companyId={companyId} locale={locale} />}
     </motion.div>
   );
 }

@@ -32,6 +32,7 @@ import {
 import { useLanguageStore } from '@/store/language-store';
 import { useAuthStore } from '@/store/auth-store';
 import { logger } from '@/lib/logger';
+import { CompanyLinkedPeople } from '@/components/learning/CompanyLinkedPeople';
 
 // Pasos del Wizard
 const STEPS = [
@@ -44,6 +45,7 @@ const STEPS = [
 
 export function OnboardingWizard() {
   const t = useLanguageStore((s) => s.t);
+  const locale = useLanguageStore((s) => s.language);
   const { activeCompany, hydrate } = useAuthStore();
 
   const [step, setStep] = useState(1);
@@ -199,6 +201,7 @@ export function OnboardingWizard() {
                 </SelectContent>
               </Select>
             </div>
+            {activeCompany?.id && <CompanyLinkedPeople key={activeCompany.id} companyId={activeCompany.id} locale={locale} />}
           </div>
         );
       case 2:

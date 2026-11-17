@@ -9,15 +9,16 @@ interface Props {
   companyId: string;
   observedName: string;
   locale: string;
+  entityTypes?: readonly string[];
   onConfirmed: (identity: { id: string; canonicalName: string }) => void;
 }
 
 /** Identity confirmation alone never saves a relationship or an accounting rule. */
-export function EntityIdentityReview({ companyId, observedName, locale, onConfirmed }: Props) {
+export function EntityIdentityReview({ companyId, observedName, locale, entityTypes, onConfirmed }: Props) {
   const es = locale === 'es';
   const [mode, setMode] = useState<'pending' | 'new' | 'existing'>('pending');
   const [canonicalName, setCanonicalName] = useState(observedName);
-  const [entityType, setEntityType] = useState('person');
+  const [entityType, setEntityType] = useState(entityTypes?.[0] ?? 'person');
   const [options, setOptions] = useState<IdentityOption[]>([]);
   const [selectedId, setSelectedId] = useState('');
   const [page, setPage] = useState(0);
@@ -39,7 +40,7 @@ export function EntityIdentityReview({ companyId, observedName, locale, onConfir
       const result = await response.json();
       if (!Array.isArray(result.data)) throw new Error('identity list');
       if (!alive.current) return;
-      const entries = result.data.filter((entry: IdentityOption) => entry.id && !entry.mergedIntoId && ['user', 'company_knowledge'].includes(entry.source));
+      const entries = result.data.filter((entry: IdentityOption) => entry.id && !entry.mergedIntoId && ['user', 'company_knowledge'].includes(entry.source) && (!entityTypes || entityTypes.includes(entry.type?.toLowerCase())));
       setOptions(previous => nextPage === 1 ? entries : [...previous, ...entries.filter((entry: IdentityOption) => !previous.some(item => item.id === entry.id))]);
       setPage(nextPage); setMore(nextPage < result.pagination?.totalPages);
     } catch {
@@ -78,8 +79,8 @@ export function EntityIdentityReview({ companyId, observedName, locale, onConfir
     {mode === 'new' && <div className="space-y-2">
       <label className="block text-sm">{es ? 'Nombre canónico' : 'Canonical name'}<Input value={canonicalName} maxLength={200} disabled={saving} onChange={event => setCanonicalName(event.target.value)} /></label>
       <label className="block text-sm">{es ? 'Tipo de entidad' : 'Entity type'}<select className="block w-full rounded border p-2" value={entityType} disabled={saving} onChange={event => setEntityType(event.target.value)}>
-        <option value="person">{es ? 'Persona' : 'Person'}</option><option value="company">{es ? 'Empresa' : 'Company'}</option>
-        <option value="financial_product">{es ? 'Producto financiero' : 'Financial product'}</option><option value="platform">{es ? 'Plataforma' : 'Platform'}</option><option value="asset">{es ? 'Activo' : 'Asset'}</option>
+        {(!entityTypes || entityTypes.includes('person')) && <option value="person">{es ? 'Persona' : 'Person'}</option>}{(!entityTypes || entityTypes.includes('company')) && <option value="company">{es ? 'Empresa' : 'Company'}</option>}
+        {(!entityTypes || entityTypes.includes('financial_product')) && <option value="financial_product">{es ? 'Producto financiero' : 'Financial product'}</option>}{(!entityTypes || entityTypes.includes('platform')) && <option value="platform">{es ? 'Plataforma' : 'Platform'}</option>}{(!entityTypes || entityTypes.includes('asset')) && <option value="asset">{es ? 'Activo' : 'Asset'}</option>}
       </select></label>
     </div>}
     {mode === 'existing' && <div className="space-y-2">

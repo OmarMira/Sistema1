@@ -56,12 +56,37 @@ Identity-only confirmation does not save a business relationship, create/activat
 a rule, assign an account or modify a transaction. Wizard state uses candidate
 IDs rather than editable names, preserving subsequent role review after renaming.
 
+## Optional company partners and linked people
+
+Onboarding's company step and Settings → Company data include a collapsible,
+skippable **Partners and linked people** panel. A closed panel makes no request
+and never blocks company setup. It reuses the same canonical person/company
+identities and aliases; there is no separate partner registry or login access.
+
+After explicit identity confirmation, propose an owner/partner, employee or
+related-company relationship. Participation (0–100%) and validity dates are
+optional; no percentage or date is invented. These facts remain **pending** until
+a different company administrator approves the existing knowledge proposal.
+Confirmation of identity alone is not approval of a business relationship.
+
+The existing propose-update API additionally accepts `updates.companyLink` with
+optional `ownershipPercent`, `validFrom`, `validTo` fields. Dates must be valid
+ISO calendar dates with end not preceding start. This patch is person/company-only
+and cannot be combined with `updates.metadata`. Proposal creation does not
+activate the relationship. Existing confirm-update authorization, four-eyes,
+company lock, tenant checks and audit remain authoritative. At approval, only the
+company-link metadata is merged into the current record, preserving unrelated
+notes changed since the proposal. No rule, financial record, member or permission
+is written by this flow. A failed or unapproved proposal is not presented as an
+active partner relationship.
+
 ## Offline checks
 
 ```sh
 node node_modules/vitest/vitest.mjs run --config vitest.entity-memory.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-grouping.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-review.config.ts
+node node_modules/vitest/vitest.mjs run --config vitest.company-linked-people.config.ts
 node node_modules/typescript/bin/tsc --noEmit --incremental false
 ```
 

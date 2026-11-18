@@ -254,7 +254,7 @@ describe('resolveImportRule', () => {
 
       expect(mockFindMatching.fn).toHaveBeenCalledTimes(1);
       expect(mockFindMatching.fn).toHaveBeenCalledWith(
-        { description: TX_DATA.description, amount: TX_DATA.amount },
+        { description: TX_DATA.description, amount: TX_DATA.amount, bankAccountId: TX_DATA.bankAccountId },
         expect.any(Array),
         COMPANY_ID,
       );

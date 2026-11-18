@@ -1,6 +1,7 @@
 import { evaluateRules, evaluateRulesPure, evaluateRulesWithAiFallback } from '@/lib/rule-engine'
 import type { RuleInput, BankRule, RuleEngineExecution, EntityResolution, RuleCondition } from '@/lib/rule-engine/types'
 import type { AiFallbackProposal } from '@/lib/rule-engine/ai-bridge'
+import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope'
 import { normalize, NormalizationError } from './conditions-normalizer'
 import type { MatchResult, ParsedTransaction, PrismaBankRule, AiProposalData } from './types'
 
@@ -8,7 +9,8 @@ export function buildEngineRule(rule: PrismaBankRule): BankRule {
   let conditions: RuleCondition[];
   try {
     conditions = normalize(rule.conditions);
-  } catch {
+  } catch (error) {
+    if (hasBankAccountScope(rule.conditions)) throw error // Never discard a source-account guard.
     // Decision #2 - legacy-column fallback: when \conditions\ is not usable,
     // normalize conditionType/conditionValue to the canonical model.
     if (rule.conditionType && rule.conditionValue != null) {

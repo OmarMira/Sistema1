@@ -1,4 +1,5 @@
 export type RuleConditionType =
+  | 'bank_account_eq'
   | 'amount_gt'
   | 'amount_gte'
   | 'amount_lt'

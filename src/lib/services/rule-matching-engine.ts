@@ -3,6 +3,7 @@ import { join } from 'path';
 import { loadConfig, extractComponents } from '@/lib/services/entity-detector';
 import { getKnownSocioPatterns } from '@/lib/services/entity-classifier';
 import { db } from '@/lib/db';
+import { bankAccountScopeAllows } from '@/lib/rule-engine/bank-account-scope';
 import { normalizeText } from '@/lib/rule-engine/conditions/normalize';
 import {
   evaluateWildcardCondition,
@@ -29,7 +30,7 @@ export interface EntityContext {
   role: string;
 }
 
-export type Transaction = { description: string; amount: number };
+export type Transaction = { description: string; amount: number; bankAccountId?: string };
 
 export type Rule = {
   // V1 fields (optional, kept for backward compatibility)
@@ -52,6 +53,7 @@ function evaluateCondition(tx: Transaction, cond: RuleCondition): boolean {
   const value = cond.value;
 
   if (!field) return false;
+  if (field === 'bankAccountId') return bankAccountScopeAllows([cond], tx.bankAccountId);
 
   const txValue = tx[field as keyof Transaction];
   if (txValue === undefined || txValue === null) return false;
@@ -158,6 +160,7 @@ export function transactionMatchesRule(
   knownSocioPatterns: string[] = [],
   entityFirstMode: boolean = false,
 ): boolean {
+  if (!bankAccountScopeAllows(rule.conditions, tx.bankAccountId)) return false;
   // Entity-first pre-filter: skip SOCIO rules when merchant + SOCIO INDN conflict detected
   if (entityFirstMode && knownSocioPatterns?.length) {
     const check = entityFirstCheck(tx, knownSocioPatterns, entityFirstMode);
@@ -375,6 +378,7 @@ export function evaluateWinningRule(
   rolePriorities: Record<string, number> = loadRolePrioritiesSync(),
   contexts?: Array<{ pattern: string; role: string }>,
 ): MatchingRule | undefined {
+  matchingRules = matchingRules.filter(rule => bankAccountScopeAllows(rule.conditions, tx.bankAccountId));
   if (matchingRules.length === 0) return undefined;
   if (matchingRules.length === 1) return matchingRules[0]!;
 
@@ -396,7 +400,7 @@ export function evaluateWinningRule(
     date: new Date(),
     description: tx.description,
     amount: tx.amount,
-    bankAccountId: 'dummy-bank',
+    bankAccountId: tx.bankAccountId ?? 'dummy-bank',
     companyId,
   };
 
@@ -425,7 +429,7 @@ export function evaluateWinningRule(
     canonicalCandidates.push({
       ruleId: rule.id,
       specificityScore: computeSpecificity(evaluated),
-      matchQuality: computeMatchQuality(evaluated.map((e) => e.score)),
+      matchQuality: computeMatchQuality(evaluated.filter(e => e.type !== 'bank_account_eq').map((e) => e.score)),
       priority: rule.priority ?? 99,
     });
   }

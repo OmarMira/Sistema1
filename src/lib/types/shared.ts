@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 
 // ─── Bank Rule Condition (stored as Json in BankRule.conditions) ─────
 export interface RuleCondition {
-  field: 'description' | 'amount';
+  field: 'description' | 'amount' | 'bankAccountId';
   operator:
     | 'contains'
     | 'starts_with'

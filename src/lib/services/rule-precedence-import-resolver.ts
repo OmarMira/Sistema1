@@ -117,7 +117,7 @@ async function resolveWithLegacy(
   companyId: string,
 ): Promise<ImportRuleResolution> {
   const result = await findMatchingRule(
-    { description: txData.description, amount: txData.amount } as Transaction,
+    { description: txData.description, amount: txData.amount, bankAccountId: txData.bankAccountId } as Transaction,
     rules as unknown as MatchingRule[],
     companyId,
   );

@@ -1,6 +1,7 @@
 import type { EvaluatedCondition, SpecificityScore, RuleConditionType } from './types';
 
 const CONDITION_WEIGHTS: Record<string, { tier: number; weight: number }> = {
+  bank_account_eq: { tier: 0, weight: 0 }, // Scope is a guard, not semantic evidence.
   entity_eq: { tier: 5, weight: 500 },
   description_eq: { tier: 4, weight: 400 },
   amount_eq: { tier: 4, weight: 380 },

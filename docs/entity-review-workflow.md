@@ -137,9 +137,22 @@ relationship, AI request, rule intent or accounting state, and it creates no rul
 Group-scoped rule review and application are a subsequent step, not implied by
 this read-only selection.
 
+## Account-scoped matching foundation
+
+The new workflow will keep each rule in its reviewed bank account. The engine
+supports an optional JSON condition `{ field: 'bankAccountId', operator: 'equals',
+value: '<source account ID>' }`, normalized to `bank_account_eq`. Account IDs are
+opaque: case folding, text patterns, wildcards and absent IDs never establish
+scope. Invalid scoped conditions cannot fall back to unscoped legacy columns.
+This is an eligibility constraint, not additional confidence or rule precedence.
+Existing unrelated unscoped rule behavior is preserved. Storage validation,
+draft preview, activation and application controls are still under construction;
+this foundation does not itself create or activate rules.
+
 ## Offline checks
 
 ```sh
+node node_modules/vitest/vitest.mjs run --config vitest.bank-account-rules.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.entity-memory.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-grouping.config.ts
 node node_modules/vitest/vitest.mjs run --config vitest.entity-identity-review.config.ts

@@ -25,7 +25,8 @@ export function scoreCandidates(artifacts: PipelineArtifacts): [ScoredCandidate[
         );
       }
       const specificityScore = computeSpecificity(evals);
-      const matchQuality = computeMatchQuality(raw.conditionScores);
+      const matchQuality = computeMatchQuality(evals.some(e => e.type === 'bank_account_eq')
+        ? evals.filter(e => e.type !== 'bank_account_eq').map(e => e.score) : raw.conditionScores);
       events.push({
         stage: 'scoring',
         event: 'candidate_scored',

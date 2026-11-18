@@ -26,7 +26,7 @@ const request = () => GET(new NextRequest('http://localhost/api/learning/smart-c
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.context.mockReturnValue({ userId: 'actor', companyId: 'active-company' });
-  mocks.transactions.mockResolvedValue([{ description: 'Security deposit', amount: 50, date: new Date('2026-01-01') }]);
+  mocks.transactions.mockResolvedValue([{ id: 'transaction-1', statement: { bankAccountId: 'bank-1' }, description: 'Security deposit', amount: 50, date: new Date('2026-01-01') }]);
   mocks.contexts.mockResolvedValue([{ pattern: ' nube ficticia ', role: 'INQUILINO', source: 'user' }]);
   mocks.knowledge.mockResolvedValue([]);
   mocks.cluster.mockReturnValue([candidate, unknown]);
@@ -59,7 +59,7 @@ describe('smart-classify eligible accounting queue', () => {
     mocks.cluster.mockReturnValue([{ ...candidate, occurrences: 1 }, { ...unknown, occurrences: 1 }]);
     const res = await request();
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ data: [{ ...candidate, id: 'confirmed-1', resolvedEntityId: 'confirmed-1', identityStatus: 'KNOWN', canonicalName: 'Confirmed Example', existingRelationship: { role: 'CLIENTE', source: 'company_knowledge' } }] });
+    expect(await res.json()).toEqual({ data: [{ ...candidate, id: 'confirmed-1', resolvedEntityId: 'confirmed-1', identityStatus: 'KNOWN', canonicalName: 'Confirmed Example', existingRelationship: { role: 'CLIENTE', source: 'company_knowledge' }, movementGroups: [{ id: JSON.stringify(['confirmed-1','bank-1','credit','Security deposit']), bankAccountId: 'bank-1', direction: 'credit', description: 'Security deposit', concept: null, occurrences: 1, amountCents: 5000, complete: false, members: [{ transactionId: 'transaction-1', description: 'Security deposit', date: '2026-01-01T00:00:00.000Z', amountCents: 5000 }] }] }] });
     expect(mocks.write).not.toHaveBeenCalled();
   });
 
@@ -71,11 +71,11 @@ describe('smart-classify eligible accounting queue', () => {
       where: { AND: [
         { isReconciled: false, isIgnored: false, journalEntryId: null, matchedRuleId: null, glAccountId: null },
         { statement: { bankAccount: { companyId: 'active-company' } } },
-      ] }, select: { description: true, amount: true, date: true },
+      ] }, select: { id: true, statement: { select: { bankAccountId: true } }, description: true, amount: true, date: true },
     });
     expect(mocks.contexts).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'active-company' } }));
     expect(mocks.knowledge).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'active-company', status: 'active' } }));
-    expect(mocks.cluster).toHaveBeenCalledWith([{ description: 'Security deposit', amount: 50, date: '2026-01-01T00:00:00.000Z' }], { validation: { minOccurrences: 2 } }, { mode: 'exact', extraNumberStrip: true, smartFrequency: true, minOccurrences: 1 });
+    expect(mocks.cluster).toHaveBeenCalledWith([{ id: 'transaction-1', bankAccountId: 'bank-1', amountCents: 5000, description: 'Security deposit', amount: 50, date: '2026-01-01T00:00:00.000Z' }], { validation: { minOccurrences: 2 } }, { mode: 'exact', extraNumberStrip: true, smartFrequency: true, minOccurrences: 1 });
     expect(mocks.write).not.toHaveBeenCalled();
   });
 

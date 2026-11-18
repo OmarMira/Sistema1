@@ -33,6 +33,8 @@ import { useAuthStore } from '@/store/auth-store';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { EntityIdentityReview } from './EntityIdentityReview';
+import { EntityMovementGroups } from './EntityMovementGroups';
+import type { EntityMovementGroup } from '@/lib/services/entity-movement-groups';
 import { ConfirmedRelationshipNotice } from './ConfirmedRelationshipNotice';
 import type { ConfirmedRelationshipFact } from '@/lib/services/confirmed-relationship';
 import { ROLE_LABELS } from '@/lib/constants/entity-roles';
@@ -57,6 +59,7 @@ interface EntityCandidate {
   existingRelationship?: { role: string; source: string };
   resolvedEntityId?: string;
   identityStatus?: 'KNOWN';
+  movementGroups?: EntityMovementGroup[];
 }
 
 interface SaveOutcome {
@@ -678,6 +681,8 @@ export function EntityOnboardingModal({
                       )}
                     </div>
                   )}
+
+                  {candidate.movementGroups && <EntityMovementGroups key={candidate.id} groups={candidate.movementGroups} locale={language} />}
 
                   {suggestion?.confirmedRelationship && <ConfirmedRelationshipNotice
                     fact={suggestion.confirmedRelationship}

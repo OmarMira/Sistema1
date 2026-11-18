@@ -343,6 +343,21 @@ describe('EntityOnboardingModal', () => {
     });
   });
 
+  describe('movement evidence within one identity', () => {
+    it('selects nested evidence without duplicating the identity or requesting/saving a classification', async () => {
+      const user = userEvent.setup();
+      const group = { id: 'group-1', bankAccountId: 'bank-1', direction: 'credit', description: 'Original bank text', concept: null,
+        occurrences: 1, amountCents: 10, complete: true, members: [{ transactionId: 't1', description: 'Original bank text', date: '2026-01-01', amountCents: 10 }] };
+      setupFetch([{ ...debitCandidate, movementGroups: [group, { ...group, id: 'group-2', direction: 'debit', amountCents: -10 }] }]);
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      expect(await screen.findAllByTestId('pre-classify-btn')).toHaveLength(1);
+      await user.click(screen.getAllByTestId('movement-group')[1]);
+      expect(screen.getByTestId('selected-movement-evidence')).toHaveTextContent('Concept awaiting review');
+      expect(screen.getAllByTestId('pre-classify-btn')).toHaveLength(1);
+      expect(mockFetch.mock.calls.filter(([url]) => url.includes('/suggest-role') || url.includes('/classify-entity'))).toHaveLength(0);
+    });
+  });
+
   describe('confirmed company relationship review', () => {
     it('threads the confirmed ID, labels disagreement and only saves the chosen fact on click', async () => {
       const user = userEvent.setup();

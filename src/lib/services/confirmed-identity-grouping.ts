@@ -1,19 +1,25 @@
 import { clusterCandidates, type EntityCandidate } from './entity-detector';
+import { movementEvidence, mergeMovementGroups, type EntityMovementGroup, type GroupableMovement } from './entity-movement-groups';
 
 /** Resolve each extracted movement before the detector's lossy name key groups it. */
 export function clusterWithConfirmedIdentities(
-  transactions: Parameters<typeof clusterCandidates>[0],
+  transactions: GroupableMovement[],
   config: Parameters<typeof clusterCandidates>[1],
   identities: ConfirmedIdentityRecord[],
 ): IdentityGroupedCandidate[] {
   const options = { mode: 'exact' as const, extraNumberStrip: true, smartFrequency: true };
-  const confirmed: EntityCandidate[] = [];
+  const confirmed: IdentityGroupedCandidate[] = [];
   const unresolved: Parameters<typeof clusterCandidates>[0] = [];
   for (const transaction of transactions) {
     const extracted = clusterCandidates([transaction], config, { ...options, minOccurrences: 1 });
     const known = groupConfirmedIdentities(extracted, identities, Number.POSITIVE_INFINITY)
       .filter(candidate => candidate.identityStatus === 'KNOWN');
-    if (known.length) confirmed.push(...known);
+    if (known.length) confirmed.push(...known.map(candidate => {
+      const evidence = movementEvidence(candidate.resolvedEntityId!, transaction);
+      evidence.complete = evidence.complete && candidate.occurrences === 1 && known.length === 1;
+      return { ...candidate, movementGroups: [evidence] };
+    }));
+
     else unresolved.push(transaction);
   }
   // Preserve the detector's historical behavior only for unresolved movements;
@@ -33,6 +39,7 @@ export interface ConfirmedIdentityRecord {
 export type IdentityGroupedCandidate = EntityCandidate & {
   resolvedEntityId?: string;
   identityStatus?: 'KNOWN';
+  movementGroups?: EntityMovementGroup[];
 };
 
 // Same exact whitespace/case comparison as entity resolution. No fuzzy match,
@@ -41,7 +48,7 @@ const exactKey = (name: string) => name.trim().replace(/\s+/g, ' ').toUpperCase(
 
 /** Read-only projection of confirmed identities; never creates aliases or roles. */
 export function groupConfirmedIdentities(
-  candidates: EntityCandidate[],
+  candidates: IdentityGroupedCandidate[],
   identities: ConfirmedIdentityRecord[],
   minOccurrences: number,
 ): IdentityGroupedCandidate[] {
@@ -74,6 +81,7 @@ export function groupConfirmedIdentities(
         identityStatus: 'KNOWN', canonicalName: identity.canonicalName,
         directionProfile: { ...candidate.directionProfile },
         sampleDescriptions: [...candidate.sampleDescriptions],
+        ...(candidate.movementGroups ? { movementGroups: [...candidate.movementGroups] } : {}),
       };
       confirmed.set(identity.id, group);
       result.push(group);
@@ -89,6 +97,11 @@ export function groupConfirmedIdentities(
     existing.totalAmount = existing.totalAmount !== undefined && candidate.totalAmount !== undefined
       ? existing.totalAmount + candidate.totalAmount : undefined;
     existing.sampleDescriptions = [...new Set([...existing.sampleDescriptions, ...candidate.sampleDescriptions])];
+    if (existing.movementGroups || candidate.movementGroups) {
+      existing.movementGroups ??= [];
+      existing.movementGroups.push(...(candidate.movementGroups ?? []));
+    }
   }
+  for (const candidate of result) if (candidate.movementGroups) candidate.movementGroups = mergeMovementGroups(candidate.movementGroups);
   return result;
 }

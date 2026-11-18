@@ -7,6 +7,7 @@ import { loadConfig } from '@/lib/services/entity-detector';
 import { clusterWithConfirmedIdentities, type ConfirmedIdentityRecord } from '@/lib/services/confirmed-identity-grouping';
 import { logger } from '@/lib/logger';
 import { toNum } from '@/lib/utils/decimal';
+import { toCents } from '@/lib/money';
 import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
 
 function normalizeForComparison(s: string): string {
@@ -29,6 +30,8 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
         },
       }),
       select: {
+        id: true,
+        statement: { select: { bankAccountId: true } },
         description: true,
         amount: true,
         date: true,
@@ -37,6 +40,9 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
 
     // Convert Prisma models to the raw format expected by clusterByBehavior
     const rawTransactions = transactions.map((t) => ({
+      id: t.id,
+      bankAccountId: t.statement?.bankAccountId,
+      amountCents: toCents(t.amount),
       description: t.description,
       amount: toNum(t.amount),
       date: t.date.toISOString(),

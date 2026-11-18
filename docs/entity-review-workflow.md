@@ -119,6 +119,24 @@ refresh still calls AI and retains existing provider-error recovery, confidence
 gates and account guidance. Company Knowledge changes still require the existing
 proposal and distinct-administrator approval flow.
 
+## Movement evidence within an identity
+
+Confirmed identity cards now contain nested evidence groups. A group keeps one
+bank account, exact original bank description and signed direction together;
+member IDs, dates and signed integer cents remain available beyond the limited
+representative samples. Account separation avoids assuming a common currency.
+Existing identity totals and candidate eligibility are unchanged.
+
+A group's concept starts pending. Equal descriptions do not establish equal
+purpose, accounting treatment or allocations. Missing IDs/account, unsafe amounts,
+duplicate members or ambiguous extraction make evidence incomplete rather than
+silently inventing a zero or dropping members. Unsafe totals remain unavailable.
+
+Selecting a nested group only displays evidence. It does not change the identity,
+relationship, AI request, rule intent or accounting state, and it creates no rule.
+Group-scoped rule review and application are a subsequent step, not implied by
+this read-only selection.
+
 ## Offline checks
 
 ```sh

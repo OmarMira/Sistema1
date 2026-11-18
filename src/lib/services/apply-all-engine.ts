@@ -4,7 +4,7 @@ if (typeof process === 'undefined' || !process.versions?.node) {
 
 import crypto from 'crypto';
 import { db } from '@/lib/db';
-import type { Prisma } from '@prisma/client';
+import type { BankTransaction, Prisma } from '@prisma/client';
 import { fromCents, sumCents, toCents } from '@/lib/money';
 import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
 import {
@@ -34,7 +34,7 @@ import {
   type DivergenceClassification,
 } from '@/lib/services/rule-precedence-shadow';
 import type { RulePrecedenceRule, RulePrecedenceTransaction } from '@/lib/services/rule-precedence-engine';
-import { isRuleEngineAdapterEnabled } from '@/lib/rule-engine/flag';
+import { getEngineMode, isRuleEngineAdapterEnabled, isRuleEngineV2Enabled } from '@/lib/rule-engine/flag';
 
 function toRuleRecord(rule: {
   id: string;
@@ -42,9 +42,9 @@ function toRuleRecord(rule: {
   companyId: string;
   priority: number;
   conditions: Prisma.JsonValue;
-  conditionType: string;
-  conditionValue: string;
-  transactionDirection: string;
+  conditionType: string | null;
+  conditionValue: string | null;
+  transactionDirection: string | null;
   glAccountId: string | null;
   debitGlAccountId: string | null;
   creditGlAccountId: string | null;
@@ -191,22 +191,44 @@ export type MatchTransactionsWithShadowResult =
       shadow: ShadowCollectionResult;
     };
 
+export type RuleMatchReader = Pick<typeof db,
+  'company' | 'bankRule' | 'bankStatement' | 'bankTransaction' | 'pendingApproval' | 'entityContext'>;
+
+export interface ReviewedRuleSnapshot {
+  rules: RuleRecord[];
+  rows: Array<Omit<BankTransaction, 'amount'> & { amount: number }>;
+  statements: Array<{ id: string; bankAccountId: string }>;
+  maxApplyTransactions: number;
+  knownSocioPatterns: string[];
+  entityFirstMode: boolean;
+  rolePriorities: Record<string, number>;
+  entityContexts: Array<{ pattern: string; role: string }>;
+  flags: { adapter: boolean; v2: boolean; mode: string };
+}
+
 interface ExecuteMatchingResult {
   matchResult: MatchResult;
   shadowSummary?: ShadowExecutionSummary;
+  reviewedSnapshot?: ReviewedRuleSnapshot;
 }
 
 async function executeMatching(
   companyId: string,
   mode: MatchingMode,
   options?: MatchOptions,
+  reviewed?: { reader: RuleMatchReader; candidate: RuleRecord },
 ): Promise<ExecuteMatchingResult> {
-  const efCtx = await loadEntityFirstContext(companyId);
+  const reader = reviewed?.reader ?? db;
+  const efCtx = reviewed ? await loadEntityFirstContext(companyId, reader) : await loadEntityFirstContext(companyId);
 
-  const rules = await db.bankRule.findMany({
+  const activeRules = await reader.bankRule.findMany({
     where: { companyId, isActive: true },
     orderBy: { priority: 'asc' },
   });
+  const rules = reviewed ? [
+    ...activeRules.filter(rule => rule.id !== reviewed.candidate.id).map(toRuleRecord),
+    { ...reviewed.candidate, isActive: true },
+  ].sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id)) : activeRules;
 
   if (rules.length === 0) {
     return {
@@ -220,7 +242,7 @@ async function executeMatching(
     };
   }
 
-  const company = await db.company.findUnique({
+  const company = await reader.company.findUnique({
     where: { id: companyId },
     select: { maxApplyTransactions: true },
   });
@@ -229,7 +251,7 @@ async function executeMatching(
     ? Math.min(company.maxApplyTransactions, MAX_PER_BATCH)
     : MAX_PER_BATCH;
 
-  const companyStatements = await db.bankStatement.findMany({
+  const companyStatements = await reader.bankStatement.findMany({
     where: { companyId },
     select: { id: true, bankAccountId: true },
   });
@@ -241,18 +263,22 @@ async function executeMatching(
   // MATCH-TIME GUARD: rows governed by a still-pending human decision are
   // never proposed as candidates.
   const pendingHumanDecisionHashes =
-    await loadPendingHumanDecisionImportHashes(db, companyId);
+    await loadPendingHumanDecisionImportHashes(reader, companyId);
 
-  const unmatchedRows = await db.bankTransaction.findMany({
+  const reviewStatus: Prisma.BankTransactionWhereInput = { status: { in: ['unreviewed', 'posted'] } };
+  const loadedRows = await reader.bankTransaction.findMany({
     where: {
       AND: [
         eligibleForClassificationWhere({
           statementId: { in: statementIds },
         }),
         withoutPendingHumanDecision(pendingHumanDecisionHashes),
+        ...(reviewed ? [reviewStatus] : []),
       ],
     },
   });
+  const unmatchedRows = reviewed
+    ? loadedRows.filter(row => row.status === 'unreviewed' || row.status === 'posted') : loadedRows;
 
   if (!Number.isInteger(effectiveCap) || effectiveCap < 1) {
     throw new Error('orderStableBatch: cap must be a positive integer');
@@ -275,7 +301,7 @@ async function executeMatching(
   }>();
   const ambiguousTxs: AmbiguousTxEntry[] = [];
   const rolePriorities = await loadRolePriorities();
-  const entityContexts = await db.entityContext.findMany({
+  const entityContexts = await reader.entityContext.findMany({
     where: { companyId },
     select: { pattern: true, role: true },
   });
@@ -359,6 +385,7 @@ async function executeMatching(
       continue;
     }
 
+    if (reviewed && resolution.resolvedRule.id !== reviewed.candidate.id) continue;
     matchedCount += 1;
     const existing = winnerMap.get(resolution.resolvedRule.id);
     if (existing) {
@@ -418,7 +445,20 @@ async function executeMatching(
   return {
     matchResult,
     shadowSummary: shadowEnabled ? shadowSummary : undefined,
+    ...(reviewed ? { reviewedSnapshot: {
+      rules: ruleRecords, rows: unmatchedRows, statements: companyStatements,
+      maxApplyTransactions: effectiveCap, ...efCtx, rolePriorities, entityContexts,
+      flags: { adapter: isRuleEngineAdapterEnabled(), v2: isRuleEngineV2Enabled(), mode: getEngineMode() },
+    } } : {}),
   };
+}
+
+/** Server-only seam: overlay one validated candidate; public options cannot enable it. */
+export async function matchReviewedRuleCandidate(reader: RuleMatchReader, companyId: string, candidate: RuleRecord) {
+  if (candidate.companyId !== companyId) throw new Error('Candidate company mismatch');
+  const result = await executeMatching(companyId, { shadow: 'disabled' }, undefined, { reader, candidate });
+  if (!result.reviewedSnapshot) throw new Error('Reviewed matching snapshot unavailable');
+  return { match: result.matchResult, snapshot: result.reviewedSnapshot };
 }
 
 // ─── matchTransactions — Read-only matching ────────────────

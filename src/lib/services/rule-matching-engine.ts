@@ -106,16 +106,20 @@ function evaluateCondition(tx: Transaction, cond: RuleCondition): boolean {
  * Preload entity-first context for a company (known SOCIO patterns + entityFirstMode flag).
  * Call once per request to avoid repeated DB queries on every transaction.
  */
-export async function loadEntityFirstContext(companyId: string): Promise<{
+export async function loadEntityFirstContext(
+  companyId: string,
+  reader?: Pick<typeof db, 'company' | 'entityContext'>,
+): Promise<{
   knownSocioPatterns: string[];
   entityFirstMode: boolean;
 }> {
-  const company = await db.company.findUnique({
+  const company = await (reader ?? db).company.findUnique({
     where: { id: companyId },
     select: { entityFirstMode: true },
   });
   const entityFirstMode = company?.entityFirstMode ?? false;
-  const knownSocioPatterns = entityFirstMode ? await getKnownSocioPatterns(companyId) : [];
+  const knownSocioPatterns = entityFirstMode
+    ? await (reader ? getKnownSocioPatterns(companyId, reader) : getKnownSocioPatterns(companyId)) : [];
   return { knownSocioPatterns, entityFirstMode };
 }
 

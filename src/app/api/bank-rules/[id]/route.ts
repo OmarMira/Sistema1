@@ -469,9 +469,10 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
   // Find all unmatched transactions for this company (via statements)
   const companyStatements = await db.bankStatement.findMany({
     where: { companyId: rule.companyId },
-    select: { id: true },
+    select: { id: true, bankAccountId: true },
   });
   const statementIds = companyStatements.map((s) => s.id);
+  const sourceAccounts = new Map(companyStatements.map(s => [s.id, s.bankAccountId]));
 
   // Match-time guard (§6): transactions governed by an ACTIVE pending human
   // decision never enter the candidate set.
@@ -490,7 +491,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
   const matchedIds = unmatchedTransactions
     .filter((tx) =>
       transactionMatchesRule(
-        tx as Transaction,
+        { ...tx, bankAccountId: sourceAccounts.get(tx.statementId) } as Transaction,
         rule as Rule,
         efCtx.knownSocioPatterns,
         efCtx.entityFirstMode,

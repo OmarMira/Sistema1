@@ -71,7 +71,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       if (matchedTxIds.has(tx.id)) continue;
       if (
         transactionMatchesRule(
-          tx as Transaction,
+          { ...tx, bankAccountId: bankAccount.id } as Transaction,
           rule as Rule,
           efCtx.knownSocioPatterns,
           efCtx.entityFirstMode,

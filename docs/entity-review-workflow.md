@@ -162,6 +162,15 @@ authorization were modeled or stubbed in offline verification, not proved agains
 PostgreSQL or live membership. Preview, reviewed activation/application and UI
 integration remain pending; this is not a completed end-to-end workflow.
 
+Existing single-rule application derives each movement's source account from its
+statement rather than request or movement metadata. Existing automatic
+reconciliation and its legacy auto-preview forward the validated account into
+matching (and winner scoring where applicable). This preserves exact scoped-bank
+eligibility; legacy auto-preview is **not** the new reviewed draft preview.
+These forwarding seams passed 146 parent tests and 623 independent assertions,
+including 27 legacy subprocess comparisons. Fiscal, acquisition, authorization and
+ledger boundaries were mocked; this does not prove live reconciliation or journals.
+
 ## Offline checks
 
 ```sh

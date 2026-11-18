@@ -13,6 +13,7 @@ export default defineConfig({
     include: [
       'tests/services/bank-account-rule-scope.test.ts',
       'tests/api/bank-account-rule-create.test.ts',
+      'tests/api/bank-account-rule-loaders.test.ts',
       'tests/services/rule-matching-engine.test.ts',
       'tests/unit/rule-precedence-import-resolver.test.ts',
       'tests/unit/rule-precedence-apply-all-resolver.test.ts',

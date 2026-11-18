@@ -6,6 +6,7 @@ import { ENTITY_ROLES, EXPECTED_DIRECTION } from '@/lib/constants/entity-roles';
 import type { EntityRole } from '@/lib/constants/entity-roles';
 import { checkPromptInjection, normalizeGuardrailInput } from '@/lib/guardrails';
 import { normalizeConfidence } from '@/lib/confidence';
+import { compareConfirmedRelationship, projectConfirmedRelationship, type ConfirmedRelationshipFact } from '@/lib/services/confirmed-relationship';
 import { db } from '@/lib/db';
 import { logger } from '@/lib/logger';
 import { requireCompanyContext } from '@/lib/context-storage';
@@ -43,6 +44,24 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
         { status: 400 },
       );
     }
+
+    let confirmedRelationship: ConfirmedRelationshipFact | null = null;
+    if (body.entityId !== undefined) {
+      if (typeof body.entityId !== 'string' || !body.entityId.trim() || body.entityId.length > 200) {
+        return NextResponse.json({ error: 'Invalid entity identity.' }, { status: 400 });
+      }
+      const identity = await db.companyKnowledge.findFirst({
+        where: { id: body.entityId, companyId, status: 'active', mergedIntoId: null, source: { in: ['user', 'company_knowledge'] } },
+        select: { id: true, companyId: true, canonicalName: true, status: true, source: true, mergedIntoId: true, relationship: true, metadata: true },
+      });
+      if (!identity || identity.id !== body.entityId || identity.companyId !== companyId || identity.status !== 'active' ||
+        identity.mergedIntoId || !['user', 'company_knowledge'].includes(identity.source)) {
+        return NextResponse.json({ error: 'Identity must be confirmed for this company' }, { status: 400 });
+      }
+      confirmedRelationship = projectConfirmedRelationship(identity);
+    }
+    const suggestionResponse = (proposal: Record<string, unknown>) =>
+      NextResponse.json(compareConfirmedRelationship(proposal, confirmedRelationship));
 
     const trimmedDesc = description.trim();
     const freshRequest = manualRequest === true;
@@ -101,14 +120,14 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           ? 'COMPANY_ROLE'
           : 'NEW_ROLE_CANDIDATE';
       if (autoRoleAssignment && localMatch.confidence >= 0.9) {
-        return NextResponse.json({
+        return suggestionResponse({
           ...localMatch,
           isNewRole: localIsNewRole,
           roleSource: localRoleSource,
           autoAssign: true,
         });
       }
-      return NextResponse.json({
+      return suggestionResponse({
         ...localMatch,
         isNewRole: localIsNewRole,
         roleSource: localRoleSource,
@@ -507,7 +526,7 @@ Based on this additional context, re-evaluate the role.`;
           : companyRoles.includes(fbRole)
             ? 'COMPANY_ROLE'
             : 'NEW_ROLE_CANDIDATE';
-        return NextResponse.json({ ...fallback, isNewRole: fbIsNewRole, roleSource: fbRoleSource });
+        return suggestionResponse({ ...fallback, isNewRole: fbIsNewRole, roleSource: fbRoleSource });
       }
       return NextResponse.json(
         { error: 'AI service did not respond. Please try again.', code: 'AI_REQUEST_FAILED' },
@@ -581,7 +600,7 @@ Based on this additional context, re-evaluate the role.`;
       response.autoAssign = true;
     }
 
-    return NextResponse.json(response);
+    return suggestionResponse(response);
   } catch (error: unknown) {
     if (error instanceof AppError) {
       throw error;

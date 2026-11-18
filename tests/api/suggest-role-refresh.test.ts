@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 
 const mocks = vi.hoisted(() => ({
   company: vi.fn(),
+  identity: vi.fn(),
   contexts: vi.fn(),
   safeFetch: vi.fn(),
   getAiConfig: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock('@/lib/module-entitlement-guard', () => ({ requireModuleEntitlement: vi.
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/db', () => ({ db: {
   company: { findUnique: mocks.company },
+  companyKnowledge: { findFirst: mocks.identity },
   entityContext: { findMany: mocks.contexts },
   glAccount: { findMany: mocks.accounts },
 } }));
@@ -38,6 +40,7 @@ async function request(body: Record<string, unknown>, locale = 'en') {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.identity.mockResolvedValue({ id: 'confirmed-1', companyId: 'active-company', canonicalName: 'EXAMPLE ENTITY', status: 'active', source: 'company_knowledge', mergedIntoId: null, relationship: 'owner', metadata: {} });
   mocks.company.mockResolvedValue({ autoRoleAssignment: true, legalName: 'Active Company' });
   mocks.contexts.mockImplementation(async () => structuredClone(storedContexts));
   mocks.accounts.mockResolvedValue([
@@ -49,6 +52,60 @@ beforeEach(() => {
   mocks.safeFetch.mockImplementation(async () => new Response(JSON.stringify({
     choices: [{ message: { content: JSON.stringify(suggestion) } }],
   }), { status: 200 }));
+});
+
+describe('confirmed company facts alongside relationship proposals', () => {
+  it('makes a conflicting local proposal explicit and prevents automatic assignment', async () => {
+    const response = await request({ entityId: 'confirmed-1', companyId: 'spoof-company' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ suggestedRole: 'PROVEEDOR', confirmedRelationship: { entityId: 'confirmed-1', role: 'SOCIO', validity: 'current' }, relationshipConflict: true, autoAssign: false });
+    expect(mocks.identity).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ companyId: 'active-company', id: 'confirmed-1' }) }));
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+  it.each([null, 7, true, {}, [], '', ' ', 'x'.repeat(201)])('rejects invalid identity %j before querying facts or providers', async entityId => {
+    const response = await request({ entityId });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Invalid entity identity.' });
+    expect(mocks.identity).not.toHaveBeenCalled(); expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+  it.each(['foreign', 'archived', 'ai', 'merged', 'missing'])('rejects %s identity evidence without querying a provider', async variant => {
+    mocks.identity.mockResolvedValue(variant === 'missing' ? null : {
+      id: 'confirmed-1', companyId: variant === 'foreign' ? 'other' : 'active-company', canonicalName: 'EXAMPLE ENTITY',
+      status: variant === 'archived' ? 'archived' : 'active', source: variant === 'ai' ? 'ai' : 'company_knowledge',
+      mergedIntoId: variant === 'merged' ? 'target' : null, relationship: 'owner', metadata: {},
+    });
+    const response = await request({ entityId: 'confirmed-1' });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Identity must be confirmed for this company' });
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+  it.each([['2000-01-01','expired'],['2999-01-01','future']])('does not automate using a fact outside %s', async (date, validity) => {
+    mocks.identity.mockResolvedValue({ id: 'confirmed-1', companyId: 'active-company', canonicalName: 'EXAMPLE ENTITY', status: 'active', source: 'user', mergedIntoId: null, relationship: 'owner', metadata: {companyLink: validity==='future'?{validFrom:date}:{validTo:date}} });
+    const response = await request({ entityId: 'confirmed-1' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ confirmedRelationship: {validity}, relationshipConflict: false, autoAssign: false });
+  });
+  it('compares a last-resort local fallback after an empty AI result', async()=>{
+    let localCalls=0;
+    mocks.contexts.mockImplementation(async query=>query.distinct ? structuredClone(storedContexts) : ++localCalls===1 ? [] : structuredClone(storedContexts));
+    mocks.safeFetch.mockImplementation(async()=>new Response(JSON.stringify({choices:[{message:{content:'{}'}}]}),{status:200}));
+    const response=await request({entityId:'confirmed-1'});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({suggestedRole:'PROVEEDOR',relationshipConflict:true,autoAssign:false});
+    expect(mocks.safeFetch).toHaveBeenCalled();
+  });
+  it('does not query identity facts or alter legacy local automation without an ID', async()=>{
+    const response=await request({});
+    expect(response.status).toBe(200);
+    const data=await response.json(); expect(data.autoAssign).toBe(true); expect(data.confirmedRelationship).toBeUndefined();
+    expect(mocks.identity).not.toHaveBeenCalled();
+  });
+  it('retains manual AI refresh while labeling an agreeing confirmed fact separately', async () => {
+    const response = await request({ entityId: 'confirmed-1', manualRequest: true });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ suggestedRole: 'SOCIO', confirmedRelationship: { role: 'SOCIO', validity: 'current' }, relationshipConflict: false });
+    expect(mocks.safeFetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('entity role suggestions and reevaluation', () => {

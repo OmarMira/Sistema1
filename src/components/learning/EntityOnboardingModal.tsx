@@ -33,6 +33,8 @@ import { useAuthStore } from '@/store/auth-store';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { EntityIdentityReview } from './EntityIdentityReview';
+import { ConfirmedRelationshipNotice } from './ConfirmedRelationshipNotice';
+import type { ConfirmedRelationshipFact } from '@/lib/services/confirmed-relationship';
 import { ROLE_LABELS } from '@/lib/constants/entity-roles';
 import type { EntityRole } from '@/lib/constants/entity-roles';
 import { TRANSACTION_INTENT_VALUES } from '@/lib/constants/transaction-intent';
@@ -73,6 +75,8 @@ interface SuggestionData {
   isNewRole?: boolean;
   roleSource?: 'BASE_ROLE' | 'COMPANY_ROLE' | 'NEW_ROLE_CANDIDATE';
   accountGuidance?: AccountGuidance;
+  confirmedRelationship?: ConfirmedRelationshipFact;
+  relationshipConflict?: boolean;
 }
 
 interface EntityOnboardingModalProps {
@@ -360,6 +364,7 @@ export function EntityOnboardingModal({
 
     const body: Record<string, unknown> = {
       entityName: candidate.canonicalName,
+      entityId: candidate.resolvedEntityId,
       description: descriptions[name] || candidate.canonicalName,
       companyId,
       directionProfile: candidate.directionProfile,
@@ -412,6 +417,8 @@ export function EntityOnboardingModal({
           isNewRole: data.isNewRole ?? false,
           roleSource: data.roleSource ?? 'BASE_ROLE',
           accountGuidance: data.accountGuidance,
+          confirmedRelationship: data.confirmedRelationship,
+          relationshipConflict: data.relationshipConflict,
         },
       }));
       setState(name, 'suggestion');
@@ -671,6 +678,15 @@ export function EntityOnboardingModal({
                       )}
                     </div>
                   )}
+
+                  {suggestion?.confirmedRelationship && <ConfirmedRelationshipNotice
+                    fact={suggestion.confirmedRelationship}
+                    conflict={suggestion.relationshipConflict === true}
+                    locale={language}
+                    onUse={(state === 'suggestion' || state === 'manual') && !accountCreationFlags[name]
+                      ? () => handleAssign(name, suggestion.confirmedRelationship!.role!, undefined, { createRule: false })
+                      : undefined}
+                  />}
 
                   {/* ════════════════════════════════════════════════════════
                       STATE 1: PENDING — Two buttons, nothing else

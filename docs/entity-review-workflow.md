@@ -97,6 +97,28 @@ post-commit null-ID bridge. Identity/role
 confirmation does not implicitly create a rule or change bank movements. The
 separate Company Knowledge business-fact approval policy is not bypassed.
 
+## Confirmed facts versus relationship proposals
+
+An optional confirmed `entityId` on `POST /api/learning/suggest-role` adds a
+separately labeled Company Knowledge relationship fact. Reads stay within the
+active tenant and require active, unmerged, manually confirmed provenance.
+Pending proposals never supply the approved relationship. Name-only callers keep
+the previous response and do not query Company Knowledge.
+
+The original AI/local proposal remains visible. A different mapped role is an
+explicit disagreement and never triggers automatic assignment. It is not a
+blanket prohibition: a partner can also be a customer or vendor. Accept/Edit/Pending
+remain separate choices; accepting an operational role never replaces the
+approved business fact. The wizard also offers an explicit relationship-only
+choice to use the current confirmed fact, without creating a rule.
+
+Optional validity bounds are inclusive UTC dates. Future, expired, malformed or
+unmapped facts do not authorize automatic assignment; malformed bounds are not
+silently treated as open-ended. Facts without bounds remain current. A manual
+refresh still calls AI and retains existing provider-error recovery, confidence
+gates and account guidance. Company Knowledge changes still require the existing
+proposal and distinct-administrator approval flow.
+
 ## Offline checks
 
 ```sh

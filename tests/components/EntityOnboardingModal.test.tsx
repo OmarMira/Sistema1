@@ -343,6 +343,30 @@ describe('EntityOnboardingModal', () => {
     });
   });
 
+  describe('confirmed company relationship review', () => {
+    it('threads the confirmed ID, labels disagreement and only saves the chosen fact on click', async () => {
+      const user = userEvent.setup();
+      setupFetch([debitCandidate], { suggestRoleResponse: {
+        suggestedRole: 'PROVEEDOR', confidence: 0.99, explanation: 'Synthetic vendor proposal', relationshipConflict: true, autoAssign: false,
+        confirmedRelationship: { entityId: 'confirmed-debit', canonicalName: 'DEBIT ENTITY', relationship: 'owner', role: 'SOCIO', validity: 'current' },
+      } });
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
+      await user.click(await screen.findByTestId('pre-classify-btn'));
+      expect(await screen.findByTestId('confirmed-relationship-fact')).toHaveTextContent('Confirmed Company Knowledge fact');
+      expect(screen.getByRole('alert')).toHaveTextContent('Relationships may coexist');
+      expect(screen.getByTestId('accept-suggestion-btn')).toBeInTheDocument();
+      const request = mockFetch.mock.calls.find(([url]) => url.includes('/suggest-role'))!;
+      expect(JSON.parse(request[1].body).entityId).toBe('confirmed-debit');
+      expect(mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'))).toHaveLength(0);
+      await user.click(screen.getByRole('button', { name: 'Use confirmed relationship' }));
+      await screen.findByText('Relationship saved; accounting pending.');
+      const saves = mockFetch.mock.calls.filter(([url]) => url.includes('/classify-entity'));
+      expect(saves).toHaveLength(1);
+      expect(JSON.parse(saves[0][1].body)).toMatchObject({ entityId: 'confirmed-debit', role: 'SOCIO', createRule: false });
+      expect(mockFetch.mock.calls.filter(([url]) => url.includes('/company-knowledge/') || url.includes('/apply'))).toHaveLength(0);
+    });
+  });
+
   describe('per-entity suggestion lifecycle', () => {
     it('distinguishes first and subsequent requests in the real translations', () => {
       expect(es.learning.preClassify).toBe('Obtener sugerencia');

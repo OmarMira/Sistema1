@@ -1,0 +1,157 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+const m = vi.hoisted(() => ({
+  context: vi.fn(), role: vi.fn(), entitlement: vi.fn(), bank: vi.fn(),
+  create: vi.fn(), find: vi.fn(), update: vi.fn(), rules: vi.fn(), audit: vi.fn(),
+  query: vi.fn(), transaction: vi.fn(), direction: vi.fn(),
+  rows: [] as unknown[], events: [] as string[],
+}));
+vi.mock('@/lib/api-handler', () => ({ apiHandler: (handler: unknown) => handler }));
+vi.mock('@/lib/context-storage', () => ({ requireCompanyContext: m.context }));
+vi.mock('@/lib/rbac', () => ({ requireCompanyRole: m.role }));
+vi.mock('@/lib/module-entitlement-guard', () => ({ requireModuleEntitlement: m.entitlement }));
+vi.mock('@/lib/audit', () => ({ createAuditLogWithRetry: m.audit }));
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn() } }));
+vi.mock('@/lib/services/direction-validation', () => ({ validateDirectionProfile: m.direction }));
+vi.mock('@/lib/services/rule-matching-engine', () => ({
+  transactionMatchesRule: vi.fn(), loadEntityFirstContext: vi.fn(),
+}));
+vi.mock('@/lib/services/single-rule-apply.service', () => ({
+  executeSingleRuleClassificationApply: vi.fn(), excludePendingHumanDecisions: vi.fn(),
+}));
+vi.mock('@/lib/fiscal-period-guard', () => ({ assertActiveFiscalPeriod: vi.fn() }));
+vi.mock('@/lib/db', () => ({ db: {
+  bankAccount: { findFirst: m.bank },
+  bankRule: { findMany: m.rules, create: m.create, findFirst: m.find, update: m.update },
+  glAccount: { findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
+  $queryRaw: m.query, $transaction: m.transaction,
+} }));
+import { db } from '@/lib/db';
+import { POST } from '@/app/api/bank-rules/route';
+import { PUT } from '@/app/api/bank-rules/[id]/route';
+const conditions = [
+  { field: 'description', operator: 'equals', value: 'PAYMENT' },
+  { field: 'bankAccountId', operator: 'equals', value: 'Bank-A' },
+];
+const body = { name: 'Reviewed payment', conditions, transactionDirection: 'debit', glAccountId: 'gl-1' };
+const date = new Date('2026-01-01');
+const row = { ...body, id: 'r1', companyId: 'c1', isActive: false, priority: 10,
+  createdAt: date, updatedAt: date, _count: { transactions: 0 },
+  debitGlAccountId: 'gl-1', creditGlAccountId: null, conditionType: 'equals', conditionValue: 'PAYMENT' };
+const create = (payload: unknown = body) => POST(new NextRequest('http://localhost/api/bank-rules', {
+  method: 'POST', body: JSON.stringify(payload),
+}), { params: Promise.resolve({}) });
+const update = (payload: unknown) => PUT(new NextRequest('http://localhost/api/bank-rules/r1', {
+  method: 'PUT', body: JSON.stringify(payload),
+}), { params: Promise.resolve({ id: 'r1' }) });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(db.glAccount.findMany).mockResolvedValue([{ id: 'gl-1' }] as any);
+  m.rows.length = 0; m.events.length = 0;
+  m.context.mockReturnValue({ companyId: 'c1', userId: 'u1' });
+  m.bank.mockImplementation(async () => { m.events.push('bank-read'); return { id: 'Bank-A', companyId: 'c1', isActive: true }; });
+  m.rules.mockResolvedValue([]); m.find.mockResolvedValue(row); m.update.mockResolvedValue(row);
+  m.create.mockImplementation(async ({ data }) => { m.events.push('create'); m.rows.push(data); return { ...row, ...data }; });
+  m.query.mockImplementation(async (strings: TemplateStringsArray) => {
+    m.events.push(strings.join('').includes('"Company"') ? 'lock-company' : 'lock-bank'); return [];
+  });
+  m.transaction.mockImplementation(async (work: (client: unknown) => Promise<unknown>) => {
+    m.events.push('begin');
+    const before = m.rows.slice();
+    try { const result = await work(db); m.events.push('commit'); return result; }
+    catch (error) { m.rows.splice(0, m.rows.length, ...before); m.events.push('rollback'); throw error; }
+  });
+});
+
+describe('account-scoped inactive rule creation', () => {
+  it('creates an inactive draft after locking and validating its source account', async () => {
+    const response = await create();
+    expect(response.status).toBe(201);
+    expect((await response.json()).data).toMatchObject({ companyId: 'c1', isActive: false, conditions });
+    expect(m.events).toEqual(['begin', 'lock-company', 'lock-bank', 'bank-read', 'create', 'commit']);
+    expect(m.bank).toHaveBeenCalledExactlyOnceWith({
+      where: { id: 'Bank-A', companyId: 'c1', isActive: true },
+      select: { id: true, companyId: true, isActive: true },
+    });
+    expect(m.role).toHaveBeenCalledExactlyOnceWith('c1', ['company_admin']);
+    expect(m.entitlement).toHaveBeenCalledExactlyOnceWith('banking');
+    expect(m.rows).toHaveLength(1);
+    expect(m.query.mock.calls.map(call => call.slice(1))).toEqual([['c1'], ['Bank-A', 'c1']]);
+  });
+  it.each([
+    [[conditions[0], { ...conditions[1], operator: 'contains' }], 'Invalid source bank account condition'],
+    [[conditions[0], { ...conditions[1], value: '*' }], 'Invalid source bank account condition'],
+    [[conditions[0], { ...conditions[1], value: 0 }], 'Invalid source bank account condition'],
+    [[...conditions, { ...conditions[1], value: 'Bank-B' }], 'Exactly one source bank account condition is required'],
+    [conditions[1], 'Invalid source bank account condition'],
+    [[conditions[1]], 'Account-scoped rules also require a description or amount condition'],
+    [[conditions[0], null, conditions[1]], 'Invalid source bank account condition'],
+  ])('rejects invalid scoped JSON without transactions or writes %#', async (invalid, error) => {
+    const response = await create({ ...body, conditions: invalid });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error });
+    expect(m.transaction).not.toHaveBeenCalled(); expect(m.create).not.toHaveBeenCalled();
+    expect(m.audit).not.toHaveBeenCalled(); expect(m.rows).toEqual([]);
+  });
+  it('keeps zero numeric semantic values and never copies the account ID into legacy columns', async () => {
+    const response = await create({ ...body, isActive: false, transactionDirection: 'any', conditions: [
+      conditions[1], { field: 'amount', operator: 'equals', value: 0 },
+    ] });
+    expect(response.status).toBe(201);
+    expect((await response.json()).data).toMatchObject({ isActive: false, conditionType: 'equals', conditionValue: '0' });
+  });
+  it.each([true, 'true', 1])('does not create an already-active scoped rule with isActive=%s', async isActive => {
+    const response = await create({ ...body, isActive });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Account-scoped rules must be created inactive' });
+    expect(m.create).not.toHaveBeenCalled(); expect(m.audit).not.toHaveBeenCalled(); expect(m.rows).toEqual([]);
+  });
+  it.each([null, { id: 'Bank-A', companyId: 'foreign', isActive: true },
+    { id: 'Bank-B', companyId: 'c1', isActive: true }, { id: 'Bank-A', companyId: 'c1', isActive: false },
+  ])('rejects absent, foreign, substituted or inactive bank without writes %#', async account => {
+    m.bank.mockResolvedValue(account);
+    const response = await create();
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Source bank account not found or forbidden' });
+    expect(m.create).not.toHaveBeenCalled(); expect(m.audit).not.toHaveBeenCalled(); expect(m.rows).toEqual([]);
+    expect(m.events.at(-1)).toBe('rollback');
+  });
+  it.each(['context', 'role', 'entitlement'] as const)('preserves the %s denial before writes', async guard => {
+    m[guard].mockImplementation(() => { throw Error('Denied'); });
+    await expect(create()).rejects.toThrow('Denied');
+    expect(m.transaction).not.toHaveBeenCalled(); expect(m.create).not.toHaveBeenCalled();
+  });
+  it('does not accept a body tenant as source-account authority', async () => {
+    expect((await create({ ...body, companyId: 'foreign' })).status).toBe(201);
+    expect(m.create.mock.calls[0][0].data.companyId).toBe('c1');
+  });
+  it('preserves legacy unscoped creation, including its active default', async () => {
+    const response = await create({ name: 'Legacy', conditionType: 'contains', conditionValue: 'PAYMENT', glAccountId: 'gl-1' });
+    expect(response.status).toBe(201);
+    expect((await response.json()).data.isActive).toBe(true);
+    expect(m.bank).not.toHaveBeenCalled(); expect(m.transaction).not.toHaveBeenCalled();
+  });
+  it('keeps ordinary unscoped PUT behavior and does not introduce an account transaction', async () => {
+    const legacy = { ...row, conditions: [conditions[0]], isActive: true };
+    m.find.mockResolvedValue(legacy);
+    m.update.mockImplementation(async ({ data }) => ({ ...legacy, ...data }));
+    const response = await update({ priority: 11 });
+    expect(response.status).toBe(200);
+    expect((await response.json()).priority).toBe(11);
+    expect(m.update.mock.calls[0][0].where).toEqual({ id: 'r1' });
+    expect(m.transaction).not.toHaveBeenCalled(); expect(m.bank).not.toHaveBeenCalled();
+  });
+  it.each([{ isActive: true }, { conditions: [conditions[0]] },
+    { conditionType: 'contains', conditionValue: 'PAY' }, { isActive: false, conditions: [conditions[0]] },
+  ])('does not activate or strip scope through generic PUT %#', async payload => {
+    const response = await update(payload);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'Scoped rules require the reviewed preview flow; only deactivation is allowed here' });
+    expect(m.update).not.toHaveBeenCalled();
+  });
+  it('still permits explicit deactivation of a scoped rule', async () => {
+    expect((await update({ isActive: false })).status).toBe(200);
+    expect(m.update.mock.calls[0][0].data.isActive).toBe(false);
+  });
+});

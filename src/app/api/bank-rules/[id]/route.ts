@@ -10,6 +10,7 @@ import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
 import { validateDirectionProfile } from '@/lib/services/direction-validation';
 import { serverT } from '@/lib/server-i18n';
 import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
+import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope';
 import { wildcardExclusionError } from '@/lib/rule-engine/wildcard';
 import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
 import { executeSingleRuleClassificationApply, excludePendingHumanDecisions } from '@/lib/services/single-rule-apply.service';
@@ -87,6 +88,16 @@ export const PUT = apiHandler(async (request: NextRequest, context: RouteContext
   const existing = await db.bankRule.findFirst({ where: { id, companyId } });
   if (!existing) {
     return NextResponse.json({ error: 'Rule not found' }, { status: 404 });
+  }
+
+  // Scoped drafts cannot use the generic edit/activation path to shed review.
+  const scopedWriteFields = ['name', 'conditionType', 'conditionValue', 'transactionDirection',
+    'glAccountId', 'conditions', 'debitGlAccountId', 'creditGlAccountId', 'priority', 'intent'];
+  if (hasBankAccountScope(existing.conditions) &&
+    !(isActive === false && scopedWriteFields.every(field => body[field] === undefined))) {
+    return NextResponse.json({
+      error: 'Scoped rules require the reviewed preview flow; only deactivation is allowed here',
+    }, { status: 409 });
   }
 
   // Validate fields if provided

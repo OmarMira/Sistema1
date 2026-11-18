@@ -8,6 +8,7 @@ import { logger } from '@/lib/logger';
 import { createAuditLogWithRetry } from '@/lib/audit';
 import { validateDirectionProfile } from '@/lib/services/direction-validation';
 import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
+import { inspectRuleAccountScope, ScopedRuleWriteError, withScopedBankAccount } from '@/lib/services/scoped-bank-rule-write';
 import { wildcardExclusionError } from '@/lib/rule-engine/wildcard';
 
 const bankRuleEntityContextAuditSelect = {
@@ -130,6 +131,11 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     let creditGlAccountId = body.creditGlAccountId;
     let transactionDirection = body.transactionDirection;
     let conditions = body.conditions;
+    const scope = inspectRuleAccountScope(conditions);
+    if (scope.error) return NextResponse.json({ error: scope.error }, { status: 400 });
+    if (scope.bankAccountId && body.isActive !== undefined && body.isActive !== false) {
+      return NextResponse.json({ error: 'Account-scoped rules must be created inactive' }, { status: 400 });
+    }
 
     const intentResult = intent == null ? null : transactionIntentSchema.safeParse(intent);
     if (intentResult !== null && !intentResult.success) {
@@ -153,7 +159,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       // Empty array is accepted (rule acts as a no-op matcher or placeholder)
       if (conditions.length > 0) {
         for (const cond of conditions) {
-          if (!cond.field || !['description', 'amount'].includes(cond.field.toLowerCase())) {
+          if (cond.field !== 'bankAccountId' && (!cond.field || !['description', 'amount'].includes(cond.field.toLowerCase()))) {
             return NextResponse.json(
               { error: "condition field must be 'description' or 'amount'" },
               { status: 400 },
@@ -347,7 +353,10 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
 
     // ─── Conflict detection ──────────────────────────────────────────
     // Fetch all active rules for this company to check for duplicates / overlaps
-    const existingRules = await db.bankRule.findMany({
+    // Inactive scoped drafts defer conflicts to the faithful, fresh preview.
+    const legacyCondition = scope.bankAccountId
+      ? conditions.find((c: { field: string }) => c.field !== 'bankAccountId') : conditions[0];
+    const existingRules = scope.bankAccountId ? [] : await db.bankRule.findMany({
       where: { companyId, isActive: true },
       select: {
         id: true,
@@ -364,7 +373,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
 
     // Normalise the incoming conditions to a comparable shape
     const normalise = (cond: { field: string; operator: string; value: string }) =>
-      `${cond.field}|${cond.operator}|${String(cond.value).toLowerCase().trim()}`;
+      `${cond.field}|${cond.operator}|${cond.field === 'bankAccountId' ? String(cond.value) : String(cond.value).toLowerCase().trim()}`;
 
     const incomingNorm = conditions.map(normalise).sort().join('::');
     const incomingDir = transactionDirection; // already resolved above
@@ -434,7 +443,8 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     ).some((c) =>
       ['amount_greater', 'amount_less', 'greater_than', 'less_than'].includes(c.operator),
     );
-    const incomingVal = (conditionValue || conditions[0]?.value || '').toLowerCase();
+    const incomingVal = scope.bankAccountId ? String(legacyCondition?.value ?? '').toLowerCase()
+      : (conditionValue || conditions[0]?.value || '').toLowerCase();
     for (const existingRule of existingRules) {
       const existingConditions = existingRule.conditions as Array<{
         field: string;
@@ -463,13 +473,13 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     }
     // ─────────────────────────────────────────────────────────────────
 
-    const rule = await db.bankRule.create({
+    const createArgs = {
       data: {
         companyId,
         name: name.trim(),
         // V1 fields (for backwards compatibility)
-        conditionType: conditionType || conditions[0]?.operator || null,
-        conditionValue: conditionValue || conditions[0]?.value || null,
+        conditionType: scope.bankAccountId ? legacyCondition.operator : conditionType || conditions[0]?.operator || null,
+        conditionValue: scope.bankAccountId ? String(legacyCondition.value) : conditionValue || conditions[0]?.value || null,
         transactionDirection,
         intent: parsedIntent,
         glAccountId: glAccountId || debitGlAccountId || creditGlAccountId || null,
@@ -478,7 +488,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
         debitGlAccountId,
         creditGlAccountId,
         priority: p,
-        isActive: Boolean(isActive),
+        isActive: scope.bankAccountId ? false : Boolean(isActive),
       },
       include: {
         glAccount: {
@@ -491,7 +501,10 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           select: { id: true, code: true, name: true, accountType: true },
         },
       },
-    });
+    };
+    const rule = scope.bankAccountId
+      ? await withScopedBankAccount(companyId, scope.bankAccountId, tx => tx.bankRule.create(createArgs))
+      : await db.bankRule.create(createArgs);
 
     await createAuditLogWithRetry({
       companyId,
@@ -520,6 +533,9 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
 
     return NextResponse.json(responseBody, { status: 201 });
   } catch (error: unknown) {
+    if (error instanceof ScopedRuleWriteError) {
+      return NextResponse.json({ error: error.message }, { status: error.statusCode });
+    }
     const msg = error instanceof Error ? error.message : 'Internal server error';
     logger.error('BANK_RULE_CREATE_ERROR', { error: msg });
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });

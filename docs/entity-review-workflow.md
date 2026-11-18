@@ -149,6 +149,19 @@ Existing unrelated unscoped rule behavior is preserved. Storage validation,
 draft preview, activation and application controls are still under construction;
 this foundation does not itself create or activate rules.
 
+The draft-creation foundation accepts the new account condition
+only with an additional description or amount condition. It validates an exact
+active source account belonging to the current company under company/account
+locks, and creates the rule inactive. Explicit `isActive: true` is rejected with
+400 (`Account-scoped rules must be created inactive`). Generic PUT cannot activate
+or remove scope; only explicit deactivation is accepted there for now (otherwise
+409). Scoped drafts defer conflict analysis to the future faithful preview.
+These draft-write controls passed 134 parent tests and 310 independent assertions
+across 76 cases, including 23 legacy differential cases. SQL locking, rollback and
+authorization were modeled or stubbed in offline verification, not proved against
+PostgreSQL or live membership. Preview, reviewed activation/application and UI
+integration remain pending; this is not a completed end-to-end workflow.
+
 ## Offline checks
 
 ```sh

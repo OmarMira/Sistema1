@@ -114,7 +114,7 @@ export async function learnFromCorrection(
     const contentStr = JSON.stringify(content);
 
     // C2: Check if exact content already exists (same pattern + same GL)
-    const existing = await adapter.getExactContent(companyId, contentStr);
+    const existing = await adapter.getExactContentByType(companyId, TYPE, contentStr);
     if (existing) {
       return { ok: true, action: 'no_op', itemId: existing.id };
     }
@@ -440,7 +440,7 @@ export async function recordClassificationObservation(
 
     // Idempotency: if same transactionId already recorded for this company, return existing
     if (observation.transactionId) {
-      const existing = await adapter.getExactContent(companyId, contentStr);
+      const existing = await adapter.getExactContentByType(companyId, OBSERVATION_TYPE, contentStr);
       if (existing) {
         return { ok: true, observationId: existing.id };
       }
@@ -567,7 +567,7 @@ export async function recordRuleExecutionEvidence(
 
     // Idempotency: same anchored event (transactionId present) is recorded once.
     if (evidence.transactionId) {
-      const existing = await adapter.getExactContent(companyId, contentStr);
+      const existing = await adapter.getExactContentByType(companyId, RULE_EVIDENCE_TYPE, contentStr);
       if (existing) {
         return { ok: true, observationId: existing.id };
       }
@@ -1589,7 +1589,7 @@ export async function recordStructuralCandidate(
       observationIds: candidate.observationIds,
     });
 
-    const existing = await adapter.getExactContent(candidate.companyId, contentStr);
+    const existing = await adapter.getExactContentByType(candidate.companyId, STRUCTURAL_CANDIDATE_TYPE, contentStr);
     if (existing) {
       return { ok: true, candidateId: existing.id };
     }
@@ -3799,14 +3799,14 @@ export async function applyEntityMergeKnowledge(
   const transferItem = async <TContent extends object>(
     item: { itemId: string; content: TContent },
     type: string,
-    guardIdempotency: boolean,
+    storedType: string | null,
   ): Promise<void> => {
     // Spread overwrite keeps the original key insertion order, so the
     // resulting content string differs from the source only in entityId.
     const nextContent = { ...item.content, entityId: targetEntityId };
     const nextStr = JSON.stringify(nextContent);
-    if (guardIdempotency) {
-      const existing = await adapter.getExactContent(companyId, nextStr);
+    if (storedType !== null) {
+      const existing = await adapter.getExactContentByType(companyId, storedType, nextStr);
       if (existing && existing.id !== item.itemId) {
         summary.skipped.push({
           itemId: item.itemId,
@@ -3836,7 +3836,7 @@ export async function applyEntityMergeKnowledge(
       await deactivateItem(sourceTreatment.itemId, 'treatment');
     } else if (isMergeSideChoice(choices.treatment) && choices.treatment === 'source') {
       // §7.D — human chose source: transfer in place, target loses.
-      await transferItem(sourceTreatment, 'treatment', false);
+      await transferItem(sourceTreatment, 'treatment', null);
       await deactivateItem(targetTreatment.itemId, 'treatment');
     } else {
       // §7.D — human chose target (validated): source loses.
@@ -3844,18 +3844,18 @@ export async function applyEntityMergeKnowledge(
     }
   } else if (sourceTreatment) {
     // §7.A — TARGET has none: transfer in place, same itemId.
-    await transferItem(sourceTreatment, 'treatment', false);
+    await transferItem(sourceTreatment, 'treatment', null);
   }
   // §7.B — only TARGET has a treatment: KEEP TARGET (no-op).
 
   // ── Observations (§8): TRANSFER_COMBINE with exact-idempotency ─
   for (const item of snapshot.sourceObservations) {
-    await transferItem(item, 'observation', true);
+    await transferItem(item, 'observation', OBSERVATION_TYPE);
   }
 
   // ── Structural candidates (§9): transfer, never auto-authorize ─
   for (const item of snapshot.sourceCandidates) {
-    await transferItem(item, 'structural_candidate', true);
+    await transferItem(item, 'structural_candidate', STRUCTURAL_CANDIDATE_TYPE);
   }
 
   // ── Authorized patterns (§10) ──────────────────────────────────
@@ -3869,14 +3869,14 @@ export async function applyEntityMergeKnowledge(
       if (isMergeSideChoice(patternChoices?.[collision.direction]) &&
           patternChoices?.[collision.direction] === 'source') {
         // AP2 resolved to source: winner transfers (AP1 now applies).
-        await transferItem(item, 'authorized_pattern', true);
+        await transferItem(item, 'authorized_pattern', AUTHORIZED_PATTERN_TYPE);
       } else {
         // AP2 resolved to target: source pattern loses.
         await deactivateItem(item.itemId, 'authorized_pattern');
       }
     } else {
       // AP1 (same GL) / AP3 / AP4 (different direction): KEEP_BOTH.
-      await transferItem(item, 'authorized_pattern', true);
+      await transferItem(item, 'authorized_pattern', AUTHORIZED_PATTERN_TYPE);
     }
   }
 

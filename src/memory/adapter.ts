@@ -36,6 +36,10 @@ export class MemoryAdapter {
     return this.service.getById(id, companyId);
   }
 
+  async getExactContentByType(companyId: string, type: string, content: string) {
+    return this.service.getExactContentByType(companyId, type, content);
+  }
+
   async getExactContent(companyId: string, content: string) {
     return this.service.getExactContent(companyId, content);
   }

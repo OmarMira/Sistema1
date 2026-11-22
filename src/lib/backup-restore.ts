@@ -97,9 +97,14 @@ export async function previewCompanyRestore(companyId: string, text: string): Pr
     const current = await readDestination(tx);
     return validated(() => validateRestoreDestination(source.tables, current, companyId));
   }, { isolationLevel: 'RepeatableRead' });
+  // Project only the preview, after validating the complete source and destination.
+  const auditIds = source.tables.AuditLog
+    .filter(row => row.entity !== 'EconomicSuggestionEmission')
+    .map(identity);
   return frozen({ companyId, checksum: source.snapshot.manifest.integrity!.digest,
-    counts: source.snapshot.manifest.recordCounts,
-    ids: Object.fromEntries(Object.entries(RESTORE_MODELS).map(([section, model]) => [section, source.tables[model].map(identity)])),
+    counts: { ...source.snapshot.manifest.recordCounts, auditLogs: auditIds.length },
+    ids: Object.fromEntries(Object.entries(RESTORE_MODELS).map(([section, model]) =>
+      [section, model === 'AuditLog' ? auditIds : source.tables[model].map(identity)])),
     blockers: blockers(source.snapshot, readCompanyConfig(companyId), decision.owned),
     scope: 'database-only; runtime configuration and external assets are not written' as const });
 }

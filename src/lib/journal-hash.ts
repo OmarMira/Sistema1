@@ -1793,6 +1793,8 @@ export interface AuditChainResult extends IntegrityResult {
 export interface AuditChainScope {
   /** Caller company — governs reporting only, never the chain walk. */
   companyId?: string | null;
+  /** Apply HTTP diagnostic redaction; never affects certification. */
+  reporting?: 'http';
 }
 
 type AuditChainRow = {
@@ -1849,6 +1851,46 @@ export async function verifyAuditChain(scope?: AuditChainScope): Promise<AuditCh
     ...(companyId ? { companyRows: logs.filter((l) => l.companyId === companyId).length } : {}),
   };
 
+  // Only project the diagnostic. Use the same rows as verification so there is
+  // no second read that could disagree with the verdict about the break's identity.
+  const reportBreak = (
+    row: AuditChainRow | undefined,
+    diagnostic: NonNullable<IntegrityResult['firstBreak']>,
+    tenantRedaction = true,
+  ): NonNullable<IntegrityResult['firstBreak']> => {
+    if (scope?.reporting === 'http') {
+      const values = [diagnostic.entryId, diagnostic.description, diagnostic.expectedHash, diagnostic.actualHash];
+      const protectedEntity = 'EconomicSuggestionEmission';
+      // A missing archive row has no reliable classification. An ordinary
+      // offender can also echo a protected ID/reference or a duplicate seal.
+      if (!row || row.entity === protectedEntity || logs.some((candidate) =>
+        candidate.entity === protectedEntity && (
+          [candidate.id, candidate.entityId, candidate.hash].some((value) =>
+            value && values.some((field) => field.includes(value))) ||
+          (candidate.hash != null && diagnostic.actualHash === `${candidate.hash.slice(0, 12)}…`)
+        ),
+      )) {
+        return {
+          entryId: '(redacted)',
+          entryDate: '',
+          description: 'redacted',
+          expectedHash: '<integrity>',
+          actualHash: '<integrity>',
+        };
+      }
+    }
+    if (tenantRedaction && companyId != null && row?.companyId !== companyId) {
+      return {
+        entryId: '(outside the caller company)',
+        entryDate: '',
+        description: 'redacted (other tenant)',
+        expectedHash: '<integrity>',
+        actualHash: '<integrity>',
+      };
+    }
+    return diagnostic;
+  };
+
   let archive: RecoveryArchive | undefined;
   try {
     archive = await loadRecoveryArchive('audit', companyId);
@@ -1878,13 +1920,17 @@ export async function verifyAuditChain(scope?: AuditChainScope): Promise<AuditCh
         ...base,
         valid: false,
         totalChecked: logs.length,
-        firstBreak: {
-          entryId: missing[0],
-          entryDate: '',
-          description: 'recovered audit member missing',
-          expectedHash: '<archived member present>',
-          actualHash: 'absent',
-        },
+        firstBreak: reportBreak(
+          scope?.reporting === 'http' ? logs.find((row) => row.id === missing[0]) : undefined,
+          {
+            entryId: missing[0],
+            entryDate: '',
+            description: 'recovered audit member missing',
+            expectedHash: '<archived member present>',
+            actualHash: 'absent',
+          },
+          scope?.reporting === 'http',
+        ),
         reasonCode: 'ARCHIVE_MEMBER_MISSING',
       };
     }
@@ -1904,13 +1950,13 @@ export async function verifyAuditChain(scope?: AuditChainScope): Promise<AuditCh
           ...base,
           valid: false,
           totalChecked: logs.length,
-          firstBreak: {
+          firstBreak: reportBreak(row, {
             entryId: row.id,
             entryDate: '',
             description: `unsealed archived audit row: ${row.entity}${row.entityId ? `:${row.entityId}` : ''}`,
             expectedHash: expected,
             actualHash: actual,
-          },
+          }, scope?.reporting === 'http'),
           reasonCode: 'ARCHIVE_HASH_MISMATCH',
         };
       }
@@ -1933,16 +1979,7 @@ export async function verifyAuditChain(scope?: AuditChainScope): Promise<AuditCh
   ): AuditChainResult => ({
     valid: false,
     totalChecked,
-    firstBreak:
-      companyId != null && row.companyId !== companyId
-        ? {
-            entryId: '(outside the caller company)',
-            entryDate: '',
-            description: 'redacted (other tenant)',
-            expectedHash: '<integrity>',
-            actualHash: '<integrity>',
-          }
-        : firstBreak,
+    firstBreak: reportBreak(row, firstBreak),
     reasonCode,
     ...base,
   });

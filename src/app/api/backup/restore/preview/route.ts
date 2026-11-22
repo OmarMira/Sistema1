@@ -39,13 +39,12 @@ function readOwnedSnapshot(companyId: string, filename: unknown): SnapshotLookup
  *              { filename: string } — server-side lookup of a stored backup.
  *
  * The `filename` form keeps the internal snapshot inside the installation: the
- * preview returns counts/checksum/ids only, never the snapshot content.
+ * preview returns a projected summary, never the full snapshot.
  */
 export const POST = apiHandler(async (request: NextRequest, context: RouteContext) => {
   const { companyId } = requireCompanyContext();
 
-  // Preview exposes snapshot contents and counts; require the same role tier
-  // as the restore itself.
+  // Preview exposes snapshot metadata; require the same role tier as restore.
   await requireCompanyRole(companyId, ['company_admin']);
   const body = await request.json();
 
@@ -76,6 +75,8 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       scope: preview.scope,
     });
   } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 400 });
+    // JSON parser diagnostics may quote private text from a corrupt stored backup.
+    const error = e instanceof SyntaxError ? 'Invalid backup JSON' : String(e);
+    return NextResponse.json({ error }, { status: 400 });
   }
 });

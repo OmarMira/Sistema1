@@ -99,6 +99,27 @@ function isIdCollision(error: unknown) {
     Array.isArray(error.meta?.target) && error.meta.target.length === 1 && error.meta.target[0] === 'id';
 }
 
+// Internal primitives shared with PRESENTED; the DELIVERED write path is unchanged.
+export { authorizedScope, candidateIdsSchema, digest, hasSeal, hashParts, isIdCollision, json };
+
+/** Read and hold both sources in the presentation transaction, in delivery lock order. */
+export async function lockVerifiedEconomicDelivery(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>, emissionId: string, scope: Scope,
+) {
+  const prepared = await lockSource(tx, emissionId, scope);
+  const id = `${NAMESPACE}:${hashParts([NAMESPACE, emissionId])}`;
+  const [row] = await tx.$queryRaw<AuditLog[]>`SELECT * FROM "AuditLog" WHERE id = ${id} FOR SHARE`;
+  if (!row) throw new NotFoundError('Economic suggestion delivery not found');
+  const allowed = new Set(prepared.candidates.map((_, ordinal) => economicCandidateId(emissionId, ordinal)));
+  // Use the stored set as the expectation, not the requested presentation
+  // subset. The unchanged verifier still checks metadata, seal and membership.
+  const snapshot = deliverySchema.safeParse(row.details === null ? undefined : json(row.details));
+  const receipt = verifiedDelivery(row, id, scope, emissionId, prepared.hash,
+    snapshot.success ? snapshot.data.candidateIds : [], allowed);
+  return { deliveryId: receipt.id, deliveredHash: digest.parse(row.hash),
+    preparedHash: prepared.hash, candidateIds: receipt.candidateIds };
+}
+
 /** Internal recipient acknowledgement only; uses the sealed snapshot, not live suggestions. */
 export async function acknowledgeEconomicSuggestion(input: Input) {
   const scope = await authorizedScope();

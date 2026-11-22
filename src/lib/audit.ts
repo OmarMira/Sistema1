@@ -4,6 +4,8 @@ import { logger } from './logger';
 import { computeAuditHash } from './journal-hash';
 
 export interface AuditLogData {
+  /** Internal callers may supply a stable primary key for an idempotent event. */
+  id?: string;
   companyId?: string | null;
   userId?: string | null;
   action: string;
@@ -42,6 +44,7 @@ async function createChainedAuditLog(client: AuditClient, data: AuditLogData) {
 
   const created = await client.auditLog.create({
     data: {
+      ...(data.id === undefined ? {} : { id: data.id }),
       companyId: data.companyId || null,
       userId: data.userId || null,
       action: data.action,
@@ -92,7 +95,8 @@ export async function createAuditLogWithRetry(
       // chained writer only uses the plain model + raw-query surface.
       return await db.$transaction(
         (inner) => createChainedAuditLog(inner as unknown as Prisma.TransactionClient, data),
-        { maxWait: 10_000, timeout: 10_000 },
+        // Select the tail with a fresh snapshot after acquiring the lock.
+        { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 10_000 },
       );
     } catch (error: unknown) {
       const auditErr = error as { message?: string; code?: string };

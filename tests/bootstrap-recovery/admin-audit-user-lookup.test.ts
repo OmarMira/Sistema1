@@ -30,6 +30,7 @@ const state = vi.hoisted(() => ({
   companies: [] as Array<Record<string, unknown>>,
   users: [] as Array<Record<string, unknown>>,
   auditQueries: [] as Array<Record<string, unknown>>,
+  fetchedAudits: [] as Array<Record<string, unknown>>,
   companyQueries: [] as Array<Record<string, unknown>>,
   userQueries: [] as Array<Record<string, unknown>>,
 }));
@@ -41,9 +42,22 @@ vi.mock('@/lib/db', () => {
   };
   const db = {
     auditLog: {
-      findMany: async (query: Record<string, unknown>) => {
+      findMany: async (query: {
+        where?: { entity?: { not?: string } };
+        orderBy: { createdAt: 'asc' | 'desc' };
+        take: number;
+      }) => {
         state.auditQueries.push(query);
-        return state.audits.map((row) => ({ ...row }));
+        const rows = state.audits
+          .filter((row) => row.entity !== query.where?.entity?.not)
+          .sort((a, b) => {
+            const delta = (a.createdAt as Date).getTime() - (b.createdAt as Date).getTime();
+            return query.orderBy.createdAt === 'desc' ? -delta : delta;
+          })
+          .slice(0, query.take)
+          .map((row) => ({ ...row }));
+        state.fetchedAudits.push(...rows);
+        return rows;
       },
     },
     company: {
@@ -96,7 +110,11 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  state.audits = [];
+  state.companies = [];
+  state.users = [];
   state.auditQueries.length = 0;
+  state.fetchedAudits.length = 0;
   state.companyQueries.length = 0;
   state.userQueries.length = 0;
 });
@@ -105,9 +123,9 @@ afterAll(() => {
   fs.rmSync(scratch, { recursive: true, force: true });
 });
 
-function call() {
+function call(query = '') {
   return GET(
-    new NextRequest('http://localhost/api/admin/audit-logs'),
+    new NextRequest(`http://localhost/api/admin/audit-logs${query}`),
     { params: Promise.resolve({}) },
   );
 }
@@ -155,9 +173,63 @@ describe('admin audit log listing without the AuditLog.user relation', () => {
       where: { id: { in: ['user-live', 'user-deleted'] } },
       select: { id: true, email: true, firstName: true, lastName: true },
     });
-    // Ordering, page size and the absence of a tenant filter are unchanged.
-    expect(state.auditQueries[0]).toMatchObject({ orderBy: { createdAt: 'desc' }, take: 100 });
-    expect(state.auditQueries[0]).not.toHaveProperty('where');
+  });
+
+  it('excludes only the exact reserved entity, for every action, before fetching and enriching', async () => {
+    const visible = {
+      ...AUDIT_ROW,
+      entity: 'EconomicSuggestionEmissionHistory',
+      userId: 'user-live',
+      details: 'visible-details',
+    };
+    const reserved = [AUDIT_ROW.action, 'ANOTHER_ACTION'].map((action, i) => ({
+      ...AUDIT_ROW,
+      id: `reserved-audit-${i}`,
+      entity: 'EconomicSuggestionEmission',
+      entityId: `reserved-entity-${i}`,
+      details: `reserved-details-${i}`,
+      companyId: `reserved-company-${i}`,
+      userId: `reserved-user-${i}`,
+      action,
+    }));
+    state.audits = [...reserved, visible];
+
+    const response = await call();
+    expect(response.status).toBe(200);
+    expect(state.fetchedAudits).toEqual([visible]);
+    expect(await response.json()).toEqual({
+      auditLogs: [{ ...visible, createdAt: visible.createdAt.toISOString(), company: null, user: null }],
+    });
+    expect(state.companyQueries.map((query) => query.where)).toEqual([
+      { id: { in: ['company-1'] } },
+    ]);
+    expect(state.userQueries.map((query) => query.where)).toEqual([
+      { id: { in: ['user-live'] } },
+    ]);
+  });
+
+  it('keeps the newest 100 visible events and does not let query parameters override the listing', async () => {
+    const visible = Array.from({ length: 101 }, (_, i) => ({
+      ...AUDIT_ROW,
+      id: `visible-${i}`,
+      createdAt: new Date(AUDIT_ROW.createdAt.getTime() + i * 1000),
+    }));
+    state.audits = [...visible, {
+      ...AUDIT_ROW,
+      id: 'reserved-newest',
+      entity: 'EconomicSuggestionEmission',
+      createdAt: new Date(AUDIT_ROW.createdAt.getTime() + 101_000),
+    }];
+
+    const response = await call('?entity=EconomicSuggestionEmission&action=JOURNAL_POSTED&take=1&skip=99');
+    expect(response.status).toBe(200);
+    expect(state.auditQueries).toEqual([{
+      where: { entity: { not: 'EconomicSuggestionEmission' } },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    }]);
+    const body = await response.json() as { auditLogs: Array<{ id: string }> };
+    expect(body.auditLogs.map((log) => log.id)).toEqual(visible.slice(1).reverse().map((log) => log.id));
   });
 
   it('does not read audit history for a non-superadmin caller (authorization unchanged)', async () => {
@@ -167,14 +239,13 @@ describe('admin audit log listing without the AuditLog.user relation', () => {
     expect(anonymous.status).toBe(401);
     expect(state.auditQueries).toHaveLength(0);
 
-    state.audits = [];
-    state.companies = [];
-    state.users = [];
     const { db } = await import('@/lib/db');
     const spy = vi.spyOn(db.user, 'findUnique').mockResolvedValueOnce({ platformRole: 'company_admin' } as never);
     const forbidden = await call();
     spy.mockRestore();
     expect(forbidden.status).toBe(403);
     expect(state.auditQueries).toHaveLength(0);
+    expect(state.companyQueries).toHaveLength(0);
+    expect(state.userQueries).toHaveLength(0);
   });
 });

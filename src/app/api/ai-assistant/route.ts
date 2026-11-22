@@ -738,7 +738,7 @@ async function executeTool(
         const limit = args.limit as number | undefined;
         const limitVal = Math.min(limit || 50, 100);
         const logs = await db.auditLog.findMany({
-          where: { companyId },
+          where: { companyId, entity: { not: 'EconomicSuggestionEmission' } },
           take: limitVal,
           orderBy: { createdAt: 'desc' },
         });

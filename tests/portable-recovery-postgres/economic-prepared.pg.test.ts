@@ -274,3 +274,270 @@ pgTest('rolls back the insert when an actual PostgreSQL trigger rejects the seal
   expect(await verifyAuditChain()).toMatchObject({ valid: true });
   expect(await financial()).toEqual(finances);
 });
+
+async function deliveryFixture() {
+  const { acknowledgeEconomicSuggestion, economicCandidateId } = await import('@/memory/economic-delivered');
+  const f = await fixture();
+  const source = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'delivery-source' }));
+  const candidateIds = source.suggestion.candidates.map((_, i) => economicCandidateId(source.id, i));
+  expect(candidateIds).toHaveLength(2);
+  expect(source.suggestion.directionExclusions).toHaveLength(1);
+  const input = { emissionId: source.id, candidateIds };
+  const deliver = (request = input) => f.as(() => acknowledgeEconomicSuggestion(request));
+  return { ...f, source, input, deliver, economicCandidateId, acknowledgeEconomicSuggestion };
+}
+
+pgTest('DELIVERED seals one canonical receipt, preserves its first timestamp, and never refreshes PREPARED or finances', async () => {
+  const f = await deliveryFixture();
+  const { candidateIds, emissionId } = f.input;
+  const preparedRow = await db.auditLog.findUniqueOrThrow({ where: { id: emissionId } });
+  const finances = await financial();
+  const auditBefore = await rows();
+  expect(f.source.suggestion.candidates.map((_, i) => f.economicCandidateId(emissionId, i))).toEqual(candidateIds);
+  expect(new Set(candidateIds).size).toBe(2);
+  const reversed = { emissionId, candidateIds: [...candidateIds].sort().reverse() };
+  // Acceptance and replay must use stored candidates, not recalculate them.
+  await blocker.$transaction(async tx => {
+    await tx.$executeRaw`LOCK TABLE "MemoryItem" IN ACCESS EXCLUSIVE MODE NOWAIT`;
+    const receipt = await f.deliver(reversed);
+    const row = await db.auditLog.findUniqueOrThrow({ where: { id: receipt.id } });
+    expect(receipt).toMatchObject({ emissionId, status: 'DELIVERED', companyId: f.tenant.id,
+      actorId: f.actor.id, recipientId: f.actor.id, candidateIds: [...candidateIds].sort(), deliveredAt: row.createdAt.toISOString() });
+    expect(row).toMatchObject({ entity, action: 'DELIVERED', entityId: emissionId,
+      companyId: f.tenant.id, userId: f.actor.id, hash: computeAuditHash(row) });
+    expect(JSON.parse(row.details!)).toMatchObject({ format: 1, emissionId, preparedHash: preparedRow.hash,
+      companyId: f.tenant.id, actorId: f.actor.id, recipientId: f.actor.id,
+      candidateIds: [...candidateIds].sort(), deliveredAt: receipt.deliveredAt });
+    expect(await f.deliver()).toStrictEqual(receipt);
+    await expect(f.deliver({ emissionId, candidateIds: candidateIds.slice(0, 1) })).rejects.toMatchObject({ statusCode: 409 });
+    const all = await rows();
+    expect(all).toHaveLength(auditBefore.length + 1);
+    expect(all.filter(existing => existing.id !== row.id)).toStrictEqual(auditBefore);
+  }, { timeout: 12_000 });
+  expect(await f.as(() => prepare({ movementId: f.target.id, retryKey: 'delivery-source' }))).toStrictEqual(f.source);
+  expect(await db.auditLog.findUniqueOrThrow({ where: { id: emissionId } })).toStrictEqual(preparedRow);
+  expect(await financial()).toStrictEqual(finances);
+});
+
+pgTest('DELIVERED rejects extra input, duplicates, foreign ordinal namespaces and direction exclusions', async () => {
+  const f = await deliveryFixture();
+  const { emissionId, candidateIds } = f.input;
+  const second = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'other-delivery-source' }));
+  expect(second.suggestion).toStrictEqual(f.source.suggestion);
+  const secondId = f.economicCandidateId(second.id, 0);
+  expect(candidateIds).not.toContain(secondId);
+  const before = await rows();
+  for (const invalid of [null, [], {}, { ...f.input, deliveredAt: '2026-01-01' }, { ...f.input, companyId: f.tenant.id },
+    { ...f.input, recipientId: f.actor.id }, { ...f.input, actorId: f.actor.id }, { ...f.input, suggestion: f.source.suggestion },
+    { ...f.input, emissionId: ` ${emissionId}` }, { emissionId, candidateIds: 'bad' }, { emissionId, candidateIds: [7] },
+    { emissionId, candidateIds: [candidateIds[0], candidateIds[0]] }, { emissionId, candidateIds: [secondId] },
+    { emissionId, candidateIds: [f.economicCandidateId(emissionId, candidateIds.length)] }]) {
+    await expect(f.deliver(invalid as typeof f.input)).rejects.toMatchObject({ statusCode: 400 });
+  }
+  expect(await rows()).toStrictEqual(before);
+  const unmatched = await createTestBankTransaction(f.tenant.id, f.target.statementId,
+    { amount: -42, description: 'Synthetic unmatched payment', date: '2025-03-11' });
+  const empty = await f.as(() => prepare({ movementId: unmatched.id, retryKey: 'empty-delivery-source' }));
+  expect(empty.suggestion.candidates).toHaveLength(0);
+  const emptyInput = { emissionId: empty.id, candidateIds: [] };
+  const receipt = await f.deliver(emptyInput);
+  expect(receipt.candidateIds).toEqual([]);
+  expect(await f.deliver(emptyInput)).toStrictEqual(receipt);
+});
+
+pgTest('DELIVERED uniformly rejects missing, foreign, wrong-state and unverified source rows, including on replay', async () => {
+  const f = await deliveryFixture();
+  const { emissionId } = f.input;
+  const where = { id: emissionId };
+  const source = await db.auditLog.findUniqueOrThrow({ where });
+  const details = JSON.parse(source.details!);
+  const notFound = { statusCode: 404, code: 'NOT_FOUND', message: 'Economic suggestion emission not found' };
+  const asOther = (companyId: string, userId: string) => f.as(() => f.acknowledgeEconomicSuggestion(f.input), companyId, userId);
+  const scopedRefusals = async () => {
+    await expect(f.deliver({ ...f.input, emissionId: 'missing-synthetic-emission' })).rejects.toMatchObject(notFound);
+    await expect(asOther(f.foreign.id, f.actor.id)).rejects.toMatchObject(notFound);
+    await expect(asOther(f.tenant.id, f.other.id)).rejects.toMatchObject(notFound);
+  };
+  const sourceRefusals = async () => {
+    const signed = (data: Partial<typeof source>) => ({ ...data, hash: computeAuditHash({ ...source, ...data }) });
+    for (const change of [{ hash: null }, { details: '{}' }, signed({ details: '{' }),
+      signed({ action: 'OTHER' }), signed({ entity: 'SyntheticUnrelated' }), signed({ entityId: f.debit.id }),
+      signed({ details: JSON.stringify({ ...details, extra: 1 }) }),
+      signed({ details: JSON.stringify({ ...details, requestFingerprint: 'wrong' }) }),
+      signed({ details: JSON.stringify({ ...details, actorId: f.other.id }) }),
+      signed({ details: JSON.stringify({ ...details, companyId: f.foreign.id }) }),
+      signed({ details: JSON.stringify({ ...details, recipientId: f.other.id }) }),
+      signed({ details: JSON.stringify({ ...details, suggestion: { ...details.suggestion, extra: 1 } }) })]) {
+      await db.auditLog.update({ where, data: change });
+      try {
+        const before = await rows();
+        await expect(f.deliver()).rejects.toMatchObject(notFound);
+        expect(await rows()).toStrictEqual(before);
+      } finally {
+        const { hash, details, action, entity, entityId } = source;
+        await db.auditLog.update({ where, data: { hash, details, action, entity, entityId } });
+      }
+    }
+  };
+  const before = await rows();
+  await scopedRefusals();
+  await sourceRefusals();
+  expect(await rows()).toStrictEqual(before);
+  const receipt = await f.deliver();
+  await scopedRefusals();
+  await sourceRefusals();
+  await expect(f.deliver({ ...f.input, emissionId: receipt.id })).rejects.toMatchObject(notFound);
+  await expect(f.acknowledgeEconomicSuggestion(f.input)).rejects.toMatchObject({ statusCode: 403 });
+  await db.companyMember.update({ where: { id: f.membership.id }, data: { role: 'viewer' } });
+  await expect(f.deliver()).rejects.toMatchObject({ statusCode: 403 });
+  await db.companyMember.update({ where: { id: f.membership.id }, data: { role: 'company_admin' } });
+  const entitlement = { companyId_moduleKey: { companyId: f.tenant.id, moduleKey: 'banking' } };
+  await db.companyModuleEntitlement.update({ where: entitlement, data: { enabled: false } });
+  await expect(f.deliver()).rejects.toMatchObject({ code: 'MODULE_NOT_ENTITLED' });
+  expect(await rows()).toHaveLength(before.length + 1);
+});
+
+pgTest('DELIVERED fails closed on a tampered receipt and on a validly resealed but changed PREPARED source', async () => {
+  const f = await deliveryFixture();
+  const receipt = await f.deliver();
+  const where = { id: receipt.id };
+  const row = await db.auditLog.findUniqueOrThrow({ where });
+  const details = JSON.parse(row.details!);
+  const timestamp = new Date(row.createdAt.getTime() + 10_000);
+  const signed = (override: object) => {
+    const data = { details: JSON.stringify({ ...details, ...override }) };
+    return { ...data, hash: computeAuditHash({ ...row, ...data }) };
+  };
+  for (const change of [{ hash: null }, { details: '{}' }, { createdAt: timestamp },
+    signed({ candidateIds: [...receipt.candidateIds].reverse() }), signed({ emissionId: 'another-emission' }),
+    signed({ preparedHash: 'f'.repeat(64) }), signed({ recipientId: f.other.id }),
+    signed({ deliveredAt: timestamp.toISOString() })]) {
+    await db.auditLog.update({ where, data: change });
+    try {
+      if ('createdAt' in change) {
+        expect((await db.auditLog.findUniqueOrThrow({ where })).hash).toBe(computeAuditHash(row));
+      }
+      const before = await rows();
+      await expect(f.deliver()).rejects.toMatchObject({ statusCode: 409 });
+      expect(await rows()).toStrictEqual(before);
+    } finally {
+      await db.auditLog.update({ where, data: { hash: row.hash, details: row.details, createdAt: row.createdAt } });
+    }
+  }
+  const sourceWhere = { id: f.source.id };
+  const original = await db.auditLog.findUniqueOrThrow({ where: sourceWhere });
+  const changed = { ...original, details: JSON.stringify({ ...JSON.parse(original.details!), requestFingerprint: 'a'.repeat(64) }) };
+  await db.auditLog.update({ where: sourceWhere, data: { details: changed.details, hash: computeAuditHash(changed) } });
+  try {
+    await expect(f.deliver()).rejects.toMatchObject({ statusCode: 409 });
+  } finally {
+    await db.auditLog.update({ where: sourceWhere, data: { details: original.details, hash: original.hash } });
+  }
+  expect(await f.deliver()).toStrictEqual(receipt);
+});
+
+pgTest('DELIVERED persists one winner under identical and conflicting sets alongside a normal audit writer', async () => {
+  const f = await deliveryFixture();
+  const finances = await financial();
+  for (const same of [true, false]) {
+    const source = same ? f.source : await f.as(() => prepare({ movementId: f.target.id, retryKey: 'delivery-conflict' }));
+    const ids = source.suggestion.candidates.map((_, i) => f.economicCandidateId(source.id, i));
+    const firstInput = { emissionId: source.id, candidateIds: ids };
+    const secondInput = { emissionId: source.id, candidateIds: same ? [...ids].reverse() : ids.slice(0, 1) };
+    const before = await rows();
+    let completed: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      await blocker.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('audit:chain-tail', 0))`;
+        completed = Promise.allSettled([f.deliver(firstInput), f.deliver(secondInput), createAuditLogWithRetry({
+          companyId: f.foreign.id, userId: f.actor.id, entity: 'SyntheticNormalWriter', action: 'PROOF',
+        })]);
+        let backends = 0;
+        for (let attempt = 0; attempt < 100 && backends < 3; attempt++) {
+          const [row] = await tx.$queryRaw<Array<{ count: number }>>`
+            SELECT count(DISTINCT waiter.pid)::int AS count FROM pg_locks holder JOIN pg_locks waiter
+              USING (locktype, database, classid, objid, objsubid)
+            WHERE holder.pid = pg_backend_pid() AND holder.locktype = 'advisory' AND holder.granted AND NOT waiter.granted`;
+          backends = row.count;
+          if (backends < 3) await delay(25);
+        }
+        expect(backends).toBe(3);
+      }, { timeout: 8_000 });
+    } finally {
+      await completed;
+    }
+    const [first, second, normal] = (await completed)!;
+    expect(normal.status).toBe('fulfilled');
+    if (same) {
+      expect(first.status).toBe('fulfilled');
+      expect(second).toStrictEqual(first);
+    } else {
+      const winningInput = first.status === 'fulfilled' ? firstInput : secondInput;
+      const winner = first.status === 'fulfilled' ? first : second;
+      const loser = first.status === 'fulfilled' ? second : first;
+      expect(winner.status).toBe('fulfilled');
+      expect(loser).toMatchObject({ status: 'rejected', reason: { statusCode: 409 } });
+      expect(await f.deliver(winningInput)).toStrictEqual((winner as PromiseFulfilledResult<unknown>).value);
+    }
+    const after = await rows();
+    expect(after).toHaveLength(before.length + 2);
+    expect(after.filter(row => row.action === 'DELIVERED' && row.entityId === source.id)).toHaveLength(1);
+    expect(after.filter(row => before.some(existing => existing.id === row.id))).toStrictEqual(before);
+    expect(await verifyAuditChain()).toMatchObject({ valid: true, members: after.filter(row => row.hash !== null).length });
+  }
+  expect(await financial()).toStrictEqual(finances);
+});
+
+pgTest('DELIVERED rejects a source edit committed while its transaction waits on that row', async () => {
+  const f = await deliveryFixture();
+  const before = await rows();
+  const where = { id: f.source.id };
+  const source = await db.auditLog.findUniqueOrThrow({ where });
+  let result: Promise<PromiseSettledResult<unknown>[]> | undefined;
+  try {
+    await blocker.$transaction(async tx => {
+      await tx.auditLog.update({ where, data: { details: '{}' } });
+      result = Promise.allSettled([f.deliver()]);
+      let waiting = false;
+      for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
+        const [row] = await tx.$queryRaw<Array<{ waiting: boolean }>>`
+          SELECT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE pg_backend_pid() = ANY(pg_blocking_pids(a.pid))) AS waiting`;
+        waiting = row.waiting;
+        if (!waiting) await delay(25);
+      }
+      expect(waiting).toBe(true);
+    }, { timeout: 8_000 });
+    expect(await result).toMatchObject([{ status: 'rejected', reason: { statusCode: 404 } }]);
+  } finally {
+    await result;
+    await db.auditLog.update({ where, data: { details: source.details } });
+  }
+  expect(await rows()).toStrictEqual(before);
+});
+
+pgTest('DELIVERED rolls back when the PostgreSQL trigger rejects the seal and leaves financial data and PREPARED unchanged', async () => {
+  const f = await deliveryFixture();
+  const before = await rows();
+  const finances = await financial();
+  await db.$executeRaw`CREATE FUNCTION reject_delivered_seal() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF OLD.entity = 'EconomicSuggestionEmission' AND OLD.action = 'DELIVERED' AND OLD.hash IS NULL AND NEW.hash IS NOT NULL THEN
+        RAISE EXCEPTION 'synthetic delivery seal rejected';
+      END IF;
+      RETURN NEW;
+    END $$`;
+  await db.$executeRaw`CREATE TRIGGER reject_delivered_seal BEFORE UPDATE OF hash ON "AuditLog"
+    FOR EACH ROW EXECUTE FUNCTION reject_delivered_seal()`;
+  try {
+    await expect(f.deliver()).rejects.toThrow('synthetic delivery seal rejected');
+    expect(await rows()).toStrictEqual(before);
+  } finally {
+    await db.$executeRaw`DROP TRIGGER reject_delivered_seal ON "AuditLog"`;
+    await db.$executeRaw`DROP FUNCTION reject_delivered_seal()`;
+  }
+  const receipt = await f.deliver();
+  const after = await rows();
+  expect(after.filter(row => row.id !== receipt.id)).toStrictEqual(before);
+  expect(await verifyAuditChain()).toMatchObject({ valid: true });
+  expect(await financial()).toStrictEqual(finances);
+});

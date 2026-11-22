@@ -36,7 +36,7 @@ const suggestion = z.discriminatedUnion('status', [
   z.strictObject({ ...suggestionFields, status: z.literal('pending'), reason: z.enum(['conflict', 'already_confirmed', 'no_exact_match']) }),
 ]);
 const digest = /^[a-f0-9]{64}$/;
-const receiptSchema = z.strictObject({
+export const receiptSchema = z.strictObject({
   format: z.literal(1), companyId: text, actorId: text, recipientId: text, movementId: text,
   requestFingerprint: text.regex(digest), suggestion,
 });

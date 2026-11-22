@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
+import { ConflictError, NotFoundError, ValidationError } from '@/lib/api-error';
+import { createAuditLogWithRetry } from '@/lib/audit';
 import { db } from '@/lib/db';
 import { requireCompanyContext, requireCurrentUserId } from '@/lib/context-storage';
 import { requireCompanyRole } from '@/lib/rbac';
@@ -90,6 +93,59 @@ function parseStored<T>(schema: z.ZodType<T>, content: string): T | undefined {
   try { value = JSON.parse(content); } catch { return undefined; }
   const result = schema.safeParse(value);
   return result.success ? result.data : undefined;
+}
+
+const exactId = z.string().min(1).max(200).refine(value => value === value.trim());
+const correctionInput = z.strictObject({
+  explanationId: exactId, bankAccountId: exactId, baseVersionId: exactId,
+  explanation: historicalInput.shape.explanation, reason: z.string().trim().min(1).max(2000),
+});
+const correctionSource = historySchema.extend({ evidence: z.array(evidenceSchema.strict()).min(1) });
+
+/** Corrects a reviewed version without changing its evidence or granting new consent. */
+export async function correctEconomicExplanation(input: z.input<typeof correctionInput>) {
+  const { companyId, userId } = await authorizedActor();
+  const parsed = correctionInput.safeParse(input);
+  if (!parsed.success) throw new ValidationError('Invalid economic explanation correction input');
+  const { explanationId, bankAccountId, baseVersionId, explanation, reason } = parsed.data;
+  const notFound = () => new NotFoundError('Economic explanation not found');
+
+  return db.$transaction(async tx => {
+    const [item] = await tx.$queryRaw<Array<{ content: string }>>`
+      SELECT content FROM "MemoryItem" WHERE id = ${explanationId} AND "companyId" = ${companyId}
+        AND type = ${HISTORY} AND status = 'active' AND "sourceName" = ${historySource}
+      FOR UPDATE`;
+    if (!item) throw notFound();
+    const source = parseStored(correctionSource, item.content);
+    if (!source) throw new ConflictError('Invalid stored economic explanation');
+    if (source.bankAccountId !== bankAccountId) throw notFound();
+    const account = await tx.bankAccount.findFirst({ where: { id: bankAccountId, companyId, currency: source.currency },
+      select: { id: true } });
+    if (!account) throw notFound();
+
+    // Separate statement: a correction that waited on the item sees the winner's committed version.
+    const latest = await tx.memoryVersion.findFirst({ where: { itemId: explanationId },
+      orderBy: currentVersion.orderBy, select: currentVersion.select });
+    if (!latest || latest.id !== baseVersionId || latest.content !== item.content) {
+      throw new ConflictError('Economic explanation version is no longer current');
+    }
+
+    const content = JSON.stringify({ ...source, explanation });
+    const now = new Date();
+    const versionId = randomUUID();
+    const correction = { actorId: userId, correctedAt: now.toISOString(), reason, baseVersionId, versionId };
+    const updated = await tx.memoryItem.update({ where: { id: explanationId }, data: { content, updatedAt: now } });
+    await tx.memoryVersion.create({ data: { id: versionId, itemId: explanationId, content,
+      versionNumber: latest.versionNumber + 1, createdAt: now,
+      snapshot: { ...updated, createdAt: updated.createdAt.toISOString(), updatedAt: now.toISOString(),
+        sourceObservedAt: updated.sourceObservedAt?.toISOString() ?? null, correction },
+    } });
+    // Generic audit readers already exclude the reserved economic entity.
+    await createAuditLogWithRetry({ companyId, userId, entity: 'EconomicSuggestionEmission', action: 'CORRECTED',
+      entityId: explanationId, details: JSON.stringify({ format: 1, ...correction }),
+    }, tx as unknown as Prisma.TransactionClient, 1);
+    return { explanationId, versionId };
+  }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 10_000 });
 }
 
 /** Reads exact Step 2 consent. Distinct matching meanings remain pending for human review. */

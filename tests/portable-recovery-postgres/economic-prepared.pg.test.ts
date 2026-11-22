@@ -7,7 +7,7 @@ import { createAuditLogWithRetry } from '@/lib/audit';
 import { requestContext } from '@/lib/context-storage';
 import { db } from '@/lib/db';
 import { computeAuditHash, verifyAuditChain } from '@/lib/journal-hash';
-import { authorizeSuggestionPattern, confirmEconomicExplanation, suggestEconomicMeaning } from '@/memory/economic-explanation';
+import { authorizeSuggestionPattern, confirmEconomicExplanation, correctEconomicExplanation, suggestEconomicMeaning } from '@/memory/economic-explanation';
 import {
   createTestBankAccount, createTestBankStatement, createTestBankTransaction,
   createTestCompany, createTestCompanyMember, createTestGlAccount, createTestJournalEntry, createTestUser,
@@ -541,6 +541,191 @@ pgTest('DELIVERED rolls back when the PostgreSQL trigger rejects the seal and le
   expect(after.filter(row => row.id !== receipt.id)).toStrictEqual(before);
   expect(await verifyAuditChain()).toMatchObject({ valid: true });
   expect(await financial()).toStrictEqual(finances);
+});
+
+async function correctionFixture() {
+  const f = await presentationFixture();
+  const delivered = await f.deliver();
+  const presented = await f.present();
+  const explanationId = f.histories[0].id;
+  const item = () => db.memoryItem.findUniqueOrThrow({ where: { id: explanationId },
+    include: { versions: { orderBy: { versionNumber: 'asc' } } } });
+  const original = await item();
+  expect(original.versions).toHaveLength(1);
+  const [v1] = original.versions;
+  const request = { explanationId, bankAccountId: f.main.bank.id, baseVersionId: v1.id,
+    explanation: 'Synthetic corrected meaning', reason: 'Synthetic human correction reason' };
+  const correct = (input = request) => f.as(() => correctEconomicExplanation(input));
+  const permissions = () => db.memoryItem.findMany({ where: { companyId: f.tenant.id, type: 'economic_suggestion_permission' },
+    orderBy: { id: 'asc' }, include: { versions: { orderBy: { versionNumber: 'asc' } } } });
+  const suggest = () => f.as(() => suggestEconomicMeaning({ transactionId: f.target.id }));
+  return { ...f, delivered, presented, item, original, v1, request, correct, permissions, suggest };
+}
+
+pgTest('CORRECTION appends an exact version chain without rewriting receipts, finances or consent', async () => {
+  const f = await correctionFixture();
+  const priorSuggestion = await f.suggest();
+  const oldSupport = priorSuggestion.candidates.flatMap(c => c.support).find(s => s.explanationVersionId === f.v1.id)!;
+  expect(oldSupport.permissions).toHaveLength(1);
+  const [oldPermissions, auditBefore, finances] = await Promise.all([f.permissions(), rows(), financial()]);
+  const corrected = await f.correct();
+  const { versions, ...current } = await f.item();
+  const [v1, v2] = versions;
+  expect(versions).toHaveLength(2);
+  expect(v1).toStrictEqual(f.v1);
+  expect(v2).toMatchObject({ itemId: current.id, versionNumber: 2, content: current.content });
+  expect(corrected).toMatchObject({ explanationId: current.id, versionId: v2.id });
+  expect(JSON.parse(v2.content)).toStrictEqual({ ...JSON.parse(v1.content), explanation: f.request.explanation });
+  const { versions: _versions, ...originalItem } = f.original;
+  expect(current).toStrictEqual({ ...originalItem, content: v2.content, updatedAt: v2.createdAt });
+  const binding = { actorId: f.actor.id, correctedAt: v2.createdAt.toISOString(), reason: f.request.reason,
+    baseVersionId: v1.id, versionId: v2.id };
+  expect(v2.snapshot).toMatchObject({ id: current.id, content: v2.content, correction: binding });
+  const auditAfter = await rows();
+  const additions = auditAfter.filter(row => !auditBefore.some(old => old.id === row.id));
+  expect(additions).toHaveLength(1);
+  const [audit] = additions;
+  expect(audit).toMatchObject({ entity, action: 'CORRECTED', entityId: current.id, companyId: f.tenant.id,
+    userId: f.actor.id, hash: computeAuditHash(audit) });
+  expect(JSON.parse(audit.details!)).toMatchObject(binding);
+  expect(auditAfter.filter(row => row.id !== audit.id)).toStrictEqual(auditBefore);
+  expect(await verifyAuditChain()).toMatchObject({ valid: true });
+  expect(await f.as(() => prepare({ movementId: f.target.id, retryKey: 'presentation' }))).toMatchObject({ suggestion: priorSuggestion });
+  expect(await f.deliver()).toStrictEqual(f.delivered);
+  expect(await f.present()).toStrictEqual(f.presented);
+  expect(await f.permissions()).toStrictEqual(oldPermissions);
+  expect((await f.suggest()).candidates).toStrictEqual(priorSuggestion.candidates.filter(c =>
+    !c.support.some(s => s.explanationId === current.id)));
+  const newPermission = await f.as(() => authorizeSuggestionPattern({ explanationId: current.id, direction: 'debit', description }));
+  const afterConsent = await f.permissions();
+  expect(afterConsent.filter(p => p.id !== newPermission.id)).toStrictEqual(oldPermissions);
+  const newPermissionVersion = afterConsent.find(p => p.id === newPermission.id)!.versions[0];
+  expect((await f.suggest()).candidates.find(c => c.explanation === f.request.explanation)).toStrictEqual({
+    explanation: f.request.explanation, support: [{ explanationId: current.id, explanationVersionId: v2.id,
+      evidence: oldSupport.evidence, permissions: [{ permissionId: newPermission.id, permissionVersionId: newPermissionVersion.id }] }],
+  });
+  for (const input of [f.request, { ...f.request, explanation: 'Changed intent on stale V1' },
+    { ...f.request, baseVersionId: newPermissionVersion.id }]) {
+    await expect(f.correct(input)).rejects.toMatchObject({ statusCode: 409 });
+  }
+  expect(await f.item()).toStrictEqual({ ...current, versions });
+  expect(await rows()).toStrictEqual(auditAfter);
+  const next = await f.correct({ ...f.request, baseVersionId: v2.id, explanation: 'Synthetic third meaning' });
+  const { versions: [storedV1, storedV2, v3] } = await f.item();
+  expect([storedV1, storedV2]).toStrictEqual(versions);
+  expect(v3).toMatchObject({ id: next.versionId, versionNumber: 3,
+    snapshot: { correction: { baseVersionId: v2.id, versionId: next.versionId } } });
+  expect(await financial()).toStrictEqual(finances);
+});
+
+pgTest('CORRECTION rejects non-exact input, unauthorized scopes and inconsistent stored sources', async () => {
+  const f = await correctionFixture();
+  const before = await rows();
+  const permission = (await f.permissions())[0];
+  for (const input of [{ ...f.request, baseVersionId: undefined }, { ...f.request, baseVersionId: ' ' + f.v1.id },
+    { ...f.request, evidence: [] }, { ...f.request, actorId: f.other.id }, { ...f.request, companyId: f.foreign.id }]) {
+    await expect(f.correct(input as typeof f.request)).rejects.toMatchObject({ statusCode: 400 });
+  }
+  await expect(correctEconomicExplanation(f.request)).rejects.toMatchObject({ statusCode: 403 });
+  await expect(f.as(() => correctEconomicExplanation(f.request), f.foreign.id)).rejects.toMatchObject({ statusCode: 404 });
+  const { bankAccountId } = await db.bankStatement.findUniqueOrThrow({ where: { id: f.outside.statementId } });
+  await expect(f.correct({ ...f.request, bankAccountId })).rejects.toMatchObject({ statusCode: 404 });
+  await expect(f.correct({ ...f.request, explanationId: permission.id, baseVersionId: permission.versions[0].id }))
+    .rejects.toMatchObject({ statusCode: 404 });
+  const membership = { id: f.membership.id };
+  await db.companyMember.update({ where: membership, data: { role: 'viewer' } });
+  await expect(f.correct()).rejects.toMatchObject({ statusCode: 403 });
+  await db.companyMember.update({ where: membership, data: { role: 'company_admin' } });
+  const entitlement = { companyId_moduleKey: { companyId: f.tenant.id, moduleKey: 'banking' } };
+  await db.companyModuleEntitlement.update({ where: entitlement, data: { enabled: false } });
+  await expect(f.correct()).rejects.toMatchObject({ code: 'MODULE_NOT_ENTITLED' });
+  await db.companyModuleEntitlement.update({ where: entitlement, data: { enabled: true } });
+  const where = { id: f.original.id };
+  const { sourceName, status, content, updatedAt } = f.original;
+  await db.memoryItem.update({ where, data: { status: 'forgotten' } });
+  await expect(f.correct()).rejects.toMatchObject({ statusCode: 404 });
+  await db.memoryItem.update({ where, data: { status, sourceName: 'synthetic unrelated source' } });
+  await expect(f.correct()).rejects.toMatchObject({ statusCode: 404 });
+  await db.memoryItem.update({ where, data: { sourceName, content: '{}' } });
+  await expect(f.correct()).rejects.toMatchObject({ statusCode: 409 });
+  await db.memoryVersion.update({ where: { id: f.v1.id }, data: { content: '{}' } });
+  await expect(f.correct()).rejects.toMatchObject({ statusCode: 409 });
+  await db.memoryItem.update({ where, data: { content, updatedAt } });
+  await db.memoryVersion.update({ where: { id: f.v1.id }, data: { content: f.v1.content } });
+  expect(await f.item()).toStrictEqual(f.original);
+  expect(await rows()).toStrictEqual(before);
+});
+
+pgTest('CORRECTION allows one successor with independent PostgreSQL sessions waiting on audit and item locks', async () => {
+  const f = await correctionFixture();
+  const before = await rows();
+  const pending: Promise<PromiseSettledResult<unknown>[]>[] = [];
+  try {
+    await blocker.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('audit:chain-tail', 0))`;
+      const awaitWaiter = async (blockedBy: number, queryFragment: string) => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          await tx.$executeRaw`SELECT pg_stat_clear_snapshot()`;
+          const [row] = await tx.$queryRaw<Array<{ pid: number }>>`
+            SELECT pid FROM pg_stat_activity WHERE ${blockedBy}::int = ANY(pg_blocking_pids(pid))
+              AND wait_event_type = 'Lock' AND query LIKE ${'%' + queryFragment + '%'}`;
+          if (row) return row.pid;
+          await delay(20);
+        }
+        throw new Error(`No PostgreSQL waiter for ${queryFragment}`);
+      };
+      const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+      pending.push(Promise.allSettled([f.correct()]));
+      const winner = await awaitWaiter(pid, 'pg_advisory_xact_lock');
+      pending.push(Promise.allSettled([f.correct({ ...f.request, explanation: 'Competing synthetic intent' })]));
+      const loser = await awaitWaiter(winner, 'FOR UPDATE');
+      expect(new Set([pid, winner, loser]).size).toBe(3);
+    }, { timeout: 8_000 });
+  } finally {
+    await Promise.all(pending);
+  }
+  const [[winner], [loser]] = await Promise.all(pending);
+  expect(winner.status).toBe('fulfilled');
+  expect(loser).toMatchObject({ status: 'rejected', reason: { statusCode: 409 } });
+  const { versions, content } = await f.item();
+  expect(versions).toHaveLength(2);
+  expect(versions[0]).toStrictEqual(f.v1);
+  expect(versions[1]).toMatchObject({ versionNumber: 2, content });
+  expect(JSON.parse(content).explanation).toBe(f.request.explanation);
+  const after = await rows();
+  expect(after).toHaveLength(before.length + 1);
+  expect(after.filter(row => row.action !== 'CORRECTED' || row.entityId !== f.original.id)).toStrictEqual(before);
+});
+
+pgTest('CORRECTION rolls back the item, appended version and audit when PostgreSQL rejects sealing', async () => {
+  const f = await correctionFixture();
+  const [before, permissions, finances] = await Promise.all([rows(), f.permissions(), financial()]);
+  await db.$executeRaw`CREATE FUNCTION reject_correction_seal() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF OLD.entity = 'EconomicSuggestionEmission' AND OLD.action = 'CORRECTED' AND OLD.hash IS NULL AND NEW.hash IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM "MemoryItem" i JOIN "MemoryVersion" v ON i.id = v."itemId"
+          WHERE i.id = OLD."entityId" AND v."versionNumber" = 2 AND i.content = v.content) THEN
+          RAISE EXCEPTION 'synthetic correction not staged before seal';
+        END IF;
+        RAISE EXCEPTION 'synthetic correction seal rejected';
+      END IF;
+      RETURN NEW;
+    END $$`;
+  await db.$executeRaw`CREATE TRIGGER reject_correction_seal BEFORE UPDATE OF hash ON "AuditLog"
+    FOR EACH ROW EXECUTE FUNCTION reject_correction_seal()`;
+  try {
+    await expect(f.correct()).rejects.toThrow('synthetic correction seal rejected');
+    expect(await f.item()).toStrictEqual(f.original);
+    expect(await rows()).toStrictEqual(before);
+    expect(await f.permissions()).toStrictEqual(permissions);
+    expect(await financial()).toStrictEqual(finances);
+  } finally {
+    await db.$executeRaw`DROP TRIGGER reject_correction_seal ON "AuditLog"`;
+    await db.$executeRaw`DROP FUNCTION reject_correction_seal()`;
+  }
+  await f.correct();
+  expect((await f.item()).versions).toHaveLength(2);
+  expect(await verifyAuditChain()).toMatchObject({ valid: true });
 });
 
 async function presentationFixture() {

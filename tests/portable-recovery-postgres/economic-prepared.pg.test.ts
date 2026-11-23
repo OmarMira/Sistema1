@@ -786,6 +786,216 @@ pgTest('WITHDRAW rolls back on audit failure and withdrawing stale V1 cannot aut
   expect((await f.suggest()).candidates.flatMap(c => c.support.map(s => s.explanationVersionId))).not.toContain(v2.versionId);
 });
 
+const explanationWithdrawalAction = 'EXPLANATION_WITHDRAWN';
+
+async function explanationWithdrawalFixture() {
+  const f = await correctionFixture();
+  const v1Suggestion = await f.suggest();
+  const { versionId } = await f.correct();
+  const explanationId = f.original.id;
+  const grant = await f.as(() => authorizeSuggestionPattern({ explanationId, direction: 'debit', description }));
+  const request = { explanationId, bankAccountId: f.main.bank.id, baseVersionId: versionId, reason: 'Synthetic explanation withdrawal' };
+  const { withdrawEconomicExplanation } = await import('@/memory/economic-explanation');
+  const withdraw = (input = request, companyId = f.tenant.id) => f.as(async () => withdrawEconomicExplanation(input), companyId);
+  const histories = () => db.memoryItem.findMany({ where: { companyId: { in: [f.tenant.id, f.foreign.id] },
+    type: 'economic_explanation', id: { not: explanationId } }, orderBy: { id: 'asc' },
+    include: { versions: { orderBy: { versionNumber: 'asc' } } } });
+  const direct = () => f.as(() => suggestEconomicMeaning({ transactionId: f.debit.id }));
+  const futureCredit = await f.main.movement(9);
+  const opposite = () => f.as(() => suggestEconomicMeaning({ transactionId: futureCredit.id }));
+  return { ...f, v1Suggestion, grant, request, withdraw, histories, direct, opposite, withdrawEconomicExplanation };
+}
+
+async function expectExplanationWithdrawalAudit(f: Awaited<ReturnType<typeof explanationWithdrawalFixture>>,
+  before: Awaited<ReturnType<typeof rows>>) {
+  const after = await rows();
+  const additions = after.filter(row => !before.some(old => old.id === row.id));
+  expect(additions).toHaveLength(1);
+  const [audit] = additions;
+  const item = await f.item();
+  expect(audit).toMatchObject({ entity, action: explanationWithdrawalAction, entityId: item.id,
+    companyId: f.tenant.id, userId: f.actor.id, hash: computeAuditHash(audit) });
+  expect(JSON.parse(audit.details!)).toStrictEqual({ format: 1, ...f.request, actorId: f.actor.id,
+    withdrawnAt: item.updatedAt.toISOString() });
+  expect(after.filter(row => row.id !== audit.id)).toStrictEqual(before);
+  expect(await verifyAuditChain()).toMatchObject({ valid: true });
+  return after;
+}
+
+pgTest('EXPLANATION WITHDRAWAL suppresses old and new knowledge for direct and future reuse without erasing history', async () => {
+  const f = await explanationWithdrawalFixture();
+  const { explanationId, baseVersionId } = f.request;
+  const [item, permissions, histories, finances, audit, direct, future, opposite] = await Promise.all([
+    f.item(), f.permissions(), f.histories(), financial(), rows(), f.direct(), f.suggest(), f.opposite(),
+  ]);
+  const ownSupport = (list: readonly { support: { explanationId: string }[] }[]) =>
+    list.flatMap(c => c.support).filter(s => s.explanationId === explanationId);
+  const [oldSupport] = f.v1Suggestion.candidates.flatMap(c => c.support).filter(s => s.explanationId === explanationId);
+  expect(oldSupport).toMatchObject({ explanationVersionId: f.v1.id, permissions: [{ permissionId: expect.any(String) }] });
+  const oldGrantId = oldSupport.permissions[0].permissionId;
+  expect(item.versions.map(v => v.id)).toStrictEqual([f.v1.id, baseVersionId]);
+  expect(permissions.filter(p => [oldGrantId, f.grant.id].includes(p.id)).map(p => p.status)).toStrictEqual(['active', 'active']);
+  expect(direct).toMatchObject({ status: 'pending', reason: 'conflict' });
+  expect(ownSupport(direct.candidates)).toMatchObject([{ explanationVersionId: baseVersionId, permissions: [] }]);
+  expect(ownSupport(future.candidates)).toMatchObject([{ explanationVersionId: baseVersionId, permissions: [{ permissionId: f.grant.id }] }]);
+  expect(ownSupport(opposite.directionExclusions)).toMatchObject([{ explanationVersionId: baseVersionId, permissions: [{ permissionId: f.grant.id }] }]);
+
+  expect(await f.withdraw()).toStrictEqual({ explanationId, baseVersionId, changed: true });
+  const withdrawn = await f.item();
+  expect(withdrawn).toStrictEqual({ ...item, status: 'forgotten', updatedAt: withdrawn.updatedAt });
+  const withoutWithdrawn = <T extends { support: { explanationId: string }[] }>(list: readonly T[]) =>
+    list.filter(c => !c.support.some(s => s.explanationId === explanationId));
+  expect(await f.direct()).toStrictEqual({ ...direct, candidates: withoutWithdrawn(direct.candidates) });
+  expect(await f.suggest()).toStrictEqual({ ...future, candidates: withoutWithdrawn(future.candidates) });
+  expect(await f.opposite()).toStrictEqual({ ...opposite, directionExclusions: withoutWithdrawn(opposite.directionExclusions) });
+  await expect(f.as(() => authorizeSuggestionPattern({ explanationId, direction: 'debit', description }))).rejects
+    .toThrow('Active versioned explanation required');
+  const after = await expectExplanationWithdrawalAudit(f, audit);
+
+  expect(await f.withdraw({ ...f.request, reason: 'Synthetic retry cannot replace the first reason' }))
+    .toStrictEqual({ explanationId, baseVersionId, changed: false });
+  await expect(f.withdraw({ ...f.request, baseVersionId: f.v1.id })).rejects.toMatchObject({ statusCode: 409 });
+  expect(await f.item()).toStrictEqual(withdrawn);
+  expect(await f.permissions()).toStrictEqual(permissions);
+  expect(await f.histories()).toStrictEqual(histories);
+  expect(await financial()).toStrictEqual(finances);
+  expect(await f.as(() => prepare({ movementId: f.target.id, retryKey: 'presentation' })))
+    .toMatchObject({ suggestion: f.v1Suggestion });
+  expect(await f.deliver()).toStrictEqual(f.delivered);
+  expect(await f.present()).toStrictEqual(f.presented);
+  expect(await rows()).toStrictEqual(after);
+});
+
+pgTest('EXPLANATION WITHDRAWAL rejects unauthorized scope, stale versions, and invalid provenance without writes', async () => {
+  const f = await explanationWithdrawalFixture();
+  const [item, permissions, histories, before, finances] = await Promise.all([f.item(), f.permissions(), f.histories(), rows(), financial()]);
+  await expect(Promise.resolve().then(() => f.withdrawEconomicExplanation(f.request))).rejects.toMatchObject({ statusCode: 403 });
+  await expect(f.withdraw(f.request, f.foreign.id)).rejects.toMatchObject({ statusCode: 404 });
+  const { bankAccountId } = await db.bankStatement.findUniqueOrThrow({ where: { id: f.outside.statementId } });
+  await expect(f.withdraw({ ...f.request, bankAccountId })).rejects.toMatchObject({ statusCode: 404 });
+  await expect(f.withdraw({ ...f.request, explanationId: f.grant.id })).rejects.toMatchObject({ statusCode: 404 });
+  const membership = { id: f.membership.id };
+  await db.companyMember.update({ where: membership, data: { role: 'viewer' } });
+  await expect(f.withdraw()).rejects.toMatchObject({ statusCode: 403 });
+  await db.companyMember.update({ where: membership, data: { role: 'company_admin' } });
+  const entitlement = { companyId_moduleKey: { companyId: f.tenant.id, moduleKey: 'banking' } };
+  await db.companyModuleEntitlement.update({ where: entitlement, data: { enabled: false } });
+  await expect(f.withdraw()).rejects.toMatchObject({ code: 'MODULE_NOT_ENTITLED' });
+  await db.companyModuleEntitlement.update({ where: entitlement, data: { enabled: true } });
+  await expect(f.withdraw({ ...f.request, baseVersionId: ` ${f.request.baseVersionId}` })).rejects.toMatchObject({ statusCode: 400 });
+  await expect(f.withdraw({ ...f.request, baseVersionId: f.v1.id })).rejects.toMatchObject({ statusCode: 409 });
+  await expect(f.withdraw({ ...f.request, baseVersionId: permissions.find(p => p.id === f.grant.id)!.versions[0].id }))
+    .rejects.toMatchObject({ statusCode: 409 });
+  const where = { id: item.id };
+  await db.memoryItem.update({ where, data: { sourceName: 'synthetic unrelated source' } });
+  await expect(f.withdraw()).rejects.toMatchObject({ statusCode: 404 });
+  await db.memoryItem.update({ where, data: { sourceName: item.sourceName, content: '{}' } });
+  await expect(f.withdraw()).rejects.toMatchObject({ statusCode: 409 });
+  await db.memoryItem.update({ where, data: { content: item.content, updatedAt: item.updatedAt } });
+  const latest = item.versions[1];
+  await db.memoryVersion.update({ where: { id: latest.id }, data: { content: f.v1.content } });
+  await expect(f.withdraw()).rejects.toMatchObject({ statusCode: 409 });
+  await db.memoryVersion.update({ where: { id: latest.id }, data: { content: latest.content } });
+  expect(await f.item()).toStrictEqual(item);
+  expect(await f.permissions()).toStrictEqual(permissions);
+  expect(await f.histories()).toStrictEqual(histories);
+  expect(await rows()).toStrictEqual(before);
+  expect(await financial()).toStrictEqual(finances);
+});
+
+for (const ordering of ['two withdrawals', 'correction first', 'withdrawal first'] as const) {
+  pgTest(`EXPLANATION WITHDRAWAL serializes overlapping item and audit locks: ${ordering}`, async () => {
+    const f = await explanationWithdrawalFixture();
+    const [before, item, permissions] = await Promise.all([rows(), f.item(), f.permissions()]);
+    const correction = () => f.correct({ ...f.request, explanation: 'Synthetic concurrent correction' });
+    const pending: Promise<PromiseSettledResult<unknown>[]>[] = [];
+    try {
+      await blocker.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('audit:chain-tail', 0))`;
+        const awaitWaiter = async (blockedBy: number, queryFragment: string) => {
+          for (let attempt = 0; attempt < 100; attempt++) {
+            await tx.$executeRaw`SELECT pg_stat_clear_snapshot()`;
+            const [row] = await tx.$queryRaw<Array<{ pid: number }>>`
+              SELECT pid FROM pg_stat_activity WHERE ${blockedBy}::int = ANY(pg_blocking_pids(pid))
+                AND wait_event_type = 'Lock' AND query LIKE ${'%' + queryFragment + '%'}`;
+            if (row) return row.pid;
+            await delay(20);
+          }
+          throw new Error(`No PostgreSQL waiter for ${queryFragment}`);
+        };
+        const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+        pending.push(Promise.allSettled([ordering === 'correction first' ? correction() : f.withdraw()]));
+        const winner = await awaitWaiter(pid, 'pg_advisory_xact_lock');
+        pending.push(Promise.allSettled([ordering === 'withdrawal first' ? correction() : f.withdraw()]));
+        const loser = await awaitWaiter(winner, 'FOR UPDATE');
+        expect(new Set([pid, winner, loser]).size).toBe(3);
+      }, { timeout: 8_000 });
+    } finally {
+      await Promise.all(pending);
+    }
+    const [[winner], [loser]] = await Promise.all(pending);
+    const current = await f.item();
+    expect(await f.permissions()).toStrictEqual(permissions);
+    if (ordering === 'correction first') {
+      expect(winner).toMatchObject({ status: 'fulfilled', value: { explanationId: item.id, versionId: current.versions[2]?.id } });
+      expect(loser).toMatchObject({ status: 'rejected', reason: { statusCode: 409 } });
+      expect(current.status).toBe('active');
+      expect(current.versions).toHaveLength(3);
+      expect(current.versions.slice(0, 2)).toStrictEqual(item.versions);
+      const after = await rows();
+      const additions = after.filter(row => !before.some(old => old.id === row.id));
+      expect(additions).toHaveLength(1);
+      expect(additions[0]).toMatchObject({ action: 'CORRECTED', entityId: item.id, hash: computeAuditHash(additions[0]) });
+      expect(after.filter(row => row.id !== additions[0].id)).toStrictEqual(before);
+      expect(await verifyAuditChain()).toMatchObject({ valid: true });
+    } else {
+      const receipt = { explanationId: item.id, baseVersionId: f.request.baseVersionId };
+      expect(winner).toStrictEqual({ status: 'fulfilled', value: { ...receipt, changed: true } });
+      if (ordering === 'two withdrawals') {
+        expect(loser).toStrictEqual({ status: 'fulfilled', value: { ...receipt, changed: false } });
+      } else {
+        expect(loser).toMatchObject({ status: 'rejected', reason: { statusCode: 404 } });
+      }
+      expect(current).toStrictEqual({ ...item, status: 'forgotten', updatedAt: current.updatedAt });
+      await expectExplanationWithdrawalAudit(f, before);
+    }
+  }, 15_000);
+}
+
+pgTest('EXPLANATION WITHDRAWAL rolls back status and audit when PostgreSQL rejects the seal update', async () => {
+  const f = await explanationWithdrawalFixture();
+  const [item, permissions, histories, finances, audit, direct, future] = await Promise.all([
+    f.item(), f.permissions(), f.histories(), financial(), rows(), f.direct(), f.suggest(),
+  ]);
+  await db.$executeRaw`CREATE FUNCTION reject_explanation_withdrawal_seal() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF OLD.entity = 'EconomicSuggestionEmission' AND OLD.action = 'EXPLANATION_WITHDRAWN' AND OLD.hash IS NULL AND NEW.hash IS NOT NULL THEN
+        IF NOT EXISTS (SELECT 1 FROM "MemoryItem" WHERE id = OLD."entityId" AND status = 'forgotten') THEN
+          RAISE EXCEPTION 'synthetic explanation withdrawal status not staged before seal';
+        END IF;
+        RAISE EXCEPTION 'synthetic explanation withdrawal seal rejected';
+      END IF;
+      RETURN NEW;
+    END $$`;
+  await db.$executeRaw`CREATE TRIGGER reject_explanation_withdrawal_seal BEFORE UPDATE OF hash ON "AuditLog"
+    FOR EACH ROW EXECUTE FUNCTION reject_explanation_withdrawal_seal()`;
+  try {
+    await expect(f.withdraw()).rejects.toThrow('synthetic explanation withdrawal seal rejected');
+    expect(await f.item()).toStrictEqual(item);
+    expect(await f.permissions()).toStrictEqual(permissions);
+    expect(await f.histories()).toStrictEqual(histories);
+    expect(await financial()).toStrictEqual(finances);
+    expect(await rows()).toStrictEqual(audit);
+    expect(await f.direct()).toStrictEqual(direct);
+    expect(await f.suggest()).toStrictEqual(future);
+  } finally {
+    await db.$executeRaw`DROP TRIGGER reject_explanation_withdrawal_seal ON "AuditLog"`;
+    await db.$executeRaw`DROP FUNCTION reject_explanation_withdrawal_seal()`;
+  }
+  expect(await f.withdraw()).toMatchObject({ changed: true });
+  await expectExplanationWithdrawalAudit(f, audit);
+});
+
 async function presentationFixture() {
   const { presentEconomicSuggestion } = await import('@/memory/economic-presented');
   const { acknowledgeEconomicSuggestion, economicCandidateId } = await import('@/memory/economic-delivered');

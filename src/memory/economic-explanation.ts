@@ -148,6 +148,50 @@ export async function correctEconomicExplanation(input: z.input<typeof correctio
   }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 10_000 });
 }
 
+const explanationWithdrawalInput = correctionInput.pick({
+  explanationId: true, bankAccountId: true, baseVersionId: true, reason: true,
+});
+
+/** Stops direct and permission-based reuse without rewriting versions, grants or receipts. */
+export async function withdrawEconomicExplanation(input: z.input<typeof explanationWithdrawalInput>) {
+  const { companyId, userId } = await authorizedActor();
+  const parsed = explanationWithdrawalInput.safeParse(input);
+  if (!parsed.success) throw new ValidationError('Invalid economic explanation withdrawal input');
+  const { explanationId, bankAccountId, baseVersionId, reason } = parsed.data;
+  const notFound = () => new NotFoundError('Economic explanation not found');
+
+  return db.$transaction(async tx => {
+    const [item] = await tx.$queryRaw<Array<{ content: string; status: 'active' | 'forgotten' }>>`
+      SELECT content, status FROM "MemoryItem" WHERE id = ${explanationId} AND "companyId" = ${companyId}
+        AND type = ${HISTORY} AND "sourceName" = ${historySource} AND status IN ('active', 'forgotten')
+      FOR UPDATE`;
+    if (!item) throw notFound();
+    const source = parseStored(correctionSource, item.content);
+    if (!source) throw new ConflictError('Invalid stored economic explanation');
+    if (source.bankAccountId !== bankAccountId) throw notFound();
+    const account = await tx.bankAccount.findFirst({ where: { id: bankAccountId, companyId, currency: source.currency },
+      select: { id: true } });
+    if (!account) throw notFound();
+
+    // Recheck the reviewed version after taking the same item lock as correction.
+    const latest = await tx.memoryVersion.findFirst({ where: { itemId: explanationId },
+      orderBy: currentVersion.orderBy, select: currentVersion.select });
+    if (!latest || latest.id !== baseVersionId || latest.content !== item.content) {
+      throw new ConflictError('Economic explanation version is no longer current');
+    }
+    if (item.status === 'forgotten') return { explanationId, baseVersionId, changed: false };
+
+    const now = new Date();
+    // Suggestion reads only active histories, including when resolving permissions.
+    await tx.memoryItem.update({ where: { id: explanationId }, data: { status: 'forgotten', updatedAt: now } });
+    await createAuditLogWithRetry({ companyId, userId, entity: 'EconomicSuggestionEmission', action: 'EXPLANATION_WITHDRAWN',
+      entityId: explanationId, details: JSON.stringify({ format: 1, explanationId, baseVersionId, bankAccountId,
+        actorId: userId, reason, withdrawnAt: now.toISOString() }),
+    }, tx as unknown as Prisma.TransactionClient, 1);
+    return { explanationId, baseVersionId, changed: true };
+  }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 10_000 });
+}
+
 const withdrawalInput = z.strictObject({
   permissionId: exactId, permissionVersionId: exactId, bankAccountId: exactId,
   reason: correctionInput.shape.reason,

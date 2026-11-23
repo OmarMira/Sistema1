@@ -148,6 +148,60 @@ export async function correctEconomicExplanation(input: z.input<typeof correctio
   }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 10_000 });
 }
 
+const withdrawalInput = z.strictObject({
+  permissionId: exactId, permissionVersionId: exactId, bankAccountId: exactId,
+  reason: correctionInput.shape.reason,
+});
+
+/** Withdraws one grant without changing the explanation or either version history. */
+export async function withdrawSuggestionPermission(input: z.input<typeof withdrawalInput>) {
+  const { companyId, userId } = await authorizedActor();
+  const parsed = withdrawalInput.safeParse(input);
+  if (!parsed.success) throw new ValidationError('Invalid economic suggestion permission withdrawal input');
+  const { permissionId, permissionVersionId, bankAccountId, reason } = parsed.data;
+  const notFound = () => new NotFoundError('Economic suggestion permission not found');
+
+  return db.$transaction(async tx => {
+    const [item] = await tx.$queryRaw<Array<{ content: string; status: 'active' | 'forgotten' }>>`
+      SELECT content, status FROM "MemoryItem" WHERE id = ${permissionId} AND "companyId" = ${companyId}
+        AND type = ${PERMISSION} AND "sourceName" = ${permissionSource} AND status IN ('active', 'forgotten')
+      FOR UPDATE`;
+    if (!item) throw notFound();
+    const permission = parseStored(permissionSchema, item.content);
+    if (!permission) throw new ConflictError('Invalid stored economic suggestion permission');
+    if (permission.bankAccountId !== bankAccountId) throw notFound();
+    const account = await tx.bankAccount.findFirst({ where: { id: bankAccountId, companyId, currency: permission.currency },
+      select: { id: true } });
+    if (!account) throw notFound();
+
+    const grant = await tx.memoryVersion.findFirst({ where: { itemId: permissionId },
+      orderBy: currentVersion.orderBy, select: currentVersion.select });
+    if (!grant || grant.id !== permissionVersionId || grant.versionNumber !== 1 || grant.content !== item.content) {
+      throw new ConflictError('Economic suggestion permission version does not match');
+    }
+
+    // A correction can supersede the referenced explanation version without invalidating withdrawal.
+    const { explanationId, explanationVersionId } = permission;
+    const version = await tx.memoryVersion.findFirst({ where: { id: explanationVersionId, itemId: explanationId,
+      item: { companyId, type: HISTORY, sourceName: historySource } }, select: { content: true } });
+    const history = version && parseStored(correctionSource, version.content);
+    if (!history || history.bankAccountId !== bankAccountId || history.currency !== permission.currency
+      || !history.evidence.some(e => e.direction === permission.direction && e.description.trim() === permission.description)) {
+      throw new ConflictError('Invalid economic explanation version for suggestion permission');
+    }
+
+    if (item.status === 'forgotten') return { permissionId, permissionVersionId, changed: false };
+
+    const now = new Date();
+    await tx.memoryItem.update({ where: { id: permissionId }, data: { status: 'forgotten', updatedAt: now } });
+    await createAuditLogWithRetry({ companyId, userId, entity: 'EconomicSuggestionEmission', action: 'PERMISSION_WITHDRAWN',
+      entityId: permissionId, details: JSON.stringify({ format: 1, permissionId, permissionVersionId,
+        explanationId, explanationVersionId, bankAccountId, actorId: userId, reason, withdrawnAt: now.toISOString() }),
+    }, tx as unknown as Prisma.TransactionClient, 1);
+    return { permissionId, permissionVersionId, changed: true };
+  }, { isolationLevel: 'ReadCommitted', maxWait: 10_000, timeout: 10_000 });
+}
+
 /** Reads exact Step 2 consent. Distinct matching meanings remain pending for human review. */
 export async function suggestEconomicMeaning(input: z.input<typeof suggestionInput>) {
   const { companyId } = await authorizedActor();

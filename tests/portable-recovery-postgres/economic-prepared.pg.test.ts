@@ -728,6 +728,64 @@ pgTest('CORRECTION rolls back the item, appended version and audit when PostgreS
   expect(await verifyAuditChain()).toMatchObject({ valid: true });
 });
 
+async function withdrawalFixture() {
+  const f = await correctionFixture();
+  const support = (await f.suggest()).candidates.flatMap(c => c.support).find(s => s.explanationVersionId === f.v1.id)!;
+  const { permissionId, permissionVersionId } = support.permissions[0];
+  const request = { permissionId, permissionVersionId, bankAccountId: f.main.bank.id, reason: 'Synthetic withdrawal' };
+  const { withdrawSuggestionPermission } = await import('@/memory/economic-explanation');
+  const withdraw = (companyId = f.tenant.id) => f.as(() => withdrawSuggestionPermission(request), companyId);
+  return { ...f, withdraw, permissionId, permissionVersionId };
+}
+
+pgTest('WITHDRAW retires one grant once and preserves historical receipts and financial records', async () => {
+  const f = await withdrawalFixture();
+  const [before, permissions, finances] = await Promise.all([rows(), f.permissions(), financial()]);
+  await expect(f.withdraw(f.foreign.id)).rejects.toMatchObject({ statusCode: 404 });
+  await db.companyMember.update({ where: { id: f.membership.id }, data: { role: 'viewer' } });
+  await expect(f.withdraw()).rejects.toMatchObject({ statusCode: 403 });
+  await db.companyMember.update({ where: { id: f.membership.id }, data: { role: 'company_admin' } });
+  expect(await f.permissions()).toStrictEqual(permissions);
+  expect(await rows()).toStrictEqual(before);
+  const results = await Promise.all([f.withdraw(), f.withdraw()]);
+  expect(results.map(r => r.changed).sort()).toEqual([false, true]);
+  const after = await rows();
+  const audit = after.find(r => r.action === 'PERMISSION_WITHDRAWN' && r.entityId === f.permissionId)!;
+  expect(audit.userId).toBe(f.actor.id);
+  expect(JSON.parse(audit.details!)).toMatchObject({ reason: 'Synthetic withdrawal', permissionId: f.permissionId,
+    permissionVersionId: f.permissionVersionId, explanationId: f.original.id, explanationVersionId: f.v1.id,
+    withdrawnAt: expect.any(String) });
+  expect(after.filter(r => r.id !== audit.id)).toStrictEqual(before);
+  const active = await f.permissions();
+  expect(active.filter(p => p.id !== f.permissionId)).toStrictEqual(permissions.filter(p => p.id !== f.permissionId));
+  expect(active.find(p => p.id === f.permissionId)).toMatchObject({ status: 'forgotten', versions: permissions.find(p => p.id === f.permissionId)!.versions });
+  expect((await f.suggest()).candidates.flatMap(c => c.support.flatMap(s => s.permissions)).map(p => p.permissionId)).not.toContain(f.permissionId);
+  expect(await f.item()).toStrictEqual(f.original);
+  expect(await financial()).toStrictEqual(finances);
+  expect(await verifyAuditChain()).toMatchObject({ valid: true });
+});
+
+pgTest('WITHDRAW rolls back on audit failure and withdrawing stale V1 cannot authorize V2', async () => {
+  const f = await withdrawalFixture();
+  const v2 = await f.correct();
+  const [before, permissions, explanation] = await Promise.all([rows(), f.permissions(), f.item()]);
+  await db.$executeRaw`CREATE FUNCTION reject_withdrawal() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'synthetic withdrawal rejected'; END $$`;
+  await db.$executeRaw`CREATE TRIGGER reject_withdrawal BEFORE INSERT ON "AuditLog" FOR EACH ROW
+    WHEN (NEW.action = 'PERMISSION_WITHDRAWN') EXECUTE FUNCTION reject_withdrawal()`;
+  try {
+    await expect(f.withdraw()).rejects.toThrow('synthetic withdrawal rejected');
+    expect(await rows()).toStrictEqual(before);
+    expect(await f.permissions()).toStrictEqual(permissions);
+  } finally {
+    await db.$executeRaw`DROP TRIGGER reject_withdrawal ON "AuditLog"`;
+    await db.$executeRaw`DROP FUNCTION reject_withdrawal()`;
+  }
+  await f.withdraw();
+  expect(await f.item()).toStrictEqual(explanation);
+  expect((await f.suggest()).candidates.flatMap(c => c.support.map(s => s.explanationVersionId))).not.toContain(v2.versionId);
+});
+
 async function presentationFixture() {
   const { presentEconomicSuggestion } = await import('@/memory/economic-presented');
   const { acknowledgeEconomicSuggestion, economicCandidateId } = await import('@/memory/economic-delivered');

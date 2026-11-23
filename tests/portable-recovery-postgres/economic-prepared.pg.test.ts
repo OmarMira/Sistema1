@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type AuditLog, type Prisma } from '@prisma/client';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createAuditLogWithRetry } from '@/lib/audit';
 import { requestContext } from '@/lib/context-storage';
@@ -38,6 +38,8 @@ beforeAll(async () => {
     owner: url.username, user: url.username, instance: token });
   expect(realpathSync(identity.directory)).toBe(realpathSync(directory));
   blocker = new PrismaClient();
+  const base = (globalThis as unknown as { prisma: PrismaClient<Prisma.PrismaClientOptions, 'query'> }).prisma;
+  base.$on('query', event => historyQueries?.push({ query: event.query, duration: event.duration }));
   ({ prepareEconomicSuggestion: prepare } = await import('@/memory/economic-prepared'));
 });
 afterAll(async () => {
@@ -1200,4 +1202,443 @@ pgTest('PRESENTED rolls back atomically when PostgreSQL rejects its seal update'
   expect((await rows()).filter(row => row.id !== receipt.id)).toStrictEqual(before);
   expect(await verifyAuditChain()).toMatchObject({ valid: true });
   expect(await financial()).toStrictEqual(finances);
+});
+
+const historyReader = async () => (await import('@/memory/economic-history')).readEconomicSuggestionHistory;
+
+let historyQueries: Array<{ query: string; duration: number }> | undefined;
+type HistoryResult = Awaited<ReturnType<Awaited<ReturnType<typeof historyReader>>>>;
+async function measureHistory(label: string, read: () => Promise<HistoryResult>, maxSql: number) {
+  const queries = historyQueries = [] as NonNullable<typeof historyQueries>;
+  const start = performance.now();
+  const memory = process.memoryUsage();
+  try { return await read(); }
+  finally {
+    historyQueries = undefined;
+    const end = process.memoryUsage();
+    console.log('HISTORY proof', { label, ms: Math.round(performance.now() - start), sql: queries.length,
+      sqlMs: queries.reduce((sum, q) => sum + q.duration, 0),
+      walk: queries.filter(q => q.query.includes('WITH RECURSIVE')).length,
+      rssMiB: [memory.rss, end.rss].map(bytes => Math.round(bytes / 1048576)),
+      heapMiB: [memory.heapUsed, end.heapUsed].map(bytes => Math.round(bytes / 1048576)) });
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.length).toBeLessThanOrEqual(maxSql);
+  }
+}
+
+pgTest('HISTORY distinguishes every receipt stage, preserves ordered snapshots and writes nothing on repeated reads', async () => {
+  const read = await historyReader();
+  const f = await presentationFixture();
+  const get = () => f.as(() => read({ emissionId: f.input.emissionId }));
+  const source = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'presentation' }));
+  const check = async (expected: object) => {
+    const before = await rows();
+    const finances = await financial();
+    const result = await get();
+    expect(result).toMatchObject({ prepared: { ...source, candidateIds: f.ids,
+      preparedAt: { status: 'unverifiable' }, retryKey: { status: 'unverifiable' } }, ...expected });
+    expect(result.prepared.suggestion).toStrictEqual(source.suggestion);
+    await blocker.$transaction(async tx => {
+      await tx.$executeRaw`LOCK TABLE "MemoryItem", "MemoryVersion" IN ACCESS EXCLUSIVE MODE NOWAIT`;
+      expect(await get()).toStrictEqual(result);
+    }, { timeout: 12_000 });
+    expect(await rows()).toStrictEqual(before);
+    expect(await financial()).toStrictEqual(finances);
+  };
+  await check({ delivery: { status: 'absent' }, presentation: { status: 'absent' } });
+  const delivered = await f.deliver();
+  await check({ delivery: { status: 'delivered', receipt: delivered }, presentation: { status: 'absent' } });
+  const presented = await f.present();
+  await check({ presentation: { status: 'partial', receipt: presented, coverageOfPrepared: 'partial' } });
+  expect((await get()).presentation).toStrictEqual({ status: 'partial', receipt: presented, coverageOfPrepared: 'partial' });
+
+  const { acknowledgeEconomicSuggestion } = await import('@/memory/economic-delivered');
+  const emptyMovement = await createTestBankTransaction(f.tenant.id, f.target.statementId,
+    { amount: -42, description: 'Synthetic unmatched history', date: '2025-03-11' });
+  for (const movementId of [f.target.id, emptyMovement.id]) {
+    const prepared = await f.as(() => prepare({ movementId, retryKey: `history-full-${movementId}` }));
+    const emissionId = prepared.id;
+    const candidateIds = prepared.suggestion.candidates.map((_, i) => f.economicCandidateId(emissionId, i));
+    const delivery = await f.as(() => acknowledgeEconomicSuggestion({ emissionId, candidateIds }));
+    const presentation = await f.present({ emissionId, candidateIds });
+    const result = await f.as(() => read({ emissionId }));
+    expect(result.delivery).toStrictEqual({ status: 'delivered', receipt: delivery });
+    expect(result.presentation).toStrictEqual({ status: 'presented', receipt: presentation, coverageOfPrepared: 'full' });
+  }
+});
+
+pgTest('HISTORY keeps V1 receipts unchanged and reports only provably subsequent, bound lifecycle events', async () => {
+  const read = await historyReader();
+  const f = await withdrawalFixture();
+  const get = () => f.as(() => read({ emissionId: f.input.emissionId }));
+  const original = await get();
+  const v2 = await f.correct();
+  // A future grant was not in V1 and must not enter this history, even on the same item.
+  const grant = await f.as(() => authorizeSuggestionPattern({ explanationId: f.original.id, direction: 'debit', description }));
+  const grantVersion = (await f.permissions()).find(p => p.id === grant.id)!.versions[0];
+  const { withdrawEconomicExplanation, withdrawSuggestionPermission } = await import('@/memory/economic-explanation');
+  await f.as(() => withdrawSuggestionPermission({ permissionId: grant.id, permissionVersionId: grantVersion.id,
+    bankAccountId: f.main.bank.id, reason: 'Unrelated V2 permission reason' }));
+  await f.withdraw();
+  await f.as(() => withdrawEconomicExplanation({ explanationId: f.original.id, baseVersionId: v2.versionId,
+    bankAccountId: f.main.bank.id, reason: 'Synthetic withdrawn explanation reason' }));
+  const before = await rows();
+  const correction = before.find(row => row.action === 'CORRECTED' && row.entityId === f.original.id)!;
+  const originalGrant = before.find(row => row.action === 'PERMISSION_WITHDRAWN' && row.entityId === f.permissionId)!;
+  const retired = before.find(row => row.action === 'EXPLANATION_WITHDRAWN' && row.entityId === f.original.id)!;
+  const finances = await financial();
+  const memory = await Promise.all([f.item(), f.permissions()]);
+  const { lifecycle, ...receiptHistory } = await get();
+  const { lifecycle: beforeLifecycle, ...originalReceipts } = original;
+  expect(receiptHistory).toStrictEqual(originalReceipts);
+  expect(beforeLifecycle.events).toEqual([]);
+  expect(lifecycle).toStrictEqual({ status: 'VERIFIED', events: [
+    { action: 'CORRECTED', id: correction.id, explanationId: f.original.id, baseVersionId: f.v1.id,
+      versionId: v2.versionId, correctedAt: JSON.parse(correction.details!).correctedAt },
+    { action: 'PERMISSION_WITHDRAWN', id: originalGrant.id, permissionId: f.permissionId, permissionVersionId: f.permissionVersionId,
+      explanationId: f.original.id, explanationVersionId: f.v1.id, withdrawnAt: JSON.parse(originalGrant.details!).withdrawnAt },
+    { action: 'EXPLANATION_WITHDRAWN', id: retired.id, explanationId: f.original.id, baseVersionId: v2.versionId,
+      withdrawnAt: JSON.parse(retired.details!).withdrawnAt },
+  ] });
+  expect(await get()).toStrictEqual({ ...receiptHistory, lifecycle });
+  expect(await rows()).toStrictEqual(before);
+  expect(await financial()).toStrictEqual(finances);
+  expect(await Promise.all([f.item(), f.permissions()])).toStrictEqual(memory);
+
+  const source = before.find(row => row.id === f.input.emissionId)!;
+  await db.auditLog.update({ where: { id: source.id }, data: { createdAt: new Date('2099-01-01') } });
+  try {
+    expect(await get()).toStrictEqual({ ...receiptHistory, lifecycle });
+  } finally {
+    await db.auditLog.update({ where: { id: source.id }, data: { createdAt: source.createdAt } });
+  }
+  await db.auditLog.update({ where: { id: correction.id }, data: { details: '{}' } });
+  try {
+    const result = await get();
+    expect(result.lifecycle).toStrictEqual({ status: 'INVALID', events: [] });
+    expect(result.prepared).toStrictEqual(original.prepared);
+  } finally {
+    await db.auditLog.update({ where: { id: correction.id }, data: { details: correction.details } });
+  }
+});
+
+pgTest('HISTORY preserves authorized V2 and excludes the proven pre-PREPARED correction', async () => {
+  const read = await historyReader();
+  const f = await fixture();
+  const explanationId = f.histories[0].id;
+  const v1 = await db.memoryVersion.findFirstOrThrow({ where: { itemId: explanationId, versionNumber: 1 } });
+  const finances = await financial();
+  const { versionId } = await f.as(() => correctEconomicExplanation({ explanationId, baseVersionId: v1.id,
+    bankAccountId: f.main.bank.id, explanation: 'Synthetic V2 before emission', reason: 'Synthetic prior correction' }));
+  const grant = await f.as(() => authorizeSuggestionPattern({ explanationId, direction: 'debit', description }));
+  const foreignMarker = 'Synthetic private foreign bridge before emission';
+  const bridge = await createAuditLogWithRetry({ companyId: f.foreign.id, userId: f.actor.id,
+    entity: 'SyntheticNormalWriter', action: 'PROOF', details: foreignMarker });
+  const input = { movementId: f.target.id, retryKey: 'history-sealed-v2' };
+  const prepared = await f.as(() => prepare(input));
+  const get = () => f.as(() => read({ emissionId: prepared.id }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const correction = await db.auditLog.findFirstOrThrow({ where: { entity, action: 'CORRECTED', entityId: explanationId } });
+  expect(bridge.hash).toBe(computeAuditHash(bridge));
+  expect(bridge.previousHash).toBe(correction.hash);
+  expect(source.previousHash).toBe(bridge.hash);
+  const [support] = prepared.suggestion.candidates.flatMap(c => c.support).filter(s => s.explanationId === explanationId);
+  expect(support).toMatchObject({ explanationVersionId: versionId, permissions: [{ permissionId: grant.id }] });
+  // The unsigned clock says the reverse; only the authenticated links establish order.
+  await db.auditLog.update({ where: { id: source.id }, data: { createdAt: new Date('2000-01-01') } });
+  const before = await rows();
+  const result = await get();
+  expect(result.prepared.suggestion).toStrictEqual(prepared.suggestion);
+  expect(result.lifecycle).toStrictEqual({ status: 'VERIFIED', events: [] });
+  for (const privateValue of [bridge.id, foreignMarker, f.foreign.id, correction.id, v1.id]) {
+    expect(JSON.stringify(result)).not.toContain(privateValue);
+  }
+  expect(await f.as(() => prepare(input))).toStrictEqual(prepared);
+  expect(await rows()).toStrictEqual(before);
+  expect(await financial()).toStrictEqual(finances);
+
+  const expectUnverified = async () => {
+    expect(await get()).toStrictEqual({ ...result, lifecycle: { status: 'INVALID', events: [] } });
+  };
+  await db.auditLog.update({ where: { id: bridge.id }, data: { details: '{}' } });
+  try {
+    await expectUnverified();
+  } finally {
+    await db.auditLog.update({ where: { id: bridge.id }, data: { details: bridge.details } });
+  }
+  const fork = { ...bridge, id: randomUUID() };
+  await db.auditLog.create({ data: { ...fork, hash: computeAuditHash(fork) } });
+  try {
+    await expectUnverified();
+  } finally {
+    await db.auditLog.delete({ where: { id: fork.id } });
+  }
+  const detachedSource = { ...source, previousHash: null };
+  await db.auditLog.update({ where: { id: source.id }, data: { previousHash: null, hash: computeAuditHash(detachedSource) } });
+  try {
+    await expectUnverified();
+  } finally {
+    await db.auditLog.update({ where: { id: source.id }, data: { previousHash: source.previousHash, hash: source.hash } });
+  }
+  const v2 = await db.memoryVersion.findUniqueOrThrow({ where: { id: versionId } });
+  await db.memoryVersion.update({ where: { id: versionId }, data: { snapshot: {} } });
+  try {
+    await expectUnverified();
+  } finally {
+    await db.memoryVersion.update({ where: { id: versionId }, data: { snapshot: v2.snapshot as object } });
+  }
+  expect(await get()).toStrictEqual(result);
+  expect(await rows()).toStrictEqual(before);
+  const { withdrawEconomicExplanation } = await import('@/memory/economic-explanation');
+  await f.as(() => withdrawEconomicExplanation({ explanationId, baseVersionId: versionId,
+    bankAccountId: f.main.bank.id, reason: 'Synthetic later withdrawal of V2' }));
+  const after = await rows();
+  const retired = after.find(row => row.action === 'EXPLANATION_WITHDRAWN' && row.entityId === explanationId)!;
+  expect(await get()).toStrictEqual({ ...result, lifecycle: { status: 'VERIFIED', events: [
+    { action: 'EXPLANATION_WITHDRAWN', id: retired.id, explanationId, baseVersionId: versionId,
+      withdrawnAt: JSON.parse(retired.details!).withdrawnAt },
+  ] } });
+  expect(await rows()).toStrictEqual(after);
+  expect(await financial()).toStrictEqual(finances);
+});
+
+pgTest('HISTORY verifies 257 legitimate foreign bridges without projecting them', async () => {
+  const read = await historyReader();
+  const f = await withdrawalFixture();
+  const { emissionId } = f.input;
+  const get = () => f.as(() => read({ emissionId }));
+  const { lifecycle: initial, ...receipts } = await get();
+  expect(initial).toStrictEqual({ status: 'VERIFIED', events: [] });
+  expect(receipts).toMatchObject({ prepared: { suggestion: await f.suggest() },
+    delivery: { status: 'delivered', receipt: f.delivered }, presentation: { status: 'partial', receipt: f.presented } });
+  const finances = await financial();
+  const before = await rows();
+  let predecessor = before.find(row => row.id === f.presented.id)!.hash;
+  const foreignMarker = 'Synthetic private foreign bridge before withdrawal';
+  const bridges = [];
+  for (let hop = 0; hop < 257; hop++) {
+    const bridge = await createAuditLogWithRetry({ companyId: f.foreign.id, userId: f.actor.id,
+      entity: 'SyntheticNormalWriter', action: 'PROOF', details: `${foreignMarker} ${hop}` });
+    expect(bridge.previousHash).toBe(predecessor);
+    expect(bridge.hash).toBe(computeAuditHash(bridge));
+    predecessor = bridge.hash;
+    bridges.push(bridge.id);
+  }
+  expect(await f.withdraw()).toMatchObject({ changed: true });
+  const after = await rows();
+  const withdrawal = after.find(row => row.action === 'PERMISSION_WITHDRAWN' && row.entityId === f.permissionId)!;
+  expect(withdrawal.previousHash).toBe(predecessor);
+  expect(withdrawal.hash).toBe(computeAuditHash(withdrawal));
+  expect(after.filter(row => row.id !== withdrawal.id && !bridges.includes(row.id))).toStrictEqual(before);
+  expect(await verifyAuditChain()).toMatchObject({ valid: true });
+  const result = await get();
+  expect(result).toStrictEqual({ ...receipts, lifecycle: { status: 'VERIFIED', events: [
+    { action: 'PERMISSION_WITHDRAWN', id: withdrawal.id, permissionId: f.permissionId,
+      permissionVersionId: f.permissionVersionId, explanationId: f.original.id, explanationVersionId: f.v1.id,
+      withdrawnAt: JSON.parse(withdrawal.details!).withdrawnAt },
+  ] } });
+  for (const privateValue of [foreignMarker, f.foreign.id, ...bridges]) {
+    expect(JSON.stringify(result)).not.toContain(privateValue);
+  }
+  expect(await rows()).toStrictEqual(after);
+  expect(await financial()).toStrictEqual(finances);
+});
+
+pgTest('HISTORY rejects foreign IDs, other recipients, and lost ownership with a uniform response', async () => {
+  const read = await historyReader();
+  const f = await presentationFixture();
+  await f.deliver();
+  const presented = await f.present();
+  const foreign = await f.as(() => prepare({ movementId: f.outside.id, retryKey: 'foreign-history' }), f.foreign.id);
+  const other = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'other-history' }), f.tenant.id, f.other.id);
+  const get = (emissionId = f.input.emissionId) => read({ emissionId });
+  const notFound = { statusCode: 404, code: 'NOT_FOUND', message: 'Economic suggestion emission not found' };
+  const before = await rows();
+  for (const id of [foreign.id, other.id, presented.id, `economic-suggestion-prepared:v1:${'0'.repeat(64)}`]) {
+    await expect(f.as(() => get(id))).rejects.toMatchObject(notFound);
+  }
+  await expect(f.as(get, f.tenant.id, f.other.id)).rejects.toMatchObject(notFound);
+  await expect(f.as(get, f.foreign.id)).rejects.toMatchObject(notFound);
+  await expect(get()).rejects.toMatchObject({ statusCode: 403 });
+  await expect(f.as(() => read({ emissionId: f.input.emissionId, companyId: f.foreign.id } as never)))
+    .rejects.toMatchObject({ statusCode: 400 });
+  await db.companyMember.update({ where: { id: f.membership.id }, data: { role: 'viewer' } });
+  await expect(f.as(get)).rejects.toMatchObject({ statusCode: 403 });
+  await db.companyMember.update({ where: { id: f.membership.id }, data: { role: 'company_admin' } });
+  const entitlement = { companyId_moduleKey: { companyId: f.tenant.id, moduleKey: 'banking' } };
+  await db.companyModuleEntitlement.update({ where: entitlement, data: { enabled: false } });
+  await expect(f.as(get)).rejects.toMatchObject({ code: 'MODULE_NOT_ENTITLED' });
+  await db.companyModuleEntitlement.update({ where: entitlement, data: { enabled: true } });
+  await db.bankTransaction.update({ where: { id: f.target.id }, data: { companyId: f.foreign.id } });
+  await expect(f.as(get)).rejects.toMatchObject(notFound);
+  await db.bankTransaction.update({ where: { id: f.target.id }, data: { companyId: null } });
+  const secondMovement = await (await account(f.tenant.id)).movement(-42);
+  await db.bankTransaction.update({ where: { id: f.target.id }, data: { statementId: secondMovement.statementId } });
+  await db.bankAccount.update({ where: { id: f.main.bank.id }, data: { companyId: f.foreign.id } });
+  await expect(f.as(get)).rejects.toMatchObject(notFound);
+  await db.bankAccount.update({ where: { id: f.main.bank.id }, data: { companyId: f.tenant.id } });
+  expect((await f.as(get)).prepared.suggestion.movement.statementId).toBe(f.target.statementId);
+  expect(await rows()).toStrictEqual(before);
+});
+
+pgTest('HISTORY fails closed on tampered receipts, sealed cross-links and a presentation with no delivery', async () => {
+  const read = await historyReader();
+  const f = await presentationFixture();
+  const delivered = await f.deliver([f.a, f.b]);
+  const presented = await f.present({ ...f.input, candidateIds: [f.a] });
+  const get = () => f.as(() => read({ emissionId: f.input.emissionId }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: f.input.emissionId } });
+  for (const id of [source.id, delivered.id, presented.id]) {
+    const where = { id };
+    const row = await db.auditLog.findUniqueOrThrow({ where });
+    const details = JSON.parse(row.details!);
+    const signed = (override: object) => {
+      const data = { details: JSON.stringify({ ...details, ...override }) };
+      return { ...data, hash: computeAuditHash({ ...row, ...data }) };
+    };
+    const changes = [{ hash: null }, { details: '{}' }, signed({ recipientId: f.other.id })];
+    const earlier = new Date(row.createdAt.getTime() - 1000);
+    for (const change of [...changes, ...(id === source.id ? [signed({ movementId: f.outside.id })] : [
+      { createdAt: earlier }, signed({ preparedHash: 'f'.repeat(64) }),
+      signed({ candidateIds: id === delivered.id ? [f.b, f.b] : [f.c] }),
+      ...(id === presented.id ? [signed({ deliveredHash: 'f'.repeat(64) }),
+        signed({ deliveryId: `economic-suggestion-delivered:v1:${'0'.repeat(64)}` })] : []),
+    ])]) {
+      await db.auditLog.update({ where, data: change });
+      try {
+        const before = await rows();
+        await expect(get()).rejects.toMatchObject({ statusCode: id === source.id ? 404 : 409 });
+        expect(await rows()).toStrictEqual(before);
+      } finally {
+        await db.auditLog.update({ where, data: { hash: row.hash, details: row.details, createdAt: row.createdAt } });
+      }
+    }
+  }
+  const where = { id: delivered.id };
+  const row = await db.auditLog.findUniqueOrThrow({ where });
+  await db.auditLog.delete({ where });
+  try {
+    await expect(get()).rejects.toMatchObject({ statusCode: 409 });
+  } finally {
+    await db.auditLog.create({ data: row });
+  }
+});
+
+async function insertHistory(rows: AuditLog[]) {
+  for (let start = 0; start < rows.length; start += 500) {
+    const batch = rows.slice(start, start + 500);
+    expect(await db.auditLog.createMany({ data: batch })).toEqual({ count: batch.length });
+  }
+}
+
+function historyChain(source: AuditLog) {
+  let previousHash = source.hash;
+  return (fields: Partial<AuditLog> = {}) => {
+    const row: AuditLog = { id: randomUUID(), companyId: null, userId: null, entityId: null,
+      details: null, previousHash, createdAt: source.createdAt, hash: null,
+      action: 'BRIDGE', entity: 'SyntheticHistory', ...fields };
+    row.hash = previousHash = computeAuditHash(row);
+    return row;
+  };
+}
+
+pgTest('HISTORY enumerates 280 relevant corrections and projects the exact subsequent 140', async () => {
+  const f = await fixture();
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'split-history' }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const original = await db.memoryVersion.findFirstOrThrow({ where: { itemId: f.histories[0].id, versionNumber: 1 } });
+  const itemId = original.itemId;
+  const version = (n: number) => n === 0 ? original.id : `${original.id}-${n}`;
+  const versions: Prisma.MemoryVersionCreateManyInput[] = [];
+  const chain: AuditLog[] = [];
+  const append = historyChain({ ...source, hash: source.previousHash });
+  const details = JSON.parse(source.details!);
+  for (const candidate of [...details.suggestion.candidates, ...details.suggestion.directionExclusions]) {
+    for (const support of candidate.support) {
+      if (support.explanationId === itemId) {
+        support.explanationVersionId = version(140);
+        support.permissions = [];
+      }
+    }
+  }
+  const expected = [];
+  for (let n = 1; n <= 280; n++) {
+    if (n === 141) {
+      // Replace the test's original anchor with a signed receipt at the split.
+      chain.push(append({ ...source, previousHash: chain[chain.length - 1].hash, details: JSON.stringify(details) }));
+    }
+    const correction = { baseVersionId: version(n - 1), versionId: version(n),
+      actorId: f.actor.id, reason: 'Synthetic split proof', correctedAt: source.createdAt.toISOString() };
+    versions.push({ id: version(n), itemId, versionNumber: n + 1, content: original.content, snapshot: { correction } });
+    const row = append({ companyId: f.tenant.id, userId: f.actor.id, entity, entityId: itemId,
+      action: 'CORRECTED', details: JSON.stringify({ format: 1, ...correction }) });
+    chain.push(row);
+    if (n > 140) expected.push({ id: row.id, action: row.action, explanationId: itemId,
+      baseVersionId: correction.baseVersionId, versionId: correction.versionId, correctedAt: correction.correctedAt });
+  }
+  const anchor = chain[140];
+  await db.auditLog.update({ where: { id: source.id }, data: { details: anchor.details, hash: anchor.hash, previousHash: anchor.previousHash } });
+  await insertHistory(chain.filter(row => row.id !== source.id));
+  await db.memoryVersion.createMany({ data: versions });
+  const read = await historyReader();
+  const state = async () => Promise.all([rows(), financial(), db.memoryItem.findMany({ where: { companyId: f.tenant.id },
+    orderBy: { id: 'asc' }, include: { versions: { orderBy: { versionNumber: 'asc' } } } })]);
+  const before = await state();
+  const get = () => f.as(() => read({ emissionId: source.id }));
+  const result = await measureHistory('280 corrections', get, 25);
+  expect(result.lifecycle.events).toHaveLength(140);
+  expect(result.lifecycle.events).toStrictEqual(expected);
+  expect(result.lifecycle.status).toBe('VERIFIED');
+  expect(await state()).toStrictEqual(before);
+  await blocker.$transaction(async tx => {
+    await tx.$executeRaw`LOCK TABLE "MemoryVersion" IN ACCESS EXCLUSIVE MODE NOWAIT`;
+    const timed = await measureHistory('statement budget', get, 25);
+    expect(timed).toStrictEqual({ ...result, lifecycle: { status: 'INCOMPLETE', events: [] } });
+  }, { timeout: 8_000 });
+  expect(await state()).toStrictEqual(before);
+});
+
+pgTest('HISTORY batches long proofs, rejects forks on either side of a batch boundary, and reports budget exhaustion', async () => {
+  const read = await historyReader();
+  const f = await fixture();
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'long-history' }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const support = prepared.suggestion.candidates[0].support[0];
+  const append = historyChain(source);
+  const withdrawal = () => append({ action: 'EXPLANATION_WITHDRAWN', entity, entityId: support.explanationId,
+    companyId: f.tenant.id, userId: f.actor.id, details: JSON.stringify({ format: 1, actorId: f.actor.id,
+      reason: 'Synthetic distant withdrawal', explanationId: support.explanationId, baseVersionId: support.explanationVersionId,
+      bankAccountId: f.main.bank.id, withdrawnAt: source.createdAt.toISOString() }) });
+  const get = () => f.as(() => read({ emissionId: source.id }));
+  const event = (row: AuditLog) => ({ id: row.id, action: row.action, explanationId: support.explanationId,
+    baseVersionId: support.explanationVersionId, withdrawnAt: source.createdAt.toISOString() });
+  const links = Array.from({ length: 999 }, () => append());
+  const near = withdrawal();
+  await insertHistory([...links, near]);
+  const nearResult = await measureHistory('1000 links', get, 25);
+  expect(nearResult.lifecycle.events).toStrictEqual([event(near)]);
+  expect(nearResult.lifecycle.status).toBe('VERIFIED');
+  for (const offset of [10, 255]) {
+    const fork = historyChain(links[offset])({ companyId: f.foreign.id });
+    await insertHistory([fork]);
+    expect((await measureHistory(`fork at edge ${offset + 2}`, get, 25)).lifecycle)
+      .toStrictEqual({ status: 'INVALID', events: [] });
+    await db.auditLog.delete({ where: { id: fork.id } });
+  }
+  // Continue from the original bridge after removing the first withdrawal.
+  await db.auditLog.delete({ where: { id: near.id } });
+  const remainder = historyChain(links[998]);
+  const distant = Array.from({ length: 9000 }, () => remainder());
+  const far = { ...near, previousHash: distant[8999].hash };
+  far.hash = computeAuditHash(far);
+  await insertHistory([...distant, far]);
+  const farResult = await measureHistory('10000 links', get, 60);
+  expect(farResult.lifecycle).toStrictEqual({ status: 'VERIFIED', events: [event(far)] });
+  const extra = historyChain(distant[8999])();
+  const moved = { ...far, previousHash: extra.hash };
+  await db.auditLog.update({ where: { id: far.id }, data: { previousHash: moved.previousHash, hash: computeAuditHash(moved) } });
+  await insertHistory([extra]);
+  const before = await rows();
+  expect((await measureHistory('10001 links', get, 60)).lifecycle).toStrictEqual({ status: 'INCOMPLETE', events: [] });
+  expect(await rows()).toStrictEqual(before);
 });

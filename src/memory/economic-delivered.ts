@@ -100,7 +100,7 @@ function isIdCollision(error: unknown) {
 }
 
 // Internal primitives shared with PRESENTED; the DELIVERED write path is unchanged.
-export { authorizedScope, candidateIdsSchema, digest, hasSeal, hashParts, isIdCollision, json };
+export { authorizedScope, candidateIdsSchema, deliverySchema, digest, hasSeal, hashParts, isIdCollision, json };
 
 /** Read and hold both sources in the presentation transaction, in delivery lock order. */
 export async function lockVerifiedEconomicDelivery(

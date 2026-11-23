@@ -14,7 +14,7 @@ const inputSchema = z.strictObject({
   emissionId: z.string().regex(/^economic-suggestion-prepared:v1:[a-f0-9]{64}$/),
   candidateIds: candidateIdsSchema,
 });
-const presentationSchema = inputSchema.extend({
+export const presentationSchema = inputSchema.extend({
   format: z.literal(1),
   deliveryId: z.string().regex(/^economic-suggestion-delivered:v1:[a-f0-9]{64}$/),
   preparedHash: digest, deliveredHash: digest,

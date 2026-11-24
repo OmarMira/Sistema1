@@ -1,5 +1,6 @@
 'use client';
 
+import { Fragment, useState } from 'react';
 import { ArrowLeft, Landmark, Pencil, CheckCircle2, XCircle, CircleDot, RefreshCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -12,7 +13,8 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { useLanguageStore } from '@/store/language-store';
-import { maskAccountNo, fmtCurrency, formatDate, formatDateShort } from './bank-utils';
+import { maskAccountNo, fmtCurrency, formatDateShort } from './bank-utils';
+import { EconomicMovementPanel, useEconomicMovementCopy } from './EconomicMovementPanel';
 
 interface GlAccountInfo {
   id: string;
@@ -56,16 +58,25 @@ interface BankDetailViewProps {
   onBack: () => void;
   onEdit: (account: BankAccountData) => void;
   onReclassify?: (transaction: BankTransactionData) => void;
+  economicCompanyId?: string;
 }
 
-export function BankDetailView({
+export function BankDetailView(props: BankDetailViewProps) {
+  return <BankAccountDetail key={JSON.stringify([props.account.companyId, props.account.id, props.economicCompanyId])} {...props} />;
+}
+
+function BankAccountDetail({
   account,
   transactions,
   onBack,
   onEdit,
   onReclassify,
+  economicCompanyId,
 }: BankDetailViewProps) {
   const t = useLanguageStore((s) => s.t);
+  const labels = useEconomicMovementCopy();
+  const [selection, setSelection] = useState<{ movementId: string; retryKey: string }>();
+  const canUnderstand = !!economicCompanyId && economicCompanyId === account.companyId;
 
   return (
     <div className="space-y-4">
@@ -142,11 +153,13 @@ export function BankDetailView({
                     <TableHead className="text-right">{t('common.amount')}</TableHead>
                     <TableHead className="text-center">{t('common.status')}</TableHead>
                     {onReclassify && <TableHead className="text-center" />}
+                    {canUnderstand && <TableHead className="text-center" />}
               </TableRow>
             </TableHeader>
             <TableBody>
               {transactions.map((tx) => (
-                <TableRow key={tx.id}>
+                <Fragment key={tx.id}>
+                <TableRow>
                   <TableCell className="text-sm">{formatDateShort(tx.date)}</TableCell>
                   <TableCell>
                     <div className="flex items-center gap-2">
@@ -182,7 +195,22 @@ export function BankDetailView({
                       )}
                     </TableCell>
                   )}
+                  {canUnderstand && <TableCell className="text-center">
+                    <Button type="button" variant="outline" size="sm" aria-expanded={selection?.movementId === tx.id}
+                      onClick={() => setSelection(selection?.movementId === tx.id ? undefined : {
+                        movementId: tx.id, retryKey: crypto.randomUUID(),
+                      })}>
+                      {labels.open}
+                    </Button>
+                  </TableCell>}
                 </TableRow>
+                {canUnderstand && selection?.movementId === tx.id && <TableRow>
+                  <TableCell colSpan={onReclassify ? 6 : 5}>
+                    <EconomicMovementPanel key={selection.retryKey} companyId={economicCompanyId} accountId={account.id}
+                      movementId={tx.id} retryKey={selection.retryKey} onClose={() => setSelection(undefined)} />
+                  </TableCell>
+                </TableRow>}
+                </Fragment>
               ))}
             </TableBody>
           </Table>

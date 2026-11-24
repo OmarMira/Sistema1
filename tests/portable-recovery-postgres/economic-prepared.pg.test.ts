@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PrismaClient, type AuditLog, type Prisma } from '@prisma/client';
+import { NextRequest } from 'next/server';
+import type { RouteContext } from '@/lib/api-handler';
+import { createSession } from '@/lib/sessions';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createAuditLogWithRetry } from '@/lib/audit';
 import { requestContext } from '@/lib/context-storage';
@@ -44,6 +47,101 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   if (token) await Promise.all([blocker?.$disconnect(), db.$disconnect()]);
+});
+
+const routeModules = import.meta.glob<{ POST: (request: NextRequest, context: RouteContext) => Promise<Response> }>(
+  '../../src/app/api/banks/economic/*/route.ts',
+);
+
+type EconomicStage = 'prepared' | 'delivered' | 'presented';
+
+async function postEconomic(stage: EconomicStage, selector: URLSearchParams, session: string | null, body: string,
+  extraHeaders: Record<string, string> = {}) {
+  const load = routeModules[`../../src/app/api/banks/economic/${stage}/route.ts`];
+  expect(load, `${stage} route should exist`).toBeDefined();
+  const { POST } = await load();
+  const response = await POST(new NextRequest(`http://127.0.0.1/api/banks/economic/${stage}?${selector}`, {
+    method: 'POST', body, headers: { 'content-type': 'application/json',
+      ...(session ? { authorization: `Bearer ${session}` } : {}), ...extraHeaders },
+  }), { params: Promise.resolve({}) });
+  expect(response.headers.get('content-type')).toContain('application/json');
+  return { status: response.status, body: await response.json() };
+}
+
+pgTest('economic POST routes return direct sealed receipts, ordinal candidates and exact retries without financial writes', async () => {
+  const { acknowledgeEconomicSuggestion, economicCandidateId } = await import('@/memory/economic-delivered');
+  const { presentEconomicSuggestion } = await import('@/memory/economic-presented');
+  const f = await fixture(true);
+  const session = await createSession(f.actor.id);
+  const selector = new URLSearchParams({ companyId: f.tenant.id });
+  const post = (stage: EconomicStage, body: object) => postEconomic(stage, selector, session, JSON.stringify(body));
+  const input = { movementId: f.target.id, retryKey: 'route-lifecycle' };
+  const [before, finances] = await Promise.all([rows(), financial()]);
+  const prepared = await post('prepared', input);
+  expect(prepared.status).toBe(200);
+  const source = await f.as(() => prepare(input));
+  const candidateIds = source.suggestion.candidates.map((_, ordinal) => economicCandidateId(source.id, ordinal));
+  expect(candidateIds).toHaveLength(3);
+  expect(prepared.body).toStrictEqual({ ...source, candidateIds });
+  const delivery = { emissionId: source.id, candidateIds: candidateIds.slice(0, 2).reverse() };
+  const presentation = { emissionId: source.id, candidateIds: candidateIds.slice(1, 2) };
+  await blocker.$transaction(async tx => {
+    await tx.$executeRaw`LOCK TABLE "MemoryItem" IN ACCESS EXCLUSIVE MODE NOWAIT`;
+    expect(await post('prepared', input)).toStrictEqual(prepared);
+    const delivered = await post('delivered', delivery);
+    expect(delivered.status).toBe(200);
+    expect(delivered.body).toStrictEqual(await f.as(() => acknowledgeEconomicSuggestion(delivery)));
+    const presented = await post('presented', presentation);
+    expect(presented.status).toBe(200);
+    expect(presented.body).toStrictEqual(await f.as(() => presentEconomicSuggestion(presentation)));
+    expect(await post('delivered', delivery)).toStrictEqual(delivered);
+    expect(await post('presented', presentation)).toStrictEqual(presented);
+    const after = await rows();
+    expect(after).toHaveLength(before.length + 3);
+    for (const receipt of [prepared.body, delivered.body, presented.body]) {
+      const row = after.find(row => row.id === receipt.id)!;
+      expect(row).toMatchObject({ entity, action: receipt.status, companyId: f.tenant.id,
+        userId: f.actor.id, hash: computeAuditHash(row) });
+    }
+  }, { timeout: 12_000 });
+  expect(await financial()).toStrictEqual(finances);
+});
+
+pgTest.each(['prepared', 'delivered', 'presented'] as const)('%s POST rejects invalid requests and scopes without changing stored data', async stage => {
+  const f = await deliveryFixture();
+  await f.deliver();
+  const session = await createSession(f.actor.id);
+  const otherSession = await createSession(f.other.id);
+  const selector = new URLSearchParams({ companyId: f.tenant.id });
+  const foreignSelector = new URLSearchParams({ companyId: f.foreign.id });
+  const input = stage === 'prepared' ? { movementId: f.target.id, retryKey: 'route-rejection' } : f.input;
+  const json = JSON.stringify(input);
+  const invalidInput = {
+    prepared: 'Invalid economic suggestion preparation input',
+    delivered: 'Invalid economic suggestion acknowledgement input',
+    presented: 'Invalid economic suggestion presentation input',
+  }[stage];
+  const notFound = stage === 'prepared' ? 'Movement not found' : 'Economic suggestion emission not found';
+  const [before, finances] = await Promise.all([rows(), financial()]);
+  const expectError = async (promise: ReturnType<typeof postEconomic>, status: number, code: string, error: string) => {
+    expect(await promise).toStrictEqual({ status, body: { error, code } });
+  };
+  await expectError(postEconomic(stage, selector, null, json), 401, 'UNAUTHORIZED', 'Unauthorized');
+  await expectError(postEconomic(stage, new URLSearchParams(), session, json, { 'x-company-id': f.tenant.id }),
+    400, 'VALIDATION_ERROR', 'companyId is required');
+  const duplicateSelector = new URLSearchParams([['companyId', f.tenant.id], ['companyId', f.foreign.id]]);
+  await expectError(postEconomic(stage, duplicateSelector, session, json),
+    400, 'VALIDATION_ERROR', 'companyId must be specified once');
+  await expectError(postEconomic(stage, selector, session, '{'), 400, 'VALIDATION_ERROR', 'Invalid JSON body');
+  await expectError(postEconomic(stage, selector, session, JSON.stringify({ ...input, recipientId: f.other.id })),
+    400, 'VALIDATION_ERROR', invalidInput);
+  await expectError(postEconomic(stage, foreignSelector, otherSession, json), 403, 'FORBIDDEN', 'Forbidden');
+  await expectError(postEconomic(stage, foreignSelector, session, json), 404, 'NOT_FOUND', notFound);
+  if (stage !== 'prepared') {
+    await expectError(postEconomic(stage, selector, otherSession, json), 404, 'NOT_FOUND', notFound);
+  }
+  expect(await rows()).toStrictEqual(before);
+  expect(await financial()).toStrictEqual(finances);
 });
 
 const description = 'Synthetic regular payment | evidence';

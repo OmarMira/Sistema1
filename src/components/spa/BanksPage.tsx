@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Plus, Landmark, Loader2, DollarSign, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuthStore } from '@/store/auth-store';
@@ -55,8 +55,15 @@ interface BankTransactionData {
 type ViewMode = 'grid' | 'detail';
 
 export function BanksPage() {
+  const companyId = useAuthStore((s) => s.activeCompany?.id);
+  const actorId = useAuthStore((s) => s.user?.id);
+  return <CompanyBanksPage key={JSON.stringify([companyId, actorId])} />;
+}
+
+function CompanyBanksPage() {
   const t = useLanguageStore((s) => s.t);
   const activeCompany = useAuthStore((s) => s.activeCompany);
+  const user = useAuthStore((s) => s.user);
   const setCurrentView = useAuthStore((s) => s.setCurrentView);
 
   const [accounts, setAccounts] = useState<BankAccountData[]>([]);
@@ -64,6 +71,8 @@ export function BanksPage() {
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [selectedAccount, setSelectedAccount] = useState<BankAccountData | null>(null);
   const [recentTransactions, setRecentTransactions] = useState<BankTransactionData[]>([]);
+  const detailRequest = useRef<AbortController>(null);
+  useEffect(() => () => detailRequest.current?.abort(), []);
   const [reclassifyTarget, setReclassifyTarget] = useState<BankTransactionData | null>(null);
   const [glAccounts, setGlAccounts] = useState<GlAccountOption[]>([]);
 
@@ -264,6 +273,8 @@ export function BanksPage() {
   }
 
   async function openDetail(account: BankAccountData) {
+    if (account.companyId !== activeCompany?.id) return;
+    setRecentTransactions([]);
     setSelectedAccount(account);
     setViewMode('detail');
     await fetchAccountDetail(account.id);
@@ -271,14 +282,17 @@ export function BanksPage() {
 
   async function fetchAccountDetail(accountId: string) {
     if (!activeCompany) return;
+    detailRequest.current?.abort();
+    const request = new AbortController();
+    detailRequest.current = request;
     try {
-      const res = await fetch(`/api/banks/${accountId}?companyId=${activeCompany.id}`);
+      const res = await fetch(`/api/banks/${accountId}?companyId=${activeCompany.id}`, { signal: request.signal });
       if (res.ok) {
         const data = await res.json();
-        setRecentTransactions(data.account.recentTransactions || []);
+        if (!request.signal.aborted) setRecentTransactions(data.account.recentTransactions || []);
       }
     } catch (err) {
-      logger.error('Failed to fetch account detail:', { error: String(err) });
+      if (!request.signal.aborted) logger.error('Failed to fetch account detail:', { error: String(err) });
     }
   }
 
@@ -298,7 +312,10 @@ export function BanksPage() {
         <BankDetailView
           account={selectedAccount}
           transactions={recentTransactions}
+          economicCompanyId={user && (activeCompany?.role === 'company_admin' || user.role === 'super_admin')
+            ? activeCompany?.id : undefined}
           onBack={() => {
+            detailRequest.current?.abort();
             setViewMode('grid');
             setSelectedAccount(null);
             setRecentTransactions([]);

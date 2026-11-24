@@ -193,22 +193,19 @@ async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRo
       permissionKey(grant.permissionVersionId, explanationId, explanationVersionId));
   }
   if (!versions.size && !permissions.size) return 'VERIFIED';
-  const explanationFilter = versions.size ? Prisma.sql`(action IN ('CORRECTED', 'EXPLANATION_WITHDRAWN')
-    AND "entityId" IN (${Prisma.join([...versions.keys()])}))` : Prisma.sql`FALSE`;
-  const grantFilter = permissions.size ? Prisma.sql`(action = 'PERMISSION_WITHDRAWN'
-    AND "entityId" IN (${Prisma.join([...permissions.keys()])}))` : Prisma.sql`FALSE`;
-  const pending = new Map<string, string>();
+  const targets = [...new Set([...versions.keys(), ...permissions.keys()])];
+  const pending = new Set<string>();
+  const preparedVersions = new Set([...versions.values()].flatMap(ids => [...ids]));
   let afterId: string | undefined;
   while (true) {
     if (performance.now() >= deadline) return 'INCOMPLETE';
-    const page: Array<Pick<AuditLog, 'id' | 'action' | 'hash'>> = await tx.$queryRaw`
-      SELECT id, action, hash FROM "AuditLog" WHERE "companyId" = ${companyId} AND entity = ${entity}
-        AND (${explanationFilter} OR ${grantFilter}) ${afterId === undefined ? Prisma.empty : Prisma.sql`AND id > ${afterId}`}
+    const page: Array<{ id: string }> = await tx.$queryRaw`
+      SELECT id FROM "AuditLog" WHERE "companyId" = ${companyId} AND entity = ${entity}
+        AND "entityId" IN (${Prisma.join(targets)}) ${afterId === undefined ? Prisma.empty : Prisma.sql`AND id > ${afterId}`}
       ORDER BY id ASC LIMIT ${candidatePageSize}`;
     for (const row of page) {
-      if (!row.hash) return 'INVALID';
       if (pending.size === maxCandidates) return 'INCOMPLETE';
-      pending.set(row.id, row.action);
+      pending.add(row.id);
     }
     if (page.length < candidatePageSize) break;
     afterId = page[page.length - 1].id;
@@ -267,23 +264,43 @@ async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRo
   let forwardLimited = false;
   for (const backward of [false, true]) {
     if (!pending.size) break;
-    if (backward && ![...pending.values()].includes('CORRECTED')) break;
-    let anchor = source;
     let remaining = maxProofLinks;
+    if (backward) {
+      if (!source.previousHash) break;
+      // Only rule OUT ancestry here. A stored path to the source's predecessor
+      // still needs readChainBatch's HMAC, unique-edge and fork checks.
+      const [probe] = await tx.$queryRaw<Array<{ reachable: boolean; visited: number }>>`
+        WITH RECURSIVE successors(hash) AS (
+          SELECT a.hash FROM "AuditLog" a WHERE a.id IN (${Prisma.join([...pending])}) AND a.hash IS NOT NULL
+          UNION
+          SELECT child.hash FROM successors s JOIN "AuditLog" child ON child."previousHash" = s.hash
+          WHERE child.hash IS NOT NULL AND s.hash <> ${source.previousHash}
+        )
+        SELECT COALESCE(bool_or(hash = ${source.previousHash}), false) AS reachable, count(*)::int AS visited
+        FROM (SELECT hash FROM successors LIMIT ${remaining}) bounded`;
+      remaining -= probe.visited;
+      if (!remaining || performance.now() >= deadline) return 'INCOMPLETE';
+      if (!probe.reachable) break;
+    }
+    let anchor = source;
     while (pending.size && remaining > 0) {
       if (performance.now() >= deadline) return 'INCOMPLETE';
       const batch = await readChainBatch(tx, anchor, Math.min(remaining, linkBatchSize), backward);
-      const relevant = batch.rows.filter(row => pending.has(row.id));
+      const relevant = batch.rows.filter(row => {
+        if (!pending.delete(row.id)) return false;
+        return row.action === 'PERMISSION_WITHDRAWN' ? permissions.has(row.entityId!) :
+          (row.action === 'EXPLANATION_WITHDRAWN' || row.action === 'CORRECTED') && versions.has(row.entityId!);
+      });
       const correction = await correctionProofs(tx, companyId, relevant);
       for (const row of relevant) {
         // An already-withdrawn item or permission cannot legitimately support the emission.
         if (!row.details || (backward ? row.action !== 'CORRECTED' || !correction(row) : !project(row, correction(row)))) {
           return 'INVALID';
         }
-        pending.delete(row.id);
+        if (backward) preparedVersions.delete(correction(row)!.versionId);
       }
-      if (!pending.size) return 'VERIFIED';
       if (batch.stop === 'invalid') return 'INVALID';
+      if (!pending.size) return 'VERIFIED';
       if (batch.stop === 'end') break;
       remaining -= batch.rows.length;
       anchor = batch.cursor;
@@ -294,7 +311,15 @@ async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRo
     }
   }
   if (performance.now() >= deadline || (pending.size && forwardLimited)) return 'INCOMPLETE';
-  return pending.size ? 'INVALID' : 'VERIFIED';
+  // A disconnected row is not evidence. A corrected version in the sealed
+  // receipt, however, still needs its own pre-emission correction proof.
+  if (pending.size && preparedVersions.size) {
+    const missing = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "MemoryVersion" WHERE id IN (${Prisma.join([...preparedVersions])})
+        AND "versionNumber" > 1 LIMIT 1`;
+    if (missing.length) return 'INVALID';
+  }
+  return 'VERIFIED';
 }
 
 /** Internal, recipient-only read of one sealed emission; never refreshes its contents. */

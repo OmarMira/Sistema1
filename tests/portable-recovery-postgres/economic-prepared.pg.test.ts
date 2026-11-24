@@ -1740,3 +1740,70 @@ pgTest('HISTORY batches long proofs, rejects forks on either side of a batch bou
   expect((await measureHistory('10001 links', get, 60)).lifecycle).toStrictEqual({ status: 'INCOMPLETE', events: [] });
   expect(await rows()).toStrictEqual(before);
 });
+
+pgTest.each([0, 2])('HISTORY ignores an independent archival root with %i successors', async successors => {
+  const read = await historyReader();
+  const f = await fixture();
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'archival-root' }));
+  const get = () => f.as(() => read({ emissionId: prepared.id }));
+  const baseline = await get();
+  expect(baseline.lifecycle.status).toBe('VERIFIED');
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const root = historyChain(source)({ previousHash: null, companyId: f.tenant.id, entity,
+    entityId: prepared.suggestion.candidates[0].support[0].explanationId, action: 'ARCHIVED' });
+  const archived = { ...root, hash: '0'.repeat(64) };
+  const append = historyChain(archived);
+  const branch = [archived, ...Array.from({ length: successors }, () => append())];
+  await insertHistory(branch);
+  const queries = historyQueries = [] as NonNullable<typeof historyQueries>;
+  try {
+    expect(await get()).toStrictEqual(baseline);
+    expect(queries.filter(q => q.query.includes('a.hash = w."previousHash"'))).toHaveLength(0);
+  } finally {
+    historyQueries = undefined;
+    await db.auditLog.deleteMany({ where: { id: { in: branch.map(row => row.id) } } });
+  }
+});
+
+pgTest.each(['valid successor', 'invalid batch', 'invalid action seal'] as const)(
+  'HISTORY validates withdrawal evidence: %s', async scenario => {
+  const read = await historyReader();
+  const f = await fixture();
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'r3-002-fork-completion' }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const support = prepared.suggestion.candidates[0].support[0];
+  const append = historyChain(source);
+  const withdrawal = () => append({ action: 'EXPLANATION_WITHDRAWN', entity, entityId: support.explanationId,
+    companyId: f.tenant.id, userId: f.actor.id, details: JSON.stringify({ format: 1, actorId: f.actor.id,
+      reason: 'Synthetic fork completion withdrawal', explanationId: support.explanationId, baseVersionId: support.explanationVersionId,
+      bankAccountId: f.main.bank.id, withdrawnAt: source.createdAt.toISOString() }) });
+  const get = () => f.as(() => read({ emissionId: source.id }));
+  const event = (row: AuditLog) => ({ id: row.id, action: row.action, explanationId: support.explanationId,
+    baseVersionId: support.explanationVersionId, withdrawnAt: source.createdAt.toISOString() });
+  const links = Array.from({ length: 3 }, () => append());
+  const near = withdrawal();
+  await insertHistory([...links, near]);
+  const successor = historyChain(near)({ companyId: f.foreign.id });
+  await insertHistory([successor]);
+  const baseline = (await get()).lifecycle;
+  expect(baseline).toStrictEqual({ status: 'VERIFIED', events: [event(near)] });
+  if (scenario === 'valid successor') return;
+  if (scenario === 'invalid batch') {
+    const sibling = historyChain(near)();
+    await insertHistory([sibling]);
+    try {
+      expect((await get()).lifecycle).toStrictEqual({ status: 'INVALID', events: baseline.events });
+    } finally {
+      await db.auditLog.delete({ where: { id: sibling.id } });
+    }
+  } else {
+    const where = { id: near.id };
+    try {
+      const changed = await db.auditLog.update({ where, data: { action: 'OTHER' } });
+      expect(changed).toStrictEqual({ ...near, action: 'OTHER' });
+      expect((await get()).lifecycle).toStrictEqual({ status: 'INVALID', events: [] });
+    } finally {
+      await db.auditLog.update({ where, data: { action: near.action } });
+    }
+  }
+});

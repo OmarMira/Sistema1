@@ -1420,6 +1420,63 @@ pgTest('HISTORY keeps V1 receipts unchanged and reports only provably subsequent
   }
 });
 
+pgTest('HISTORY counts the union of probed and authenticated links', async () => {
+  const { countProofLinks } = await import('@/memory/economic-history');
+  for (const [probe, expected] of [[['C', 'B', 'A'], 3], [['X', 'Y', 'A'], 5]] as const) {
+    const unmatched = new Set<string>(probe);
+    expect(countProofLinks(unmatched, ['A', 'B'], 0)).toBe(2 + unmatched.size);
+    expect(countProofLinks(unmatched, ['C'], 2)).toBe(expected);
+  }
+});
+
+pgTest('HISTORY authenticates a prior correction across 5001 links within the 10000-link budget', async () => {
+  const f = await fixture();
+  const explanationId = f.histories[0].id;
+  const v1 = await db.memoryVersion.findFirstOrThrow({ where: { itemId: explanationId, versionNumber: 1 } });
+  await f.as(() => correctEconomicExplanation({ explanationId, baseVersionId: v1.id, bankAccountId: f.main.bank.id,
+    explanation: 'Synthetic distant V2', reason: 'Synthetic prior correction' }));
+  await f.as(() => authorizeSuggestionPattern({ explanationId, direction: 'debit', description }));
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'prior-budget' }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const correction = await db.auditLog.findFirstOrThrow({ where: { entity, action: 'CORRECTED', entityId: explanationId } });
+  expect(source.previousHash).toBe(correction.hash);
+  expect(prepared.suggestion.candidates.flatMap(c => c.support).some(s => s.explanationId === explanationId)).toBe(true);
+  const append = historyChain(correction);
+  const bridges = Array.from({ length: 5000 }, () => append());
+  const anchor = { ...source, previousHash: bridges[4999].hash };
+  await insertHistory(bridges);
+  await db.auditLog.update({ where: { id: source.id }, data: { previousHash: anchor.previousHash, hash: computeAuditHash(anchor) } });
+  const read = await historyReader();
+  expect((await f.as(() => read({ emissionId: source.id }))).lifecycle).toStrictEqual({ status: 'VERIFIED', events: [] });
+});
+
+pgTest('HISTORY refuses a prior correction whose ancestry path is missing a link', async () => {
+  const f = await fixture();
+  const explanationId = f.histories[0].id;
+  const v1 = await db.memoryVersion.findFirstOrThrow({ where: { itemId: explanationId, versionNumber: 1 } });
+  await f.as(() => correctEconomicExplanation({ explanationId, baseVersionId: v1.id, bankAccountId: f.main.bank.id,
+    explanation: 'Synthetic distant V2', reason: 'Synthetic prior correction' }));
+  await f.as(() => authorizeSuggestionPattern({ explanationId, direction: 'debit', description }));
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'prior-budget-gap' }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const correction = await db.auditLog.findFirstOrThrow({ where: { entity, action: 'CORRECTED', entityId: explanationId } });
+  const append = historyChain(correction);
+  const bridges = Array.from({ length: 5000 }, () => append());
+  await insertHistory(bridges);
+  const anchor = { ...source, previousHash: bridges[4999].hash };
+  await db.auditLog.update({ where: { id: source.id }, data: { previousHash: anchor.previousHash, hash: computeAuditHash(anchor) } });
+  await db.auditLog.delete({ where: { id: bridges[2500].id } });
+  const read = await historyReader();
+  try {
+    // One link is gone, so the ancestry path cannot be authenticated: the claimed
+    // prior correction stays unproven and the receipt is INVALID, never VERIFIED.
+    expect((await f.as(() => read({ emissionId: source.id }))).lifecycle).toStrictEqual({ status: 'INVALID', events: [] });
+  } finally {
+    // The chain tip is shared by every writer: restore the link for later tests.
+    await db.auditLog.create({ data: bridges[2500] });
+  }
+});
+
 pgTest('HISTORY preserves authorized V2 and excludes the proven pre-PREPARED correction', async () => {
   const read = await historyReader();
   const f = await fixture();
@@ -1805,5 +1862,26 @@ pgTest.each(['valid successor', 'invalid batch', 'invalid action seal'] as const
     } finally {
       await db.auditLog.update({ where, data: { action: near.action } });
     }
+  }
+});
+pgTest('HISTORY keeps a receipt VERIFIED with a disconnected archival root past the forward budget', async () => {
+  const read = await historyReader();
+  const f = await fixture();
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'archival-forward' }));
+  const get = () => f.as(() => read({ emissionId: prepared.id }));
+  expect((await get()).lifecycle).toStrictEqual({ status: 'VERIFIED', events: [] });
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const root = historyChain(source)({ previousHash: null, companyId: f.tenant.id, entity,
+    entityId: prepared.suggestion.candidates[0].support[0].explanationId, action: 'ARCHIVED' });
+  const archived = { ...root, hash: '0'.repeat(64) };
+  const append = historyChain(source);
+  const successors = Array.from({ length: 10001 }, () => append());
+  await insertHistory([archived, ...successors]);
+  try {
+    // The receipt's own sealed successors exceed the link budget; the archival
+    // root is disconnected and can never project a lifecycle event.
+    expect((await get()).lifecycle).toStrictEqual({ status: 'VERIFIED', events: [] });
+  } finally {
+    await db.auditLog.deleteMany({ where: { id: { in: [archived.id, ...successors.map(row => row.id)] } } });
   }
 });

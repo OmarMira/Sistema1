@@ -83,10 +83,13 @@ type LifecycleEvent =
 type Correction = z.output<typeof correctionSchema>;
 type VersionProof = Pick<MemoryVersion, 'id' | 'itemId' | 'versionNumber' | 'snapshot'>;
 type SealedRow = AuditLog & { hash: string };
+type ChainAnchor = Pick<SealedRow, 'id' | 'hash' | 'previousHash'>;
+type Proven = ChainAnchor & { action: string };
 type LifecycleStatus = 'VERIFIED' | 'INVALID' | 'INCOMPLETE';
 const correctionSnapshot = z.object({ correction: correctionSchema.omit({ format: true }) });
 const candidatePageSize = 128;
 const maxCandidates = 10_000;
+const lifecycleActions = new Set(['CORRECTED', 'EXPLANATION_WITHDRAWN', 'PERMISSION_WITHDRAWN']);
 const linkBatchSize = 256;
 const maxProofLinks = 10_000; // Per direction; the time budget is shared.
 const proofBudgetMs = 8_000;
@@ -135,13 +138,13 @@ function hasChainSeal(row: AuditLog): row is SealedRow {
 // LIMIT 2 detects ambiguity without materializing an arbitrary fan-out. The
 // backwards direction additionally requires the already-proven child to be
 // the only sealed successor of each predecessor (including batch boundaries).
-async function readChainBatch(tx: HistoryTx, anchor: SealedRow, limit: number, backward: boolean) {
+async function readChainBatch(tx: HistoryTx, anchor: ChainAnchor, limit: number, backward: boolean, includeAnchor = false) {
   const edge = backward ? Prisma.sql`a.hash = w."previousHash"` : Prisma.sql`a."previousHash" = w.hash`;
   const fork = backward ? Prisma.sql`OR EXISTS (
       SELECT 1 FROM "AuditLog" sibling WHERE sibling."previousHash" = next.hash
         AND sibling.hash IS NOT NULL AND sibling.id <> w.id
     )` : Prisma.empty;
-  const result = await tx.$queryRaw<Array<{ matches: number; id: string | null } & Omit<AuditLog, 'id'>>>`
+  const result = await tx.$queryRaw<Array<{ step: number; matches: number; id: string | null } & Omit<AuditLog, 'id'>>>`
     WITH RECURSIVE walk(step, id, hash, "previousHash", matches) AS (
       SELECT 0, ${anchor.id}::text, ${anchor.hash}::text, ${anchor.previousHash}::text, 1
       UNION ALL
@@ -153,16 +156,18 @@ async function readChainBatch(tx: HistoryTx, anchor: SealedRow, limit: number, b
       LEFT JOIN "AuditLog" next ON next.id = neighbors.ids[1] AND cardinality(neighbors.ids) = 1
       WHERE w.step < ${limit} AND w.matches = 1 ${backward ? Prisma.sql`AND w."previousHash" IS NOT NULL` : Prisma.empty}
     )
-    SELECT w.matches, a.* FROM walk w LEFT JOIN "AuditLog" a ON a.id = w.id
-    WHERE w.step > 0 ORDER BY w.step`;
+    SELECT w.step, w.matches, a.* FROM walk w LEFT JOIN "AuditLog" a ON a.id = w.id
+    WHERE w.step > 0 ${includeAnchor ? Prisma.sql`OR w.step = 0` : Prisma.empty} ORDER BY w.step`;
   const rows: SealedRow[] = [];
   let stop: 'end' | 'invalid' | undefined;
   let cursor = anchor;
-  for (const { matches, id, ...fields } of result) {
+  for (const { step, matches, id, ...fields } of result) {
     if (matches === 0 && !backward) { stop = 'end'; break; }
     if (matches !== 1 || id === null) { stop = 'invalid'; break; }
     const row = { id, ...fields };
-    if (!hasChainSeal(row) || (backward ? cursor.previousHash !== row.hash : row.previousHash !== cursor.hash)) {
+    // A seeded row is the walk's own start: only its seal can be checked here.
+    const linked = step === 0 || (backward ? cursor.previousHash === row.hash : row.previousHash === cursor.hash);
+    if (!hasChainSeal(row) || !linked) {
       stop = 'invalid';
       break;
     }
@@ -171,6 +176,12 @@ async function readChainBatch(tx: HistoryTx, anchor: SealedRow, limit: number, b
   }
   if (backward && !cursor.previousHash && !stop) stop = 'end';
   return { rows, cursor, stop };
+}
+
+/** @internal Charge authenticated rows once, including across batch boundaries. */
+export function countProofLinks(unmatched: Set<string>, ids: readonly string[], walked: number) {
+  for (const id of ids) unmatched.delete(id);
+  return walked + ids.length + unmatched.size;
 }
 
 async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRow,
@@ -262,31 +273,69 @@ async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRo
   // Keep only the pending candidate IDs and one batch of full audit rows / versions.
   // Foreign bridge rows are authenticated but never enter a receipt or event.
   let forwardLimited = false;
+  let dismissed = 0;
   for (const backward of [false, true]) {
     if (!pending.size) break;
     let remaining = maxProofLinks;
+    const unmatched = new Set<string>();
+    // The proof direction never dictates the traversal: parents are always read
+    // through the one indexed edge, and every walked link still has to pass
+    // readChainBatch's HMAC, continuity and unique-edge checks.
+    let anchor: ChainAnchor = source;
+    let stopHash: string | undefined;
+    let connected = !backward;
     if (backward) {
       if (!source.previousHash) break;
-      // Only rule OUT ancestry here. A stored path to the source's predecessor
-      // still needs readChainBatch's HMAC, unique-edge and fork checks.
-      const [probe] = await tx.$queryRaw<Array<{ reachable: boolean; visited: number }>>`
-        WITH RECURSIVE successors(hash) AS (
-          SELECT a.hash FROM "AuditLog" a WHERE a.id IN (${Prisma.join([...pending])}) AND a.hash IS NOT NULL
+      stopHash = source.previousHash;
+      // Only establish which branch holds the ancestry, plus the row the
+      // authenticated walk has to start from. No link is proven here.
+      const probe = await tx.$queryRaw<Proven[]>`
+        WITH RECURSIVE successors(id, hash, "previousHash", action) AS (
+          SELECT a.id, a.hash, a."previousHash", a.action FROM "AuditLog" a
+            WHERE a.id IN (${Prisma.join([...pending])}) AND a.hash IS NOT NULL
           UNION
-          SELECT child.hash FROM successors s JOIN "AuditLog" child ON child."previousHash" = s.hash
-          WHERE child.hash IS NOT NULL AND s.hash <> ${source.previousHash}
+          SELECT child.id, child.hash, child."previousHash", child.action
+          FROM successors s CROSS JOIN LATERAL (SELECT c.id, c.hash, c."previousHash", c.action
+            FROM "AuditLog" c WHERE c."previousHash" = s.hash AND c.hash IS NOT NULL LIMIT 2) child
+          WHERE s.hash <> ${stopHash}
         )
-        SELECT COALESCE(bool_or(hash = ${source.previousHash}), false) AS reachable, count(*)::int AS visited
-        FROM (SELECT hash FROM successors LIMIT ${remaining}) bounded`;
-      remaining -= probe.visited;
-      if (!remaining || performance.now() >= deadline) return 'INCOMPLETE';
-      if (!probe.reachable) break;
-    }
-    let anchor = source;
-    while (pending.size && remaining > 0) {
+        SELECT id, hash, "previousHash", action FROM successors LIMIT ${maxProofLinks + 1}`;
       if (performance.now() >= deadline) return 'INCOMPLETE';
-      const batch = await readChainBatch(tx, anchor, Math.min(remaining, linkBatchSize), backward);
-      const relevant = batch.rows.filter(row => {
+      if (probe.length > maxProofLinks) return 'INCOMPLETE';
+      if (!probe.some(row => row.hash === stopHash)) {
+        // The branch is provably not ancestry, and a row that can never project
+        // an event is not evidence: it must not hold the receipt pending while
+        // the walk that would have reached it stays unaffordable.
+        for (const row of probe) if (!lifecycleActions.has(row.action) && pending.delete(row.id)) dismissed++;
+        break;
+      }
+      for (const row of probe) unmatched.add(row.id);
+      // Order the proven path from the receipt's predecessor back to its oldest
+      // row; the walk is seeded there and authenticates that exact path.
+      const linked = new Map(probe.map(row => [row.hash, row] as const));
+      const path: ChainAnchor[] = [];
+      for (let hash: string | null = stopHash; hash && linked.has(hash) && path.length < maxProofLinks;) {
+        const row: Proven = linked.get(hash)!;
+        path.push(row);
+        hash = row.previousHash;
+      }
+      anchor = path[path.length - 1];
+      // Neither the receipt's predecessor nor its proven row may be ambiguous.
+      const ambiguous = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "AuditLog" WHERE "previousHash" = ${stopHash} AND hash IS NOT NULL AND id <> ${source.id}
+        UNION ALL SELECT id FROM "AuditLog" WHERE hash = ${stopHash} AND id <> ${path[0].id} LIMIT 1`;
+      if (ambiguous.length) return 'INVALID';
+    }
+    while (remaining > 0 && (pending.size || !connected)) {
+      if (performance.now() >= deadline) return 'INCOMPLETE';
+      const batch = await readChainBatch(tx, anchor, Math.min(remaining, linkBatchSize), false, backward);
+      if (backward && countProofLinks(unmatched, batch.rows.map(row => row.id), maxProofLinks - remaining) > maxProofLinks) {
+        return batch.stop === 'invalid' ? 'INVALID' : 'INCOMPLETE';
+      }
+      // Nothing past the receipt's predecessor belongs to the receipt's ancestry.
+      const reached = stopHash === undefined ? -1 : batch.rows.findIndex(row => row.hash === stopHash);
+      const walked = reached < 0 ? batch.rows : batch.rows.slice(0, reached + 1);
+      const relevant = walked.filter(row => {
         if (!pending.delete(row.id)) return false;
         return row.action === 'PERMISSION_WITHDRAWN' ? permissions.has(row.entityId!) :
           (row.action === 'EXPLANATION_WITHDRAWN' || row.action === 'CORRECTED') && versions.has(row.entityId!);
@@ -300,20 +349,21 @@ async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRo
         if (backward) preparedVersions.delete(correction(row)!.versionId);
       }
       if (batch.stop === 'invalid') return 'INVALID';
-      if (!pending.size) return 'VERIFIED';
+      if (reached >= 0) connected = true;
+      if (!pending.size && connected) return 'VERIFIED';
+      if (backward && connected) break;
       if (batch.stop === 'end') break;
       remaining -= batch.rows.length;
       anchor = batch.cursor;
     }
-    if (remaining === 0) {
-      if (backward) return 'INCOMPLETE';
-      forwardLimited = true;
-    }
+    // A backward proof that stopped before the receipt stays unproven.
+    if (!connected) return 'INCOMPLETE';
+    if (!backward && remaining === 0) forwardLimited = true;
   }
   if (performance.now() >= deadline || (pending.size && forwardLimited)) return 'INCOMPLETE';
   // A disconnected row is not evidence. A corrected version in the sealed
   // receipt, however, still needs its own pre-emission correction proof.
-  if (pending.size && preparedVersions.size) {
+  if ((pending.size || dismissed) && preparedVersions.size) {
     const missing = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT id FROM "MemoryVersion" WHERE id IN (${Prisma.join([...preparedVersions])})
         AND "versionNumber" > 1 LIMIT 1`;

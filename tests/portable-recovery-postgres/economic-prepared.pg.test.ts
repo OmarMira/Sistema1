@@ -1885,3 +1885,54 @@ pgTest('HISTORY keeps a receipt VERIFIED with a disconnected archival root past 
     await db.auditLog.deleteMany({ where: { id: { in: [archived.id, ...successors.map(row => row.id)] } } });
   }
 });
+pgTest('HISTORY stops the ancestry walk at the receipt boundary before charging beyond it', async () => {
+  const read = await historyReader();
+  const f = await fixture();
+  const explanationId = f.histories[0].id;
+  const v1 = await db.memoryVersion.findFirstOrThrow({ where: { itemId: explanationId, versionNumber: 1 } });
+  await f.as(() => correctEconomicExplanation({ explanationId, baseVersionId: v1.id, bankAccountId: f.main.bank.id,
+    explanation: 'Synthetic immediate V2', reason: 'Synthetic prior correction' }));
+  await f.as(() => authorizeSuggestionPattern({ explanationId, direction: 'debit', description }));
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'boundary-stop' }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const correction = await db.auditLog.findFirstOrThrow({ where: { entity, action: 'CORRECTED', entityId: explanationId } });
+  expect(source.previousHash).toBe(correction.hash);
+  // 256 valid successors the ancestry walk must never charge, plus a disconnected
+  // archival branch that fills the probe with 9,800 rows.
+  const append = historyChain(source);
+  const successors = Array.from({ length: 256 }, () => append());
+  const root = historyChain(source)({ previousHash: null, companyId: f.tenant.id, entity,
+    entityId: explanationId, action: 'ARCHIVED' });
+  const archived = { ...root, hash: '0'.repeat(64) };
+  const archivedChain = historyChain(archived);
+  await insertHistory([archived, ...Array.from({ length: 9798 }, () => archivedChain()), ...successors]);
+  expect((await f.as(() => read({ emissionId: source.id }))).lifecycle).toStrictEqual({ status: 'VERIFIED', events: [] });
+});
+
+pgTest('HISTORY rejects an interior path hash duplicated by a disconnected damaged row', async () => {
+  const read = await historyReader();
+  const f = await fixture();
+  const explanationId = f.histories[0].id;
+  const v1 = await db.memoryVersion.findFirstOrThrow({ where: { itemId: explanationId, versionNumber: 1 } });
+  await f.as(() => correctEconomicExplanation({ explanationId, baseVersionId: v1.id, bankAccountId: f.main.bank.id,
+    explanation: 'Synthetic interior V2', reason: 'Synthetic prior correction' }));
+  await f.as(() => authorizeSuggestionPattern({ explanationId, direction: 'debit', description }));
+  const correction = await db.auditLog.findFirstOrThrow({ where: { entity, action: 'CORRECTED', entityId: explanationId } });
+  const append = historyChain(correction);
+  const interior = append();
+  const near = append();
+  await insertHistory([interior, near]);
+  const prepared = await f.as(() => prepare({ movementId: f.target.id, retryKey: 'interior-duplicate' }));
+  const source = await db.auditLog.findUniqueOrThrow({ where: { id: prepared.id } });
+  const anchor = { ...source, previousHash: near.hash };
+  await db.auditLog.update({ where: { id: source.id }, data: { previousHash: anchor.previousHash, hash: computeAuditHash(anchor) } });
+  // A disconnected row carrying the interior bridge's stored hash and a different
+  // previousHash: the interior hash is ambiguous, so the proof cannot be VERIFIED.
+  const damaged = { ...interior, id: randomUUID(), details: null, previousHash: null };
+  await db.auditLog.create({ data: { ...damaged, hash: interior.hash } });
+  try {
+    expect((await f.as(() => read({ emissionId: source.id }))).lifecycle).toStrictEqual({ status: 'INVALID', events: [] });
+  } finally {
+    await db.auditLog.delete({ where: { id: damaged.id } });
+  }
+});

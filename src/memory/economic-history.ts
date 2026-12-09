@@ -283,6 +283,7 @@ async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRo
     // readChainBatch's HMAC, continuity and unique-edge checks.
     let anchor: ChainAnchor = source;
     let stopHash: string | undefined;
+    let needed = Infinity;
     let connected = !backward;
     if (backward) {
       if (!source.previousHash) break;
@@ -320,15 +321,21 @@ async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRo
         hash = row.previousHash;
       }
       anchor = path[path.length - 1];
-      // Neither the receipt's predecessor nor its proven row may be ambiguous.
+      // Steps left before the receipt's predecessor: the walk must stop there and
+      // never charge the receipt's own successors against the link budget.
+      needed = path.length - 1;
+      // Neither the receipt's predecessor nor any proven path row may be
+      // ambiguous: one path-scoped scan, never one lookup per link.
       const ambiguous = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT id FROM "AuditLog" WHERE "previousHash" = ${stopHash} AND hash IS NOT NULL AND id <> ${source.id}
-        UNION ALL SELECT id FROM "AuditLog" WHERE hash = ${stopHash} AND id <> ${path[0].id} LIMIT 1`;
+        UNION ALL SELECT hash AS id FROM "AuditLog"
+          WHERE hash IS NOT NULL AND hash IN (${Prisma.join(path.map(row => row.hash))})
+          GROUP BY hash HAVING count(*) > 1 LIMIT 1`;
       if (ambiguous.length) return 'INVALID';
     }
     while (remaining > 0 && (pending.size || !connected)) {
       if (performance.now() >= deadline) return 'INCOMPLETE';
-      const batch = await readChainBatch(tx, anchor, Math.min(remaining, linkBatchSize), false, backward);
+      const batch = await readChainBatch(tx, anchor, Math.min(remaining, linkBatchSize, needed), false, backward);
       if (backward && countProofLinks(unmatched, batch.rows.map(row => row.id), maxProofLinks - remaining) > maxProofLinks) {
         return batch.stop === 'invalid' ? 'INVALID' : 'INCOMPLETE';
       }
@@ -354,6 +361,7 @@ async function readLifecycle(tx: HistoryTx, prepared: Prepared, source: SealedRo
       if (backward && connected) break;
       if (batch.stop === 'end') break;
       remaining -= batch.rows.length;
+      needed -= batch.rows.length - (backward ? 1 : 0);
       anchor = batch.cursor;
     }
     // A backward proof that stopped before the receipt stays unproven.

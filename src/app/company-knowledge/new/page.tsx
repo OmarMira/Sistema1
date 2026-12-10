@@ -42,7 +42,7 @@ export default function NewEntityPage() {
     return (
       <div className="p-6 max-w-2xl">
         <h1 className="text-2xl font-bold mb-4">Proposal Created</h1>
-        <p className="text-green-600">Your entity proposal has been submitted for approval.</p>
+        <p className="text-success-text">Your entity proposal has been submitted for approval.</p>
         <a href="/company-knowledge" className="mt-4 inline-block text-blue-600 underline">Back to entities</a>
       </div>
     );

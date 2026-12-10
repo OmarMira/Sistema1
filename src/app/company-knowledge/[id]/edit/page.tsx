@@ -33,7 +33,7 @@ export default async function EditEntityPage({
   return (
     <div className="p-6 max-w-2xl">
       <h1 className="text-2xl font-bold mb-4">Edit: {entity.canonicalName}</h1>
-      <p className="text-sm text-gray-500 mb-4">Current version: {entity.version}</p>
+      <p className="text-sm text-muted-foreground mb-4">Current version: {entity.version}</p>
       <form action={`/api/company-knowledge/${id}/propose-update`} method="POST" className="space-y-4">
         <div>
           <label className="block text-sm font-medium mb-1">Canonical Name</label>
@@ -50,7 +50,7 @@ export default async function EditEntityPage({
             {RelationshipValues.map(r => <option key={r} value={r}>{r}</option>)}
           </select>
         </div>
-        <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded">Propose Update</button>
+        <button type="submit" className="px-4 py-2 bg-primary hover:bg-primary/90 text-white rounded">Propose Update</button>
       </form>
     </div>
   );

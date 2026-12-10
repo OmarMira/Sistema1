@@ -46,11 +46,11 @@ export default async function EntityDetailPage({
         <dt className="font-medium">Aliases</dt><dd>{entity.aliases?.join(', ') || '-'}</dd>
       </dl>
       <div className="flex gap-2 mb-6">
-        <a href={`/company-knowledge/${id}/edit`} className="px-3 py-1 bg-green-600 text-white rounded">Edit</a>
+        <a href={`/company-knowledge/${id}/edit`} className="px-3 py-1 bg-success hover:bg-success/90 text-white rounded">Edit</a>
       </div>
       <h2 className="text-xl font-bold mb-2">Audit Trail</h2>
       <table className="w-full border-collapse border">
-        <thead><tr className="bg-gray-100">
+        <thead><tr className="bg-muted">
           <th className="border p-2">Action</th><th className="border p-2">Version</th><th className="border p-2">User</th><th className="border p-2">Date</th><th className="border p-2">Reason</th>
         </tr></thead>
         <tbody>

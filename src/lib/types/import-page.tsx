@@ -73,15 +73,15 @@ export const CURRENCIES = [
 export const FORMAT_BADGES: { label: string; className: string }[] = [
   {
     label: 'CSV',
-    className: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+    className: 'bg-success/15 text-success-text',
   },
   {
     label: 'OFX',
-    className: 'bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300',
+    className: 'bg-primary/15 text-primary-text',
   },
   {
     label: 'QFX',
-    className: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-300',
+    className: 'bg-info/15 text-info',
   },
   {
     label: 'PDF',
@@ -102,10 +102,10 @@ export function getFileIcon(fileName: string) {
   switch (ext) {
     case 'csv':
     case 'tsv':
-      return <FileSpreadsheet className="size-8 text-emerald-500" />;
+      return <FileSpreadsheet className="size-8 text-success-text" />;
     case 'ofx':
     case 'qfx':
-      return <FileText className="size-8 text-teal-500" />;
+      return <FileText className="size-8 text-primary-text" />;
     case 'pdf':
       return <File className="size-8 text-red-500" />;
     default:
@@ -116,15 +116,15 @@ export function getFileIcon(fileName: string) {
 export function getFormatBadge(format: string) {
   const config: Record<string, { className: string; label: string }> = {
     csv: {
-      className: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+      className: 'bg-success/15 text-success-text',
       label: 'CSV',
     },
     ofx: {
-      className: 'bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-300',
+      className: 'bg-primary/15 text-primary-text',
       label: 'OFX',
     },
     qfx: {
-      className: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900/40 dark:text-cyan-300',
+      className: 'bg-info/15 text-info',
       label: 'QFX',
     },
     pdf: {

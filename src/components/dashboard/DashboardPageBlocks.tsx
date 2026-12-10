@@ -119,8 +119,8 @@ export function balanceChartConfig(t: Translate): ChartConfig {
 
 export function cashFlowChartConfig(t: Translate): ChartConfig {
   return {
-    income: { label: t('dashboard.income'), color: 'hsl(217, 91%, 60%)' },
-    expenses: { label: t('dashboard.expenses'), color: 'hsl(350, 80%, 55%)' },
+    income: { label: t('dashboard.income'), color: 'var(--chart-1)' },
+    expenses: { label: t('dashboard.expenses'), color: 'var(--app-destructive)' },
   };
 }
 
@@ -286,10 +286,10 @@ export function MonthlyTrendChartCard({ t, loading, data }: MonthlyTrendChartPro
           <CardTitle className="text-base font-bold">{t('dashboard.monthlyTrend')}</CardTitle>
           <div className="flex items-center gap-4 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
             <div className="flex items-center gap-1.5">
-              <div className="size-2 rounded-full bg-[#0071c5]" /> {t('dashboard.income')}
+              <div className="size-2 rounded-full bg-chart-1" /> {t('dashboard.income')}
             </div>
             <div className="flex items-center gap-1.5">
-              <div className="size-2 rounded-full bg-[#f43f5e]" /> {t('dashboard.expenses')}
+              <div className="size-2 rounded-full bg-destructive" /> {t('dashboard.expenses')}
             </div>
           </div>
         </CardHeader>
@@ -307,20 +307,20 @@ export function MonthlyTrendChartCard({ t, loading, data }: MonthlyTrendChartPro
                 <AreaChart data={data} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="colorIncome" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#0071c5" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="#0071c5" stopOpacity={0} />
+                      <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0} />
                     </linearGradient>
                     <linearGradient id="colorExpenses" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="#f43f5e" stopOpacity={0} />
+                      <stop offset="5%" stopColor="var(--app-destructive)" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="var(--app-destructive)" stopOpacity={0} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--muted-foreground))" strokeOpacity={0.1} />
                   <XAxis dataKey="month" tickLine={false} axisLine={false} fontSize={10} fontWeight={600} tick={{ fill: 'hsl(var(--muted-foreground))' }} dy={10} />
                   <YAxis tickLine={false} axisLine={false} fontSize={10} fontWeight={600} tick={{ fill: 'hsl(var(--muted-foreground))' }} tickFormatter={(v) => `$${(v / 1000).toFixed(0)}k`} />
                   <ChartTooltip content={<ChartTooltipContent />} />
-                  <Area type="monotone" dataKey="income" stroke="#0071c5" strokeWidth={3} fillOpacity={1} fill="url(#colorIncome)" />
-                  <Area type="monotone" dataKey="expenses" stroke="#f43f5e" strokeWidth={3} fillOpacity={1} fill="url(#colorExpenses)" />
+                  <Area type="monotone" dataKey="income" stroke="var(--chart-1)" strokeWidth={3} fillOpacity={1} fill="url(#colorIncome)" />
+                  <Area type="monotone" dataKey="expenses" stroke="var(--app-destructive)" strokeWidth={3} fillOpacity={1} fill="url(#colorExpenses)" />
                 </AreaChart>
               </ResponsiveContainer>
             </ChartContainer>

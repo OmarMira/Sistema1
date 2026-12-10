@@ -79,17 +79,17 @@ export const TYPE_CHART_COLORS = ['#0891b2', '#d97706', '#7c3aed', '#059669', '#
 export function accountTypeColor(type: string): string {
   switch (type) {
     case 'asset':
-      return 'bg-sky-100 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400';
+      return 'bg-primary/15 text-primary-text';
     case 'liability':
-      return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400';
+      return 'bg-warning/15 text-warning';
     case 'equity':
       return 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400';
     case 'revenue':
-      return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400';
+      return 'bg-success/15 text-success-text';
     case 'expense':
       return 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400';
     default:
-      return 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400';
+      return 'bg-muted text-muted-foreground';
   }
 }
 

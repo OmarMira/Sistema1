@@ -106,7 +106,7 @@ export function FinancialDashboard({ companyId }: { companyId: string }) {
             <CardTitle className="flex items-center gap-2">
               <AlertTriangle
                 aria-hidden="true"
-                className={`w-5 h-5 ${kpi.accountingEquationCheck === 'PASS' ? 'text-green-500' : 'text-red-500'}`}
+                className={`w-5 h-5 ${kpi.accountingEquationCheck === 'PASS' ? 'text-success-text' : 'text-red-500'}`}
               />{' '}
               Ecuación Contable
             </CardTitle>
@@ -128,28 +128,28 @@ export function FinancialDashboard({ companyId }: { companyId: string }) {
           <div
             className={`p-3 rounded ${alerts.pendingReconciliation > 0 ? 'bg-yellow-50' : 'bg-green-50'}`}
           >
-            <p className="text-sm text-gray-500">Conciliaciones Pendientes</p>
+            <p className="text-sm text-muted-foreground">Conciliaciones Pendientes</p>
             <p className="text-xl font-bold">{alerts.pendingReconciliation}</p>
           </div>
           <div
             className={`p-3 rounded ${alerts.unlockedPastPeriods > 0 ? 'bg-red-50' : 'bg-green-50'}`}
           >
-            <p className="text-sm text-gray-500">Períodos Pasados Abiertos</p>
+            <p className="text-sm text-muted-foreground">Períodos Pasados Abiertos</p>
             <p className="text-xl font-bold">{alerts.unlockedPastPeriods}</p>
           </div>
           <div
             className={`p-3 rounded ${alerts.draftsInLockedPeriods > 0 ? 'bg-red-50' : 'bg-green-50'}`}
           >
-            <p className="text-sm text-gray-500">Borradores en Período Cerrado</p>
+            <p className="text-sm text-muted-foreground">Borradores en Período Cerrado</p>
             <p className="text-xl font-bold">{alerts.draftsInLockedPeriods}</p>
           </div>
           <div
             className={`p-3 rounded ${alerts.status === 'HEALTHY' ? 'bg-green-50' : 'bg-yellow-50'}`}
           >
-            <p className="text-sm text-gray-500">Estado General</p>
+            <p className="text-sm text-muted-foreground">Estado General</p>
             <p className="text-xl font-bold flex items-center gap-2">
               {alerts.status === 'HEALTHY' ? (
-                <CheckCircle aria-hidden="true" className="w-5 h-5 text-green-600" />
+                <CheckCircle aria-hidden="true" className="w-5 h-5 text-success-text" />
               ) : (
                 <AlertTriangle aria-hidden="true" className="w-5 h-5 text-yellow-600" />
               )}

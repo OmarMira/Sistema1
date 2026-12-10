@@ -295,7 +295,7 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                   markerHeight="5"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#10b981" />
+                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--app-success)" />
                 </marker>
                 <marker
                   id="arrow-active"
@@ -306,7 +306,7 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                   markerHeight="5"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#f59e0b" />
+                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--app-warning)" />
                 </marker>
                 <marker
                   id="arrow-locked"
@@ -319,7 +319,7 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                 >
                   <path
                     d="M 0 1.5 L 8 5 L 0 8.5 z"
-                    fill="#3f3f46"
+                    fill="var(--app-muted-foreground)"
                     className="dark:fill-zinc-700 fill-zinc-300"
                   />
                 </marker>

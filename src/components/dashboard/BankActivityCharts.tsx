@@ -5,7 +5,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { bankCategories, cents, savedCategory, statementContext, type BankActivityData, type BankMovement } from '@/lib/dashboard/bank-activity';
 import { buildMonthlyBalances } from '@/lib/financial-dashboard-monthly';
-const colors = ['#0d9488', '#3b82f6', '#f97316', '#a855f7', '#eab308', '#64748b'];
+const colors = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--app-muted-foreground)'];
 const translations = {
   es: {
     title: 'Gráficos de la actividad bancaria',
@@ -180,9 +180,9 @@ export function BankActivityCharts({
     height: 250
   }}>{chart}</ResponsiveContainer>;
   const pie = (rows: typeof expenses) => !rows.length ? <p className="py-12 text-sm text-muted-foreground">{copy.noData}</p> : <>
-    {plot(<PieChart><Pie data={rows} dataKey="value" nameKey="name" innerRadius="48%" outerRadius="85%" isAnimationActive={false}>{rows.map((row, i) => <Cell key={row.name} fill={row.name === 'Sin asignar' ? '#64748b' : colors[i % colors.length]} />)}</Pie><Tooltip formatter={value => money(Number(value))} /></PieChart>)}
+    {plot(<PieChart><Pie data={rows} dataKey="value" nameKey="name" innerRadius="48%" outerRadius="85%" isAnimationActive={false}>{rows.map((row, i) => <Cell key={row.name} fill={row.name === 'Sin asignar' ? 'var(--app-muted-foreground)' : colors[i % colors.length]} />)}</Pie><Tooltip formatter={value => money(Number(value))} /></PieChart>)}
     <ul className="mt-3 space-y-2 text-sm">{rows.map((row, i) => <li key={row.name} className="flex flex-wrap justify-between gap-x-3 gap-y-1"><span className="min-w-0 break-words"><span aria-hidden="true" className="mr-2 inline-block size-2 rounded-full" style={{
-            backgroundColor: row.name === 'Sin asignar' ? '#64748b' : colors[i % colors.length]
+            backgroundColor: row.name === 'Sin asignar' ? 'var(--app-muted-foreground)' : colors[i % colors.length]
           }} />{category(row.name)}</span><span className="tabular-nums">{money(row.value)} · {row.percentage.toFixed(1)}%</span></li>)}</ul>
   </>;
   return <section aria-labelledby={titleId} className="space-y-4">
@@ -211,7 +211,7 @@ export function BankActivityCharts({
       {chartView === 'overview' && <ChartBox title={copy.balanceTitle} description={copy.source}>{series.some(m => m.closing !== null) ? plot(<AreaChart data={series}>{axis}<Area dataKey="closing" name={copy.balance} stroke={colors[1]} fill={colors[1]} fillOpacity={0.12} connectNulls={false} isAnimationActive={false} /></AreaChart>) : <p className="py-12 text-sm">{copy.unavailable}</p>}</ChartBox>}
       {chartView === 'categories' && <ChartBox title={copy.expenses} description={copy.categories}>{pie(expenses)}</ChartBox>}
       {chartView === 'categories' && <ChartBox title={copy.income} description={copy.categories}>{pie(income)}</ChartBox>}
-      {chartView === 'difference' && <ChartBox title={copy.net} description={copy.netHelp}>{plot(<BarChart data={series}>{axis}<ReferenceLine y={0} stroke="#94a3b8" /><Bar dataKey="net" name={copy.net} isAnimationActive={false}>{series.map(row => <Cell key={row.key} fill={row.net >= 0 ? colors[0] : colors[2]} />)}</Bar></BarChart>)}</ChartBox>}
+      {chartView === 'difference' && <ChartBox title={copy.net} description={copy.netHelp}>{plot(<BarChart data={series}>{axis}<ReferenceLine y={0} stroke="var(--app-muted-foreground)" /><Bar dataKey="net" name={copy.net} isAnimationActive={false}>{series.map(row => <Cell key={row.key} fill={row.net >= 0 ? colors[0] : colors[2]} />)}</Bar></BarChart>)}</ChartBox>}
       {chartView === 'trends' && <ChartBox title={copy.topExpense} description={copy.top}>{topExpenses.length ? plot(<BarChart data={series}>{axis}<Bar dataKey="expense0" name={category(topExpenses[0].name)} fill={colors[3]} isAnimationActive={false} /></BarChart>) : <p className="py-12 text-sm">{copy.noData}</p>}</ChartBox>}
       {chartView === 'trends' && <ChartBox title={copy.expenseTrends} description={copy.top}>{topExpenses.length ? plot(<LineChart data={series}>{axis}{topExpenses.map((row, i) => <Line key={row.name} dataKey={`expense${i}`} name={category(row.name)} stroke={colors[i]} strokeWidth={2} isAnimationActive={false} />)}</LineChart>) : <p className="py-12 text-sm">{copy.noData}</p>}</ChartBox>}
       {chartView === 'trends' && <ChartBox title={copy.incomeTrends} description={copy.top}>{topIncome.length ? plot(<LineChart data={series}>{axis}{topIncome.map((row, i) => <Line key={row.name} dataKey={`income${i}`} name={category(row.name)} stroke={colors[i]} strokeWidth={2} isAnimationActive={false} />)}</LineChart>) : <p className="py-12 text-sm">{copy.noData}</p>}</ChartBox>}

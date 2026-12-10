@@ -16,6 +16,9 @@ const state = {
   audits: [] as Array<Record<string, unknown>>,
   delivered: [] as Array<{ to: string; token: string }>,
   transport: null as unknown,
+  deliveryOutcome: 'sent',
+  checks: [] as Array<[string | null, string | undefined]>,
+  increments: [] as Array<[string | null, string | undefined]>,
 };
 
 vi.mock('@/lib/db', () => {
@@ -28,9 +31,12 @@ vi.mock('@/lib/db', () => {
       state.tokens = [];
       return { count: 0 };
     },
-    create: async ({ data }: any) => {
-      state.tokens.push({ ...data, usedAt: null });
-      return data;
+    upsert: async ({ where, create, update }: any) => {
+      const row = state.tokens.find((t) => t.userId === where.userId);
+      if (row) { Object.assign(row, update); return row; }
+      const created = { ...create, usedAt: null };
+      state.tokens.push(created);
+      return created;
     },
     findFirst: async () => null,
     updateMany: async () => ({ count: 0 }),
@@ -60,7 +66,11 @@ vi.mock('@/lib/sessions', async (importOriginal) => {
 });
 
 vi.mock('@/lib/rate-limiter', () => ({
-  authRateLimiter: { check: () => ({ success: true }), increment: () => {}, reset: () => {} },
+  authRateLimiter: {
+    check: (ip: string | null, email?: string) => { state.checks.push([ip, email]); return { success: true }; },
+    increment: (ip: string | null, email?: string) => { state.increments.push([ip, email]); },
+    reset: () => {},
+  },
 }));
 
 vi.mock('@/lib/security/client-ip', () => ({ getClientIp: () => '127.0.0.1' }));
@@ -69,7 +79,7 @@ vi.mock('@/lib/backup-recovery-mail', () => ({
   createRecoveryMailTransport: () => state.transport,
   deliverRecoveryToken: async (_t: unknown, input: { to: string; token: string }) => {
     state.delivered.push(input);
-    return 'sent';
+    return state.deliveryOutcome;
   },
 }));
 
@@ -113,6 +123,9 @@ beforeEach(() => {
   state.tokens = [];
   state.audits = [];
   state.delivered = [];
+  state.checks = [];
+  state.increments = [];
+  state.deliveryOutcome = 'sent';
   state.transport = { send: async () => {} };
 });
 
@@ -149,6 +162,23 @@ describe('identical answer for every case (S3)', () => {
     expect(state.delivered).toHaveLength(1);
     expect(state.delivered[0].to).toBe('owner@example.com');
     expect(state.tokens).toHaveLength(1);
+  });
+});
+
+describe('privacy and rate limiting', () => {
+  it('charges independent IP and normalized email buckets for a request', async () => {
+    await post(' OWNER@example.com ');
+    expect(state.checks).toEqual([['password-reset:127.0.0.1', 'password-reset:owner@example.com']]);
+    expect(state.increments).toEqual([['password-reset:127.0.0.1', 'password-reset:owner@example.com']]);
+  });
+
+  it('does not reveal eligibility when delivery fails', async () => {
+    state.deliveryOutcome = 'delivery_failed';
+    const owner = await post('owner@example.com');
+    const other = await post('nobody@example.com');
+    expect(owner.status).toBe(other.status);
+    expect(await owner.json()).toEqual(await other.json());
+    expect(state.tokens).toHaveLength(0);
   });
 });
 

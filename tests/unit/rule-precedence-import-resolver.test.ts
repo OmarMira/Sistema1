@@ -99,7 +99,7 @@ describe('resolveImportRule', () => {
         expect.any(Array),
       );
       expect(mockImportAdapter.fn).toHaveBeenCalledTimes(1);
-      expect(mockImportAdapter.fn).toHaveBeenCalledWith(m, expect.any(Array));
+      expect(mockImportAdapter.fn).toHaveBeenCalledWith(m, expect.any(Array), 'credit');
       expect(result).toEqual({ matchedRuleId: 'rule-1', glAccountId: 'gl-001' });
     });
 

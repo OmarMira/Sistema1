@@ -19,13 +19,19 @@ vi.mock('@/lib/services/apply-all-engine', () => ({
 vi.mock('@/lib/services/single-rule-apply.service', () => ({
   executeSingleRuleClassificationApply: vi.fn(async () => ({ actualMatched: 2, acquiredIds: ['t1', 't2'] })),
 }));
+const glAccountFixture = {
+  id: 'gl-1', companyId: 'c1', code: '6010', name: 'Rent Expense',
+  accountType: 'expense', normalBalance: 'debit', isActive: true,
+};
 vi.mock('@/lib/db', () => ({ db: {
   bankRule: { findFirst: m.find, update: m.update, findMany: m.findMany },
+  glAccount: { findFirst: vi.fn(async () => glAccountFixture), findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
   bankStatement: { findMany: vi.fn(async () => []) },
   bankTransaction: { findMany: vi.fn(async () => []) },
   $transaction: vi.fn(async (work: any) => work({
     $queryRaw: vi.fn(async () => []),
     bankRule: { findFirst: m.find, update: m.update },
+    glAccount: { findFirst: vi.fn(async () => glAccountFixture), findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
     bankAccount: { findFirst: vi.fn(async () => ({ id: 'Bank-A', companyId: 'c1', isActive: true })) },
   })),
 } }));

@@ -11,6 +11,7 @@ import en from '@/i18n/locales/en';
 
 const FILES = [
   'src/components/spa/BankRulesPage.tsx',
+  'src/components/learning/EntityOnboardingModal.tsx',
   'src/components/import/UncategorizedReviewDialog.tsx',
   'src/components/import/AiProposalSection.tsx',
   'src/components/import/ReclassifyDialog.tsx',

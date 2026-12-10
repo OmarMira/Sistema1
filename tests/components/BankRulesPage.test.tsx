@@ -38,11 +38,14 @@ vi.mock('@/components/spa/journal/AccountSelector', () => ({
 }));
 
 vi.mock('@/components/learning/EntityOnboardingModal', () => ({
-  EntityOnboardingModal: () => null,
-}));
-
-vi.mock('@/components/spa/settings/AIRulesGeneratorTab', () => ({
-  AIRulesGeneratorTab: () => null,
+  EntityOnboardingModal: ({ isOpen, onClose }: { isOpen: boolean; onClose?: () => void }) =>
+    isOpen ? (
+      <div data-testid="entity-onboarding-modal">
+        <button type="button" data-testid="close-entity-onboarding-modal" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    ) : null,
 }));
 
 const mockFetch = vi.fn();
@@ -574,6 +577,126 @@ describe('BankRulesPage', () => {
       await waitFor(() => {
         expect(toast.error).toHaveBeenCalledWith('bankRules.errors.applyAllFailed');
       });
+    });
+  });
+
+  describe('unified review movements entry', () => {
+    it('exposes only the unified Revisar movimientos button and removes old dual entries', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      const reviewButtons = screen.getAllByTestId('review-movements-btn');
+      expect(reviewButtons).toHaveLength(1);
+      expect(reviewButtons[0]).toHaveTextContent('bankRules.reviewMovements');
+
+      expect(screen.queryByRole('button', { name: 'bankRules.aiActions' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'learning.classifyEntities' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'settings.aiRuleGenerator' })).not.toBeInTheDocument();
+      expect(screen.queryByText('bankRules.aiActions')).not.toBeInTheDocument();
+      expect(screen.queryByText('learning.classifyEntities')).not.toBeInTheDocument();
+      expect(screen.queryByText('settings.aiRuleGenerator')).not.toBeInTheDocument();
+    });
+
+    it('opens the unified review modal and refreshes rules when closed', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      const fetchMock = global.fetch as ReturnType<typeof vi.fn>;
+      const initialRuleFetches = fetchMock.mock.calls.filter(
+        ([url, init]) => String(url).includes('/api/bank-rules') && (!init?.method || init.method === 'GET'),
+      ).length;
+
+      await userEvent.click(screen.getByTestId('review-movements-btn'));
+      await waitFor(() => expect(screen.getByTestId('entity-onboarding-modal')).toBeInTheDocument());
+
+      await userEvent.click(screen.getByTestId('close-entity-onboarding-modal'));
+      await waitFor(() => expect(screen.queryByTestId('entity-onboarding-modal')).not.toBeInTheDocument());
+
+      await waitFor(() => {
+        const afterCloseRuleFetches = fetchMock.mock.calls.filter(
+          ([url, init]) => String(url).includes('/api/bank-rules') && (!init?.method || init.method === 'GET'),
+        ).length;
+        expect(afterCloseRuleFetches).toBeGreaterThan(initialRuleFetches);
+      });
+    });
+  });
+
+  describe('Fase 3 — activation is explicit and separate from applying to history', () => {
+    async function openEditModalFor(ruleName: string) {
+      const user = userEvent.setup();
+      const row = screen.getByText(ruleName).closest('tr');
+      if (!row) throw new Error('row not found');
+      await user.dblClick(row as HTMLElement);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+      return screen.getByRole('dialog');
+    }
+
+    it('(a) cancelling the activation confirmation writes nothing: the draft stays inactive', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Uber rides')).toBeInTheDocument());
+
+      const dialog = await openEditModalFor('Uber rides');
+      const user = userEvent.setup();
+      // Draft is inactive; the user flips the status switch and saves.
+      await user.click(within(dialog).getByRole('switch'));
+      await user.click(within(dialog).getByText('common.save'));
+
+      // An explicit confirmation step appears BEFORE any write.
+      const confirm = await screen.findByTestId('activate-rule-confirm');
+      await user.click(within(confirm).getByText('common.cancel'));
+
+      // Nothing was written: no PUT for the draft, no apply/activate/movement calls.
+      const putCalls = mockFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes('/api/bank-rules/r2') && (init as RequestInit | undefined)?.method === 'PUT',
+      );
+      expect(putCalls).toHaveLength(0);
+      const writeCalls = mockFetch.mock.calls.filter(([url]) =>
+        /apply|activate|transactions/.test(String(url)),
+      );
+      expect(writeCalls).toHaveLength(0);
+    });
+
+    it('(b) Activar only flips the draft to active — no movement or history writes', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Uber rides')).toBeInTheDocument());
+
+      const dialog = await openEditModalFor('Uber rides');
+      const user = userEvent.setup();
+      await user.click(within(dialog).getByRole('switch'));
+      await user.click(within(dialog).getByText('common.save'));
+      const confirm = await screen.findByTestId('activate-rule-confirm');
+
+      // Plain language: what the rule will do and on which account,
+      // plus the note that applying to history is a separate step.
+      expect(within(confirm).getByText('Uber rides')).toBeInTheDocument();
+      expect(within(confirm).getByText(/'UBER'/)).toBeInTheDocument();
+      expect(within(confirm).getByText('6100')).toBeInTheDocument();
+      expect(within(confirm).getByText('learning.ruleConsequence')).toBeInTheDocument();
+
+      await user.click(within(confirm).getByRole('button', { name: 'accounts.activate' }));
+
+      await waitFor(() => {
+        const put = mockFetch.mock.calls.find(
+          ([url, init]) =>
+            String(url).endsWith('/api/bank-rules/r2') && (init as RequestInit | undefined)?.method === 'PUT',
+        );
+        expect(put).toBeDefined();
+        expect(JSON.parse((put![1] as RequestInit).body as string)).toMatchObject({
+          isActive: true,
+          companyId: 'test-company',
+        });
+      });
+
+      // Activation only: no request touches movements or history application.
+      const historyCalls = mockFetch.mock.calls.filter(([url]) =>
+        /apply|activate|apply-preview|transactions/.test(String(url)),
+      );
+      expect(historyCalls).toHaveLength(0);
     });
   });
 });

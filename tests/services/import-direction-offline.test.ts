@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MemoryAdapter } from '@/memory/adapter';
 
 const m = vi.hoisted(() => ({
-  entities: vi.fn(), items: vi.fn(), insert: vi.fn(), rule: vi.fn(), evidence: vi.fn(),
+  entities: vi.fn(), items: vi.fn(), insert: vi.fn(), rule: vi.fn(), consult: vi.fn(), evidence: vi.fn(),
   journal: vi.fn(), trace: vi.fn(), approval: vi.fn(), parse: vi.fn(), shadow: vi.fn(),
   statement: vi.fn(), audit: vi.fn(), readTransactions: vi.fn(), fetch: vi.fn(),
 }));
@@ -25,7 +25,10 @@ vi.mock('@/lib/ofx-parser', () => ({ parseOFX: m.parse }));
 vi.mock('@/lib/pdf-processor', () => ({ parsePDFAsync: vi.fn() }));
 vi.mock('@/lib/services/bank-profile-proposal.service', () => ({ createBankProfileProposal: vi.fn(), resolveApprovedBankProfile: vi.fn() }));
 vi.mock('@/lib/services/journal-entry.service', () => ({ JournalEntryService: { createFromBankTransaction: m.journal, recalculateBalance: vi.fn() } }));
-vi.mock('@/lib/services/rule-precedence-import-resolver', () => ({ resolveImportRule: m.rule }));
+vi.mock('@/lib/services/rule-precedence-import-resolver', () => ({
+  resolveImportRule: m.rule,
+  consultActiveImportRule: m.consult,
+}));
 vi.mock('@/lib/final-decision-trace', () => ({ recordFinalDecisionTrace: m.trace }));
 vi.mock('@/lib/audit', () => ({ createAuditLogWithRetry: vi.fn() }));
 vi.mock('@/lib/fiscal-period-guard', () => ({ assertActiveFiscalPeriod: vi.fn() }));
@@ -44,11 +47,13 @@ const fallback = { source: 'rule_engine', glAccountId: 'fallback-gl', matchedRul
 const ke = (glAccountId: string) => ({ source: 'ke', glAccountId, matchedRuleId: null });
 const error = { source: 'ke_error', glAccountId: null, matchedRuleId: null };
 const item = (direction: unknown, glAccountId: string, confidence = 'certain') => ({
-  id: glAccountId, status: 'active', confidence,
-  content: JSON.stringify({ entityId: 'entity', direction, glAccountId }),
+  id: glAccountId, status: 'active', confidence, sourceAuthor: 'human', sourceName: 'correction',
+  content: JSON.stringify({ entityId: 'entity', direction, glAccountId, source: 'user_correction' }),
 });
 const pattern = (direction: string, glAccountId: string, confidence = 'certain') => ({
   ...item(direction, glAccountId, confidence),
+  sourceAuthor: 'human',
+  sourceName: 'pattern_authorization',
   content: JSON.stringify({ companyId: 'company', entityId: 'entity', direction, glAccountId,
     segments: [{ kind: 'stable', value: 'synthetic' }], observationIds: ['observation'],
     sourceCandidateId: 'candidate', authorizedBy: 'human', authorizedAt: '2026-01-01T00:00:00Z' }),
@@ -74,6 +79,13 @@ beforeEach(() => {
   adapter = { getByType: read, record: mutate, update: mutate, updateConfidence: mutate } as unknown as MemoryAdapter;
   rule = vi.fn().mockResolvedValue({ glAccountId: 'fallback-gl', matchedRuleId: 'rule' });
   m.rule.mockResolvedValue({ glAccountId: null, matchedRuleId: null });
+  m.consult.mockResolvedValue({
+    engineMode: 'v2',
+    status: 'no_match',
+    matchedRuleId: null,
+    glAccountId: null,
+    evidence: { candidateRuleIds: [], reason: 'no_match' },
+  });
   m.items.mockResolvedValue([]);
   m.statement.mockResolvedValue({ id: 'statement' });
   m.readTransactions.mockResolvedValue([]);
@@ -114,15 +126,15 @@ describe('direction-scoped import classification', () => {
     expect(mutate).not.toHaveBeenCalled();
     expect(m.fetch).not.toHaveBeenCalled();
   });
-  it.each(['certain', 'tentative', 'uncertain'])('preserves exact confidence %s precedence', async (confidence) => {
+  it.each(['certain', 'tentative', 'uncertain'])('preserves exact confidence %s authority boundary', async (confidence) => {
     seed([item('debit', 'exact-gl', confidence)], [pattern('debit', 'pattern-gl')]);
-    expect(await decide('debit')).toEqual(confidence === 'uncertain' ? fallback : ke('exact-gl'));
+    expect(await decide('debit')).toEqual(confidence === 'certain' ? ke('exact-gl') : fallback);
     expect(read).toHaveBeenCalledTimes(1);
-    expect(rule).toHaveBeenCalledTimes(confidence === 'uncertain' ? 1 : 0);
+    expect(rule).toHaveBeenCalledTimes(confidence === 'certain' ? 0 : 1);
   });
-  it.each(['certain', 'tentative', 'uncertain'])('preserves structural confidence %s precedence', async (confidence) => {
+  it.each(['certain', 'tentative', 'uncertain'])('preserves structural confidence %s authority boundary', async (confidence) => {
     seed([], [pattern('debit', 'pattern-gl', confidence)]);
-    expect(await decide('debit')).toEqual(confidence === 'uncertain' ? fallback : ke('pattern-gl'));
+    expect(await decide('debit')).toEqual(confidence === 'certain' ? ke('pattern-gl') : fallback);
   });
   it.each(['identity', 'lookup', 'ambiguous', 'structural'])('preserves known-direction %s errors without fallback', async (failure) => {
     seed(failure === 'ambiguous' ? [item('debit', 'a'), item('debit', 'b')] : [], failure === 'structural' ? [{ status: 'active', content: '{' }] : []);
@@ -145,6 +157,7 @@ describe('production import path (synthetic transaction mocks, not PostgreSQL)',
     expect(result).toMatchObject({ transactionCount: 1, autoCategorizedCount: 0 });
     expect(result).not.toHaveProperty('rejectedRows');
     expect(m.insert.mock.calls[0][0].data[0]).toMatchObject({ amount, glAccountId: amount < 0 ? 'debit-gl' : 'credit-gl', matchedRuleId: null });
+    expect(m.consult).toHaveBeenCalledOnce();
     expect(m.rule).not.toHaveBeenCalled();
     expect(m.evidence).not.toHaveBeenCalled();
   });

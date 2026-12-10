@@ -27,67 +27,66 @@ function rule(overrides: Partial<AdapterRule> & { id: string }): AdapterRule {
 }
 
 describe('importAdapter', () => {
-  it('returns matchedRuleId and glAccountId from winner when rule is found', () => {
+  it('returns matchedRuleId and legacy glAccountId from winner when rule has no bifurcated fields', () => {
     const rules = [rule({ id: 'r1', glAccountId: 'gl-001' })];
     const m = match({ winner: { ruleId: 'r1', ruleName: 'Test' } });
 
-    const result = importAdapter(m, rules);
+    const result = importAdapter(m, rules, 'debit');
 
     expect(result).toEqual({ matchedRuleId: 'r1', glAccountId: 'gl-001' });
   });
 
-  it('falls back to debitGlAccountId when glAccountId is null', () => {
+  it('resolves debitGlAccountId for debit movement when glAccountId is null', () => {
     const rules = [rule({ id: 'r1', glAccountId: null, debitGlAccountId: 'debit-gl' })];
     const m = match({ winner: { ruleId: 'r1', ruleName: 'Test' } });
 
-    const result = importAdapter(m, rules);
-
-    expect(result).toEqual({ matchedRuleId: 'r1', glAccountId: 'debit-gl' });
+    expect(importAdapter(m, rules, 'debit')).toEqual({ matchedRuleId: 'r1', glAccountId: 'debit-gl' });
+    expect(importAdapter(m, rules, 'credit')).toEqual({ matchedRuleId: null, glAccountId: null });
   });
 
-  it('falls back to creditGlAccountId when glAccountId and debitGlAccountId are null', () => {
+  it('resolves creditGlAccountId for credit movement when glAccountId and debitGlAccountId are null', () => {
     const rules = [rule({ id: 'r1', glAccountId: null, debitGlAccountId: null, creditGlAccountId: 'credit-gl' })];
     const m = match({ winner: { ruleId: 'r1', ruleName: 'Test' } });
 
-    const result = importAdapter(m, rules);
-
-    expect(result).toEqual({ matchedRuleId: 'r1', glAccountId: 'credit-gl' });
+    expect(importAdapter(m, rules, 'credit')).toEqual({ matchedRuleId: 'r1', glAccountId: 'credit-gl' });
+    expect(importAdapter(m, rules, 'debit')).toEqual({ matchedRuleId: null, glAccountId: null });
   });
 
-  it('returns null glAccountId when all gl account fields are null', () => {
+  it('fails closed (null matchedRuleId and glAccountId) when all gl account fields are null or direction is omitted', () => {
     const rules = [rule({ id: 'r1', glAccountId: null, debitGlAccountId: null, creditGlAccountId: null })];
     const m = match({ winner: { ruleId: 'r1', ruleName: 'Test' } });
 
-    const result = importAdapter(m, rules);
-
-    expect(result).toEqual({ matchedRuleId: 'r1', glAccountId: null });
+    expect(importAdapter(m, rules, 'debit')).toEqual({ matchedRuleId: null, glAccountId: null });
+    expect(importAdapter(m, [rule({ id: 'r1', glAccountId: 'gl-001' })])).toEqual({
+      matchedRuleId: null,
+      glAccountId: null,
+    });
   });
 
   it('returns null/null when there is no winner', () => {
     const rules = [rule({ id: 'r1', glAccountId: 'gl-001' })];
     const m = match({ winner: undefined });
 
-    const result = importAdapter(m, rules);
+    const result = importAdapter(m, rules, 'debit');
 
     expect(result).toEqual({ matchedRuleId: null, glAccountId: null });
   });
 
-  it('returns null glAccountId when winner rule is not in the rules array', () => {
+  it('returns null/null when winner rule is not in the rules array', () => {
     const rules = [rule({ id: 'r1', glAccountId: 'gl-001' })];
     const m = match({ winner: { ruleId: 'r2', ruleName: 'Missing' } });
 
-    const result = importAdapter(m, rules);
+    const result = importAdapter(m, rules, 'debit');
 
-    expect(result).toEqual({ matchedRuleId: 'r2', glAccountId: null });
+    expect(result).toEqual({ matchedRuleId: null, glAccountId: null });
   });
 
-  it('prioritizes glAccountId over debitGlAccountId and creditGlAccountId', () => {
+  it('uses directional debitGlAccountId / creditGlAccountId over legacy glAccountId for both directions', () => {
     const rules = [rule({ id: 'r1', glAccountId: 'gl-001', debitGlAccountId: 'debit-gl', creditGlAccountId: 'credit-gl' })];
     const m = match({ winner: { ruleId: 'r1', ruleName: 'Test' } });
 
-    const result = importAdapter(m, rules);
-
-    expect(result).toEqual({ matchedRuleId: 'r1', glAccountId: 'gl-001' });
+    expect(importAdapter(m, rules, 'debit')).toEqual({ matchedRuleId: 'r1', glAccountId: 'debit-gl' });
+    expect(importAdapter(m, rules, 'credit')).toEqual({ matchedRuleId: 'r1', glAccountId: 'credit-gl' });
   });
 });
 

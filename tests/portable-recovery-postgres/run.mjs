@@ -23,6 +23,8 @@
  * the child environment), no credentials, no backups, no SMTP/relay.
  *
  * Usage: node tests/portable-recovery-postgres/run.mjs
+ * Optional: PORTABLE_RECOVERY_PG_TEST=<file>.pg.test.ts runs exactly one
+ * existing test file from this directory instead of the default discovery.
  * Exit: 0 green, 1 red, 2 unavailable (Docker or the local image is missing).
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -38,6 +40,33 @@ const root = path.resolve(here, '..', '..');
 const IMAGE = 'postgres:16-alpine';
 const DATABASE = 'accountexpress_bootstraptest';
 const SCOPE = 'portable-recovery-t15';
+const PG_TEST_SUFFIX = '.pg.test.ts';
+
+/** Quote a caller-controlled value for an error without echoing it verbatim. */
+function quoteForError(value) {
+  const text = String(value);
+  const clipped = text.length > 60 ? `${text.slice(0, 60)}...` : text;
+  return JSON.stringify(clipped)
+    .replace(/[\u007f-\u009f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
+/**
+ * Resolve PORTABLE_RECOVERY_PG_TEST to one authorized test file name.
+ * - undefined -> null: no filter argument, default discovery stays identical.
+ * - a plain existing `<suffix>` file name in `dir` -> that name.
+ * - anything else throws (no separators, no `..`, no escapes, must exist).
+ */
+function parsePgTestSelection(value, dir) {
+  if (value === undefined) return null;
+  const reject = () => new Error('Unsupported PORTABLE_RECOVERY_PG_TEST selection '
+    + `${quoteForError(value)}: expected one existing *${PG_TEST_SUFFIX} file name`);
+  const name = String(value).trim();
+  if (name === '' || name.includes('/') || name.includes('\\') || name.includes('..')) throw reject();
+  if (!name.endsWith(PG_TEST_SUFFIX) || name.length === PG_TEST_SUFFIX.length) throw reject();
+  const full = path.resolve(dir, name);
+  if (path.dirname(full) !== path.resolve(dir) || !fs.existsSync(full) || !fs.statSync(full).isFile()) throw reject();
+  return name;
+}
 
 function localDockerHost(value = process.env.DOCKER_HOST) {
   const host = value || (process.platform === 'win32'
@@ -183,9 +212,14 @@ async function main() {
     };
     console.log(`PORTABLE_RECOVERY_PG_DATA_DIR ${dataDir}`);
 
+    // Optional single-file selection: unset keeps the default discovery (all
+    // *.pg.test.ts) byte-identical, while a set value must name exactly one
+    // existing test file in this directory.
+    const selection = parsePgTestSelection(process.env.PORTABLE_RECOVERY_PG_TEST, here);
     const child = spawn(process.execPath, [
       path.join(root, 'node_modules', 'vitest', 'vitest.mjs'),
       'run', '--config', path.join(here, 'vitest.config.mts'),
+      ...(selection ? [`tests/portable-recovery-postgres/${selection}`] : []),
     ], { cwd: root, env, stdio: 'inherit', windowsHide: true });
     const code = await new Promise((resolve, reject) => {
       child.on('error', reject);

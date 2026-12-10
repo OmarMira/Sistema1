@@ -1,0 +1,36 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { rememberEconomicMeaning } from '@/memory/economic-remember';
+import { authorizedScope, economicCandidateId } from '@/memory/economic-delivered';
+import { db } from '@/lib/db';
+import { readVerifiedEconomicPresentation } from '@/memory/economic-presented';
+import { receiptSchema } from '@/memory/economic-prepared';
+import { MemoryAdapter } from '@/memory/adapter';
+import { createAuditLogWithRetry } from '@/lib/audit';
+vi.mock('@/lib/db', () => ({ db: { $transaction: vi.fn() } }));
+vi.mock('@/lib/audit', () => ({ createAuditLogWithRetry: vi.fn() }));
+vi.mock('@/memory/economic-presented', () => ({ readVerifiedEconomicPresentation: vi.fn() }));
+vi.mock('@/memory/economic-delivered', async orig => ({ ...(await orig<typeof import('@/memory/economic-delivered')>()), authorizedScope: vi.fn() }));
+const emissionId = `economic-suggestion-prepared:v1:${'1'.repeat(64)}`;
+const input = { companyId:'c', bankAccountId:'a', movementId:'m', emissionId, candidateId:economicCandidateId(emissionId,0), includedIds:['m'], excludedIds:['x'], idempotencyKey:'k' };
+const scope = { companyId:'c', actorId:'u', recipientId:'u' };
+const tx = { $executeRaw:vi.fn(), $queryRaw:vi.fn(), auditLog:{findUnique:vi.fn()} };
+const record = vi.spyOn(MemoryAdapter.prototype,'record');
+beforeEach(() => { vi.resetAllMocks(); vi.mocked(authorizedScope).mockResolvedValue(scope);
+ vi.mocked(db.$transaction).mockImplementation(async (fn:any)=>fn(tx));
+ vi.mocked(readVerifiedEconomicPresentation).mockResolvedValue({candidateIds:[input.candidateId]} as any);
+ tx.auditLog.findUnique.mockResolvedValueOnce({details:'{}'}).mockResolvedValue(null);
+ vi.spyOn(receiptSchema,'parse').mockReturnValue({ ...scope, movementId:'m', suggestion:{movement:{bankAccountId:'a',transactionId:'m'},candidates:[{explanation:'original'}]} } as any);
+ tx.$queryRaw.mockResolvedValue(['m','x'].map(id=>({id,statementId:'s',currency:'USD',description:id,date:new Date(0),amount:'1',direction:'credit'})));
+ record.mockResolvedValue({id:'knowledge'} as any);
+});
+it('stores only the included database evidence and records the authorization in the same transaction',async()=>{
+ await expect(rememberEconomicMeaning(input)).resolves.toEqual({knowledgeId:'knowledge'});
+ expect(record).toHaveBeenCalledTimes(1); const fact=record.mock.calls[0][0]; expect(fact.type).toBe('economic_explanation');
+ const content=JSON.parse(fact.content); expect(content.explanation).toBe('original'); expect(content.evidence.map((x:any)=>x.transactionId)).toEqual(['m']);
+ expect(createAuditLogWithRetry).toHaveBeenCalledWith(expect.objectContaining({entityId:'knowledge'}),tx,1);
+});
+it.each([{includedIds:['x']},{excludedIds:['m']},{includedIds:['m','m']},{explanation:'altered'},{companyId:'another'}])('rejects invalid decision %j',async patch=>{
+ await expect(rememberEconomicMeaning({...input,...patch})).rejects.toThrow();expect(record).not.toHaveBeenCalled();
+});
+it('rejects an unpresented alternative',async()=>{vi.mocked(readVerifiedEconomicPresentation).mockResolvedValue(null);await expect(rememberEconomicMeaning(input)).rejects.toThrow();expect(record).not.toHaveBeenCalled();});
+it('rejects a missing scoped movement even if excluded',async()=>{tx.$queryRaw.mockResolvedValue([{id:'m'}]);await expect(rememberEconomicMeaning(input)).rejects.toThrow();expect(record).not.toHaveBeenCalled();});

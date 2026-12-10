@@ -18,21 +18,25 @@ const state = {
 vi.mock('@/lib/db', () => {
   const user = {
     findUnique: async ({ where }: any) => state.users.find((u) => u.email === where.email) ?? null,
-    update: async ({ where, data }: any) => {
-      const row = state.users.find((u) => u.id === where.id);
-      if (row) Object.assign(row, data);
-      return row;
+    updateMany: async ({ where, data }: any) => {
+      const row = state.users.find((u) => u.id === where.id && u.isActive && u.platformRole === 'super_admin' && u.emailVerifiedAt);
+      if (!row) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
     },
   };
   const passwordResetToken = {
     deleteMany: async ({ where }: any) => {
       const before = state.tokens.length;
-      state.tokens = state.tokens.filter((t) => t.userId !== where.userId);
+      state.tokens = state.tokens.filter((t) => t.userId !== where.userId || (where.tokenHash && t.tokenHash !== where.tokenHash));
       return { count: before - state.tokens.length };
     },
-    create: async ({ data }: any) => {
-      state.tokens.push({ ...data, usedAt: null });
-      return data;
+    upsert: async ({ where, create, update }: any) => {
+      const row = state.tokens.find((t) => t.userId === where.userId);
+      if (row) { Object.assign(row, update); return row; }
+      const created = { ...create, usedAt: null };
+      state.tokens.push(created);
+      return created;
     },
     findFirst: async ({ where }: any) => {
       const now = new Date();
@@ -68,7 +72,7 @@ vi.mock('@/lib/audit', () => ({
   },
 }));
 
-const { issueResetToken, findUsableResetToken, consumeResetToken, isWellFormedToken } = await import(
+const { issueResetToken, findUsableResetToken, consumeResetToken, discardResetToken, isWellFormedToken } = await import(
   '@/lib/password-reset'
 );
 
@@ -128,6 +132,13 @@ describe('single outstanding token (S5)', () => {
     expect(await findUsableResetToken(second!.token)).not.toBeNull();
   });
 
+  it('does not discard a newer token when an older delivery fails', async () => {
+    const first = await issueResetToken('owner@example.com');
+    const second = await issueResetToken('owner@example.com');
+    await discardResetToken(OWNER.id, first!.token);
+    expect(await findUsableResetToken(second!.token)).not.toBeNull();
+  });
+
   it('refuses a malformed token without touching storage', async () => {
     expect(isWellFormedToken('short')).toBe(false);
     expect(await findUsableResetToken('short')).toBeNull();
@@ -158,5 +169,13 @@ describe('single use and session closure (S6, S7)', () => {
     const issued = await issueResetToken('owner@example.com');
     state.tokens[0].expiresAt = new Date(Date.now() - 1000);
     expect(await consumeResetToken(issued!.token, 'hash')).toBeNull();
+  });
+
+  it('refuses a token if the account is no longer an eligible superadministrator', async () => {
+    const issued = await issueResetToken('owner@example.com');
+    state.users[0].platformRole = 'user';
+    expect(await consumeResetToken(issued!.token, 'new-hash')).toBeNull();
+    expect(state.users[0].passwordHash).toBeUndefined();
+    expect(state.sessions).toHaveLength(0);
   });
 });

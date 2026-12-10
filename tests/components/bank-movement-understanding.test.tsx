@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { EconomicMovementPanel } from '@/components/spa/banks/EconomicMovementPanel';
 import { BankDetailView } from '@/components/spa/banks/BankDetailView';
 import { BanksPage } from '@/components/spa/BanksPage';
 import { useAuthStore } from '@/store/auth-store';
@@ -93,6 +94,93 @@ it('delivers exactly what was received and presents only the selected visible al
   expect(screen.getByText(/Evidencia real/)).toBeVisible();
 });
 
+it('confirms only the last explicit choice locally after presentation and forgets it on close', async () => {
+  const receipt = prepared();
+  const present = deferred();
+  fetchMock.mockResolvedValueOnce(json(receipt)).mockResolvedValueOnce(ok('DELIVERED', receipt.candidateIds))
+    .mockReturnValueOnce(present.promise).mockResolvedValueOnce(json(receipt))
+    .mockResolvedValueOnce(ok('DELIVERED', receipt.candidateIds)).mockResolvedValueOnce(ok('PRESENTED', receipt.candidateIds));
+  render(<BankDetailView {...detail} />);
+  open();
+  fireEvent.click(await screen.findByRole('button', { name: 'Mostrar todas las alternativas' }));
+  const confirm = screen.getByRole('button', { name: 'Confirmar significado' });
+  expect(confirm).toBeDisabled();
+  await act(async () => present.resolve(ok('PRESENTED', receipt.candidateIds)));
+  expect(confirm).toBeDisabled();
+  fireEvent.click(screen.getByRole('radio', { name: 'Primera explicación' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Segunda explicación' }));
+  fireEvent.click(confirm);
+  expect(screen.getByRole('status')).toHaveTextContent('Significado confirmado: Segunda explicación');
+  expect(confirm).toBeDisabled();
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  click('Cerrar explicación');
+  open();
+  fireEvent.click(await screen.findByRole('button', { name: 'Mostrar todas las alternativas' }));
+  await waitFor(() => expect(screen.getByRole('radio', { name: 'Segunda explicación' })).toBeEnabled());
+  expect(screen.getByRole('radio', { name: 'Segunda explicación' })).not.toBeChecked();
+  expect(screen.getByRole('button', { name: 'Confirmar significado' })).toBeDisabled();
+  expect(screen.queryByText(/Significado confirmado:/)).not.toBeInTheDocument();
+  expect(fetchMock).toHaveBeenCalledTimes(6);
+});
+
+it.each([
+  ['missing original', [second]], ['duplicate original', [tx, tx]],
+  ['duplicate other', [tx, second, second]], ['blank id', [tx, { ...second, id: '  ' }]],
+] as const)('blocks confirmation for invalid movement list: %s', async (_, transactions) => {
+  fetchMock.mockResolvedValueOnce(json(prepared('exact_match'))).mockResolvedValueOnce(ok('DELIVERED', ['z-first']))
+    .mockResolvedValueOnce(ok('PRESENTED', ['z-first']));
+  render(<EconomicMovementPanel companyId={companyId} accountId={account.id} movementId={tx.id}
+    retryKey="retry" transactions={transactions} onClose={vi.fn()} />);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  fireEvent.click(screen.getByRole('radio', { name: 'Primera explicación' }));
+  const confirm = screen.getByRole('button', { name: 'Confirmar significado' });
+  expect(confirm).toBeDisabled();
+  fireEvent.click(confirm);
+  expect(screen.getByRole('alert')).toHaveTextContent(/lista de movimientos/i);
+  expect(screen.queryByText(/Significado confirmado:/)).not.toBeInTheDocument();
+  expect(requests().map(call => call.url)).toEqual(['prepared', 'delivered', 'presented'].map(url));
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+
+it.each(['close', 'account', 'company'])('keeps an exact manual partition until %s changes the panel scope', async reset => {
+  const third = { ...second, id: 'tx-3', description: 'Movimiento tres' };
+  const props = { ...detail, transactions: [tx, second, third] };
+  function receipts() {
+    fetchMock.mockResolvedValueOnce(json(prepared('exact_match'))).mockResolvedValueOnce(ok('DELIVERED', ['z-first']))
+      .mockResolvedValueOnce(ok('PRESENTED', ['z-first']));
+  }
+  receipts();
+  const view = render(<BankDetailView {...props} />);
+  open();
+  const box = (id: string) => screen.getByRole('checkbox', { name: new RegExp(id) });
+  await waitFor(() => expect(box(second.id)).toBeEnabled());
+  expect(box(tx.id)).toBeChecked();
+  expect(box(tx.id)).toBeDisabled();
+  expect(box(second.id)).not.toBeChecked();
+  fireEvent.click(box(second.id));
+  fireEvent.click(box(third.id));
+  fireEvent.click(box(third.id));
+  expect(screen.getByText('Incluidos: 2')).toBeVisible();
+  fireEvent.click(screen.getByRole('radio', { name: 'Primera explicación' }));
+  click('Confirmar significado');
+  expect(screen.getByRole('status')).toHaveTextContent('Incluidos: tx-1, tx-2');
+  expect(screen.getByRole('status')).toHaveTextContent(/Incluidos: tx-1, tx-2\s*Excluidos: tx-3$/);
+  expect(box(second.id)).toBeDisabled();
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  if (reset === 'close') click('Cerrar explicación');
+  else {
+    const nextAccount = reset === 'account' ? { ...account, id: 'other' } : { ...account, companyId: 'other' };
+    view.rerender(<BankDetailView {...props} account={nextAccount} economicCompanyId={nextAccount.companyId} />);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    view.rerender(<BankDetailView {...props} />);
+  }
+  receipts(); open();
+  await waitFor(() => expect(box(second.id)).toBeEnabled());
+  expect(box(second.id)).not.toBeChecked();
+  expect(screen.getByText('Incluidos: 1')).toBeVisible();
+  expect(fetchMock).toHaveBeenCalledTimes(6);
+});
+
 it('retries the exact stage and payload after network failures, without presenting before delivery', async () => {
   fetchMock.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(json(prepared('exact_match')))
     .mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(ok('DELIVERED', ['z-first']))
@@ -108,6 +196,8 @@ it('retries the exact stage and payload after network failures, without presenti
   click('Reintentar');
   await screen.findByRole('button', { name: 'Reintentar' });
   expect(screen.getByText('Primera explicación')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Confirmar significado' })).toBeDisabled();
+  expect(screen.getByRole('radio', { name: 'Primera explicación' })).toBeDisabled();
   click('Reintentar');
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Reintentar' })).not.toBeInTheDocument());
   const [prep] = requests();

@@ -130,9 +130,9 @@ describe('KE_HIT skips rule engine (real function)', () => {
     mockMemFindMany.mockImplementation(async (args?: { where?: { companyId?: string; type?: string } }) => {
       if (args?.where?.companyId === 'company_1' && args?.where?.type === 'classification') {
         return [{
-          id: 'mem_1', content: JSON.stringify({ entityId: 'ck_1', glAccountId: 'gl_account_ke', direction: 'any' }),
+          id: 'mem_1', content: JSON.stringify({ entityId: 'ck_1', glAccountId: 'gl_account_ke', direction: 'any', source: 'user_correction' }),
           type: 'classification', status: 'active',
-          confidence: 'tentative', companyId: 'company_1',
+          confidence: 'certain', sourceAuthor: 'user', sourceName: 'correction', companyId: 'company_1',
         }];
       }
       return [];
@@ -150,6 +150,39 @@ describe('KE_HIT skips rule engine (real function)', () => {
     expect(decision.glAccountId).toBe('gl_account_ke');
     expect(decision.matchedRuleId).toBeNull();
     expect(resolveRule).not.toHaveBeenCalled();
+  });
+
+  it('provisional tentative treatment does NOT skip rule engine', async () => {
+    _hoistedCompanyKnowledgeFindMany.mockResolvedValue([{
+      id: 'ck_1', companyId: 'company_1', entityType: 'COMPANY',
+      canonicalName: 'AMZN MKTPLACE', canonicalNameNormalized: 'AMZN MKTPLACE',
+      aliases: [], status: 'active', createdAt: new Date(), updatedAt: new Date(),
+    }]);
+
+    const mockMemFindMany = mock.prisma.memoryItem.findMany as ReturnType<typeof vi.fn>;
+    mockMemFindMany.mockImplementation(async (args?: { where?: { companyId?: string; type?: string } }) => {
+      if (args?.where?.companyId === 'company_1' && args?.where?.type === 'classification') {
+        return [{
+          id: 'mem_1', content: JSON.stringify({ entityId: 'ck_1', glAccountId: 'gl_account_ke', direction: 'any', source: 'user_correction' }),
+          type: 'classification', status: 'active',
+          confidence: 'tentative', sourceAuthor: 'user', sourceName: 'correction', companyId: 'company_1',
+        }];
+      }
+      return [];
+    });
+
+    const decision = await resolveImportDecision(
+      mock.adapter,
+      'company_1',
+      'AMZN MKTPLACE',
+      resolveRule,
+      'debit',
+    );
+
+    expect(decision.source).toBe('rule_engine');
+    expect(decision.glAccountId).toBe('gl_from_rule');
+    expect(decision.matchedRuleId).toBe('rule_123');
+    expect(resolveRule).toHaveBeenCalledOnce();
   });
 });
 
@@ -380,6 +413,13 @@ vi.mock('@/lib/fiscal-period-guard', () => ({
 
 vi.mock('@/lib/services/rule-precedence-import-resolver', () => ({
   resolveImportRule: vi.fn().mockResolvedValue({ matchedRuleId: null, glAccountId: null }),
+  consultActiveImportRule: vi.fn().mockResolvedValue({
+    engineMode: 'v2',
+    status: 'no_match',
+    matchedRuleId: null,
+    glAccountId: null,
+    evidence: { candidateRuleIds: [], reason: 'no_match' },
+  }),
 }));
 
 vi.mock('@/lib/services/rule-precedence-shadow', () => ({

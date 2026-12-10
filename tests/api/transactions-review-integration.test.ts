@@ -1,10 +1,17 @@
 // TX-REVIEW-UI-001 — Integration tests (T22–T28)
-// End-to-end wiring with the REAL Knowledge Engine pipeline:
+// End-to-end wiring of the certified PATCH /api/transactions/[id] boundary:
 // uncategorized transaction in the review queue → classify via the REAL
-// PATCH /api/transactions/[id] handler → accounting + journal + learning +
-// confidence + conflicts all execute per existing contract → the transaction
-// leaves the queue → a second equivalent transaction benefits from learned
-// knowledge via existing KE behavior.
+// handler → accounting + journal + final-decision trace execute per existing
+// contract → the transaction leaves the queue.
+//
+// BR-04 part 3 (implicit learning separation) — CONTRACT UPDATED:
+// correcting ONE transaction is NOT an authorization to teach a reusable
+// treatment for the whole entity. The boundary passes `learnTreatment: false`,
+// so the post-commit Knowledge Engine phase is skipped entirely (treatment,
+// promotion, observation, conflict, rule-override evidence). T26/T28 used to
+// pin the removed implicit learning; they now pin the new contract on the SAME
+// wiring: the authorized accounting correction still applies (GL + audit) and
+// nothing reusable is written — no MemoryItem, no promotion, no observation.
 //
 // Domain semantics are NOT re-tested here (see tests/memory/rehabilitation.test.ts,
 // tests/api/transaction-patch-ke-conflict.test.ts). This proves the WIRING.
@@ -261,6 +268,7 @@ import {
   recordClassificationObservation,
 } from '@/memory/classification-knowledge';
 import { resolveEntity } from '@/memory/entity-resolution';
+import { logger } from '@/lib/logger';
 import type { MemoryPrismaClient } from '@/memory/prisma-types';
 
 const mockDb = db as unknown as ReturnType<typeof createMockDb>;
@@ -294,11 +302,11 @@ async function listQueue() {
   return (await res.json()) as { transactions: Array<{ id: string }> };
 }
 
-function patchRequest(id: string, glAccountId: string) {
+function patchRequest(id: string, glAccountId: string, extra: Record<string, unknown> = {}) {
   return new NextRequest(`http://localhost/api/transactions/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ glAccountId }),
+    body: JSON.stringify({ glAccountId, ...extra }),
   });
 }
 
@@ -309,7 +317,7 @@ beforeEach(() => {
   (resolveEntity as ReturnType<typeof vi.fn>).mockReset();
 });
 
-describe('TX-REVIEW-UI-001 — review queue → PATCH wiring (real KE pipeline)', () => {
+describe('TX-REVIEW-UI-001 — review queue → PATCH wiring (accounting applies, no implicit learning)', () => {
   it('T22: an imported transaction without a GL assignment appears in the review queue', async () => {
     seedTransaction({ id: 'tx-1', description: 'ABC 777 ENTITY-1', amount: -500 });
     const body = await listQueue();
@@ -334,7 +342,7 @@ describe('TX-REVIEW-UI-001 — review queue → PATCH wiring (real KE pipeline)'
     expect(tx?.glAccountId).toBe(GL_A);
   });
 
-  it('T26: learning KE executes per existing contract (learnEntityTreatment called via real PATCH)', async () => {
+  it('T26: PATCH applies the authorized correction and writes NO reusable knowledge', async () => {
     seedTransaction({ id: 'tx-1', description: 'ABC 777 ENTITY-1', amount: -500 });
     (resolveEntity as ReturnType<typeof vi.fn>).mockResolvedValue({
       status: 'KNOWN',
@@ -343,7 +351,48 @@ describe('TX-REVIEW-UI-001 — review queue → PATCH wiring (real KE pipeline)'
 
     const res = await PATCH(patchRequest('tx-1', GL_A), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(res.status).toBe(200);
-    expect(learnEntityTreatment).toHaveBeenCalled();
+
+    // New contract §3 — the authorized correction is fully applied: GL + audit.
+    expect(mockDb.bankTransaction.update).toHaveBeenCalled();
+    expect(mockDb._bankTransactions.find((t) => t.id === 'tx-1')?.glAccountId).toBe(GL_A);
+    const auditRows = mockDb.auditLog.create.mock.calls.map(([arg]) => arg.data);
+    const finalDecision = auditRows.find((data) => data.action === 'FINAL_DECISION_SOURCE');
+    expect(finalDecision).toBeDefined();
+    expect(finalDecision).toMatchObject({
+      entityId: 'tx-1',
+      details: JSON.stringify({ source: 'USER_CORRECTION' }),
+    });
+
+    // New contract §3 — nothing reusable is learned from a per-transaction
+    // correction: no treatment, no promotion, no observation, no counts moved.
+    expect(learnEntityTreatment).not.toHaveBeenCalled();
+    expect(recordClassificationObservation).not.toHaveBeenCalled();
+    expect(mockDb._store.size).toBe(0);
+    expect(mockDb.memoryVersion.create).not.toHaveBeenCalled();
+    expect(mockDb.confidenceLog.create).not.toHaveBeenCalled();
+    expect(mockDb.traceabilityLog.create).not.toHaveBeenCalled();
+
+    // The skip is explicit, never silent: the field is absent, so the boundary
+    // resolved `learnTreatment: false` and the phase reported why it stopped.
+    const skip = vi
+      .mocked(logger.info)
+      .mock.calls.find(
+        ([, meta]) =>
+          (meta as { stage?: string } | undefined)?.stage === 'treatment_learning_authorization',
+      );
+    expect(skip).toBeDefined();
+
+    // New contract §3 — a client-supplied 'user_correction' is not an
+    // authorization either: accounting applies, knowledge still does not.
+    seedTransaction({ id: 'tx-2', description: 'ABC 777 ENTITY-1', amount: -300 });
+    const claimed = await PATCH(patchRequest('tx-2', GL_A, { source: 'user_correction' }), {
+      params: Promise.resolve({ id: 'tx-2' }),
+    });
+    expect(claimed.status).toBe(200);
+    expect(mockDb._bankTransactions.find((t) => t.id === 'tx-2')?.glAccountId).toBe(GL_A);
+    expect(learnEntityTreatment).not.toHaveBeenCalled();
+    expect(recordClassificationObservation).not.toHaveBeenCalled();
+    expect(mockDb._store.size).toBe(0);
   });
 
   it('T27: a classified transaction leaves the review queue', async () => {
@@ -363,9 +412,8 @@ describe('TX-REVIEW-UI-001 — review queue → PATCH wiring (real KE pipeline)'
     expect(after.transactions.map((t) => t.id)).not.toContain('tx-1');
   });
 
-  it('T28: a second equivalent transaction benefits from learned knowledge via existing KE behavior', async () => {
-    // First correction teaches the exact treatment (real learnEntityTreatment
-    // persists a classification MemoryItem for the KNOWN entity).
+  it('T28: a second equivalent transaction inherits no learned treatment (nothing was learned)', async () => {
+    // First correction: accounting only — the entity is NOT taught.
     seedTransaction({ id: 'tx-1', description: 'ABC 777 ENTITY-1', amount: -500 });
     (resolveEntity as ReturnType<typeof vi.fn>).mockResolvedValue({
       status: 'KNOWN',
@@ -374,28 +422,36 @@ describe('TX-REVIEW-UI-001 — review queue → PATCH wiring (real KE pipeline)'
     const first = await PATCH(patchRequest('tx-1', GL_A), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(first.status).toBe(200);
 
-    // The learned knowledge exists in the KE store.
+    // The KE store holds neither a treatment nor an observation for the entity.
     const adapter = makeAdapter();
-    const items = await adapter.getByType(COMPANY_A, 'classification');
-    const learned = items.find((i) => {
-      try {
-        const parsed = JSON.parse(i.content) as { entityId?: string; glAccountId?: string };
-        return parsed.entityId === 'entity-1' && parsed.glAccountId === GL_A;
-      } catch {
-        return false;
-      }
-    });
-    expect(learned).toBeDefined();
+    expect(await adapter.getByType(COMPANY_A, 'classification')).toHaveLength(0);
+    expect(await adapter.getByType(COMPANY_A, 'classification_observation')).toHaveLength(0);
 
-    // Second equivalent occurrence for the same entity: the correction goes
-    // through the same PATCH and the KE store accumulates observation evidence
-    // (learn → remember loop persisted).
+    // Second equivalent occurrence: corrected on its own terms; still nothing
+    // is learned and there is no knowledge to benefit from.
     seedTransaction({ id: 'tx-2', description: 'ABC 777 ENTITY-1', amount: -300 });
     const second = await PATCH(patchRequest('tx-2', GL_A), { params: Promise.resolve({ id: 'tx-2' }) });
     expect(second.status).toBe(200);
+    expect(mockDb._bankTransactions.find((t) => t.id === 'tx-2')?.glAccountId).toBe(GL_A);
 
-    const observations = await adapter.getByType(COMPANY_A, 'classification_observation');
-    expect(observations.length).toBeGreaterThanOrEqual(1);
+    expect(await adapter.getByType(COMPANY_A, 'classification')).toHaveLength(0);
+    expect(await adapter.getByType(COMPANY_A, 'classification_observation')).toHaveLength(0);
+    expect(mockDb.memoryItem.create).not.toHaveBeenCalled();
+    expect(learnEntityTreatment).not.toHaveBeenCalled();
+
+    // New contract §3 — an explicit learning declaration is REFUSED with the
+    // documented message and leaves no side effect (no accounting, no knowledge).
+    seedTransaction({ id: 'tx-3', description: 'ABC 777 ENTITY-1', amount: -700 });
+    const refused = await PATCH(
+      patchRequest('tx-3', GL_A, { confirmTreatmentForEntity: true }),
+      { params: Promise.resolve({ id: 'tx-3' }) },
+    );
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({
+      error: 'Reusable entity knowledge requires a server-validated human authorization',
+    });
+    expect(mockDb._bankTransactions.find((t) => t.id === 'tx-3')?.glAccountId).toBeNull();
+    expect(mockDb.memoryItem.create).not.toHaveBeenCalled();
   });
 
   it('cross-tenant PATCH is rejected by existing PATCH security (404, no leak)', async () => {

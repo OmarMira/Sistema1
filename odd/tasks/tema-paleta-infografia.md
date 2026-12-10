@@ -125,7 +125,9 @@ can fail, so the visual check is the real gate and is never skipped.
 
 ## Log
 
-- **L5** — Execution record: T1–T9 (T7 blocked) delivered via 9 bounded writer runs. Verified: `pnpm typecheck` exit 0 after every batch, `pnpm build` exit 0 after the full sweep, and dark-mode browser checks of the landing, /accounts, the themed 404 and /entender-movimiento. Literal palette classes in clean files: 0. Remaining: 450 occurrences in 19 dirty files (T7, frozen), plus deliberately kept families (red/rose error, violet/purple/orange with no palette row).
+- **L5** — Execution record: T1–T9 delivered via 9 bounded writer runs. Verified: `pnpm typecheck` exit 0 after every batch, `pnpm build` exit 0 after the full sweep, and dark-mode browser checks of the landing, /accounts, the themed 404 and /entender-movimiento. Literal palette classes in clean files: 0. Remaining: 450 occurrences in 19 dirty files (frozen per L6), plus deliberately kept families (red/rose error, violet/purple/orange with no palette row).
+- **L6** — Decision (user): T7 is dropped. The 19 files carrying pre-existing uncommitted changes stay with their legacy colors; the rest of the system uses the palette.
+- **L7** — Delivery: five path-scoped work-unit commits (`1fcf56b` foundation, `3b14f68` dashboard/charts, `b662b2b` spa, `d287513` remaining surfaces, `039377a` company-knowledge). The pre-existing 215 dirty paths were left unstaged.
 
 - **L1** — User, verbatim: «no entiendo tu pregunta porque esta en ingles. ademas lo que
   quiero es que todo el sistema tome como referencia los colores que te di antes si tenes

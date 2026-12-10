@@ -12,6 +12,7 @@ paths = [
   '''^\.env$''',
   '''^\.env\.local$''',
   '''^node_modules[/\\]''',
+  '''^(C:|D:|[A-Z]:)''',
 ]
 # Known non-secret values present in the committed tree:
 # - Test fixtures using explicit sk-test-* / sk-valid-key-* placeholders

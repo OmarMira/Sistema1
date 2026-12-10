@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   output: 'standalone',
   experimental: {
+    // Avoid Windows sharing violations in Turbopack's persistent dev cache.
+    turbopackFileSystemCacheForDev: process.platform !== 'win32',
   },
 };
 

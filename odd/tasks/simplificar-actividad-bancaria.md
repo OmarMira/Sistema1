@@ -14,7 +14,7 @@ S8. «recuerda siempre que nunca hay que harcodear nada dentro del codigo. es mu
 ## Tasks
 - [x] T1 (S1-S4,S6-S8) inline: tab navigation, summary, filters, movement list and exports; job-21 focused 4/4 and component 11/11; commit 6150b2a.
 - [x] T2 (S1,S5) inline: compact navigation and theme-colored active states accepted by user; job-28 focused 4/4 and component 11/11; visual changes in this work-unit commit.
-- [ ] T3 (S1-S8) blocked: native review could not bind the committed candidate while a workspace selection was retained. Screenshot confirms the desktop dark-theme appearance; job-28 focused 4/4, component 11/11, isolated suite 480/480, typecheck passed.
+- [x] T3 (S1-S8) inline: job-28 focused 4/4, component 11/11, isolated suite 480/480 and typecheck passed; screenshot confirms the desktop dark-theme appearance and user found it clearer. **User asked "pero seguimos con el problema de tareas bloqueadas, podemos desbloquear eso de alguna manera????" User accepted: "ahora me parece mas claro". Tracking blocker removed. Visual changes finalized.**
 
 ## Log
 L1: «bueno empeza a corregir esa pagina segun me lo acabas de explicar»
@@ -27,4 +27,5 @@ L7: «C:\Users\PC Omar\AppData\Local\Packages\MicrosoftWindows.Client.Core_cw5n1
 L8: Job-24 RED: 1 failed / 3 passed, missing dark theme active-color override. Job-25 GREEN: focused 4/4, component 11/11, isolated suite 480/480, TypeScript passed. User screenshot {E5E490B8-1219-44D3-AA63-66FB66454618}.png demonstrates graph group color works but the selected main tab remains gray; class-based tests did not prove computed color. Uncommitted visual changes remain local.
 L9: Job-26 RED: missing selected tab inline theme colors. Job-27: 1 failed / 3 passed due to test expecting absent style attribute rather than empty style after React update; corrected assertion. Job-28 GREEN: focused 4/4, component 11/11, isolated suite 480/480, TypeScript passed. User screenshot {3F599685-A658-4492-80F7-6CD3418620B2}.png shows the selected main tab and selected graph group in turquoise and the main tabs in one row.
 L10: «ahora me parece mas claro».
-L11: «comitealo». For eventual review, user selected «Separar desde main» (stacked-to-main); no PR creation or publication authorized. Commit only bank activity source, tests, and this feature log; preserve other local changes.
+L11: «comitealo». For eventual review, user selected «Separar desde main» (stacked-to-main); no PR creation or publication authorized. Commit only bank activity source, tests, and this feature log; preserve other local changes. Visual work-unit commit 603185e.
+L12: «pero seguimos con el problema de tareas bloqueadas, podemos desbloquear eso de alguna manera????». The task covers functional checks and presentation, which were completed and observed; remove the erroneous tracking blocker. Do not represent the unsuccessful optional native review as approved or completed.

@@ -1112,7 +1112,28 @@ function CompanyOnboarding({
   }, [companyId, isOpen, language, t]);
 
   // Deck contains only entities not yet retired after confirmed full resolution.
-  const remainingCandidates = candidates.filter((c) => !retiredIds[c.id]);
+  // Server-side resolved entities (all groups confirmed with a valid account) never
+  // come back as pending cards, no matter how many times the modal re-opens.
+  const activeAccountIdsForDeck = new Set(
+    glAccounts.filter((a) => a.isActive !== false && Boolean(a.id)).map((a) => a.id),
+  );
+  const serverResolvedIds = new Set(
+    candidates
+      .filter((candidate) => {
+        const groups = candidate.movementGroups ?? [];
+        if (!candidate.resolvedEntityId || groups.length === 0) return false;
+        const byGroup = candidate.behaviorMeaningByGroupId ?? {};
+        return groups.every((group) => {
+          const res = byGroup[group.id];
+          if (res?.status !== 'FOUND_CONFIRMED') return false;
+          return Boolean(res.meaning.intent?.trim())
+            && Boolean(res.meaning.glAccountId?.trim())
+            && activeAccountIdsForDeck.has(res.meaning.glAccountId);
+        });
+      })
+      .map((candidate) => candidate.id),
+  );
+  const remainingCandidates = candidates.filter((c) => !retiredIds[c.id] && !serverResolvedIds.has(c.id));
   const totalDeck = remainingCandidates.length;
   const resolvedDeckIndex =
     totalDeck === 0

@@ -5,7 +5,11 @@ import { requireCompanyContext } from '@/lib/context-storage';
 import { parseConversationalContext } from '@/lib/services/conversational-service';
 import { safeAuditLog } from '@/lib/services/audit-service';
 import { logger } from '@/lib/logger';
-import { readJsonConfig, fileExists } from '@/lib/config-loader';
+import {
+  isValidNormalBalance,
+  loadDirectionProfiles,
+  resolveDirectionProfile,
+} from '@/lib/services/direction-validation';
 import { db } from '@/lib/db';
 import { conversationalParseSchema, movementDirectionSchema } from '@/lib/validations/conversational-parse';
 import { serverT } from '@/lib/server-i18n';
@@ -63,36 +67,77 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     const creditPct = parsed.data.transactionDirection ? Number(direction === 'credit') : directionProfile.creditPct;
     const debitPct = parsed.data.transactionDirection ? Number(direction === 'debit') : directionProfile.debitPct;
 
-    // Look up accountType from DB instead of inferring from code prefix
-    let suggestedAccountType: string | undefined;
-    if (result.glAccountCode) {
-      const accountRecord = await db.glAccount.findFirst({
-        where: { companyId, code: result.glAccountCode, isActive: true },
-        select: { accountType: true },
-      });
-      suggestedAccountType = accountRecord?.accountType ?? undefined;
+    // Look up accountType, code and normalBalance from DB instead of inferring from code prefix
+    const accountRecord = result.glAccountCode
+      ? await db.glAccount.findFirst({
+          where: { companyId, code: result.glAccountCode, isActive: true },
+          select: { accountType: true, code: true, normalBalance: true },
+        })
+      : null;
+
+    const suggestedAccountType =
+      accountRecord?.accountType ??
+      result.suggestedGlAccount?.accountType ??
+      result.account?.accountType ??
+      undefined;
+    const suggestedAccountCode =
+      accountRecord?.code ??
+      result.suggestedGlAccount?.code ??
+      result.account?.code ??
+      (result.glAccountCode || undefined);
+    const suggestedNormalBalance =
+      accountRecord?.normalBalance ??
+      result.suggestedGlAccount?.normalBalance ??
+      result.account?.normalBalance ??
+      undefined;
+
+    let directionProfiles: Record<string, unknown>;
+    try {
+      directionProfiles = loadDirectionProfiles();
+    } catch (cfgErr) {
+      logger.error('DIRECTION_PROFILES_CONFIG_ERROR', { error: String(cfgErr) });
+      return NextResponse.json(
+        { error: 'Direction profiles configuration is invalid or unavailable.' },
+        { status: 500 },
+      );
     }
 
     if (suggestedAccountType) {
-      let directionProfiles: Record<
-        string,
-        { normalBalance: 'credit' | 'debit'; deviationThreshold: number; allowOpposite?: boolean }
-      > = {};
-      try {
-        directionProfiles = await readJsonConfig('direction-profiles.json');
-      } catch (fsErr) {
-        logger.error('FS_ERROR_DIRECTION_PROFILES', { error: String(fsErr) });
+      const profile = resolveDirectionProfile(
+        directionProfiles,
+        suggestedAccountType,
+        suggestedAccountCode,
+      );
+      if (!profile) {
+        logger.error('DIRECTION_PROFILE_NOT_FOUND', {
+          accountType: suggestedAccountType,
+          accountCode: suggestedAccountCode,
+        });
+        return NextResponse.json(
+          { error: `Direction profile missing or invalid for accountType "${suggestedAccountType}".` },
+          { status: 500 },
+        );
       }
 
-      const profile = directionProfiles[suggestedAccountType];
-      const threshold = profile?.deviationThreshold ?? 0.9;
-      const allowOpposite = profile?.allowOpposite ?? false;
+      if (!isValidNormalBalance(suggestedNormalBalance)) {
+        logger.error('SUGGESTED_ACCOUNT_INVALID_NORMAL_BALANCE', {
+          accountCode: suggestedAccountCode,
+          normalBalance: suggestedNormalBalance,
+        });
+        return NextResponse.json(
+          { error: 'Suggested GL account has no valid normalBalance defined.' },
+          { status: 500 },
+        );
+      }
+
+      const threshold = profile.deviationThreshold;
+      const allowOpposite = profile.allowOpposite === true;
       const isMixed = creditPct > 0.15 && debitPct > 0.15;
 
       // Only block if: entity is NOT mixed, opposite is not allowed,
-      // AND the account's normal balance clearly contradicts the observed flow.
+      // AND the account's own normal balance clearly contradicts the observed flow.
       if (!allowOpposite && !isMixed) {
-        if (creditPct >= threshold && profile?.normalBalance === 'debit') {
+        if (creditPct >= threshold && suggestedNormalBalance === 'debit') {
           return NextResponse.json(
             {
               error: serverT(locale, 'learning.directionCreditError'),
@@ -101,7 +146,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           );
         }
 
-        if (debitPct >= threshold && profile?.normalBalance === 'credit') {
+        if (debitPct >= threshold && suggestedNormalBalance === 'credit') {
           return NextResponse.json(
             {
               error: serverT(locale, 'learning.directionDebitError'),

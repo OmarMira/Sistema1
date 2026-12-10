@@ -8,6 +8,15 @@ import { findUsableResetToken } from '@/lib/password-reset';
  * The answer is a bare boolean: invalid, expired and already used are
  * deliberately indistinguishable.
  */
+export const POST = apiHandler(
+  async (request: NextRequest) => {
+    const raw = await request.json().catch(() => null);
+    const usable = await findUsableResetToken(raw?.token);
+    return NextResponse.json({ valid: Boolean(usable) });
+  },
+  { allowAnonymous: true, requireMembership: false },
+);
+
 export const GET = apiHandler(
   async (request: NextRequest) => {
     const token = new URL(request.url).searchParams.get('token') ?? '';

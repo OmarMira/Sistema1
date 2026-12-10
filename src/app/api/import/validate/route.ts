@@ -31,6 +31,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
     fileName: string;
     extension: string;
     requiresApproval: boolean;
+    suspiciousInstruction?: boolean;
     extractedHolder?: string;
     score?: number;
     error?: string;
@@ -89,6 +90,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
         score: Math.round(validation.score * 100) / 100,
         matches: validation.matches,
         requiresApproval: validation.requiresApproval,
+        ...(parsed.suspiciousInstruction ? { suspiciousInstruction: true } : {}),
       });
     } catch (err: unknown) {
       results.push({

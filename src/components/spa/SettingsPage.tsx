@@ -14,7 +14,6 @@ import {
   Bot,
   Sparkles,
   Brain,
-  Box,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLanguageStore } from '@/store/language-store';
@@ -31,7 +30,6 @@ import { BackupTab } from './settings/BackupTab';
 import { DiagnosticsTab } from './settings/DiagnosticsTab';
 import AiConfigTab from './settings/AiConfigTab';
 import { KnowledgeEngineTab } from './settings/KnowledgeEngineTab';
-import { ModulesTab } from './settings/ModulesTab';
 import { EntityManagementPage } from '@/components/spa/EntityManagementPage';
 
 /* ─── Navigation Items ───────────────────────────────────────── */
@@ -48,7 +46,6 @@ const navItems: NavItem[] = [
   { id: 'company', labelKey: 'settings.companyData', tooltipKey: 'settings.companyDataTooltip', icon: Building2 },
   { id: 'users', labelKey: 'settings.userManagement', tooltipKey: 'settings.userManagementTooltip', icon: Users },
   { id: 'roles', labelKey: 'settings.rolesPermissions', tooltipKey: 'settings.rolesPermissionsTooltip', icon: Shield },
-  { id: 'modules', labelKey: 'settings.modulesTab', tooltipKey: 'settings.modulesTabTooltip', icon: Box },
   { id: 'entity-management', labelKey: 'entityManagement.title', tooltipKey: 'settings.entityManagementTooltip', icon: Sparkles },
   { id: 'knowledge-engine', labelKey: 'settings.knowledgeEngine', tooltipKey: 'settings.knowledgeEngineTooltip', icon: Brain },
   { id: 'periods', labelKey: 'settings.fiscalPeriodsTab', tooltipKey: 'settings.fiscalPeriodsTabTooltip', icon: Calendar },
@@ -101,8 +98,10 @@ export function SettingsPage() {
         return <UsersTab />;
       case 'roles':
         return <RolesTab />;
+      // Module selection is temporarily unavailable in settings.
+      // Previously selected tabs fall back without exposing the toggles.
       case 'modules':
-        return <ModulesTab />;
+        return <UserProfileTab />;
       case 'entity-management':
         return <EntityManagementPage />;
       case 'knowledge-engine':

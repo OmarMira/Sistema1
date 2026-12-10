@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useLanguageStore } from '@/store/language-store';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -32,6 +32,9 @@ import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/
 import { ROLE_ACCOUNT_MAP } from '@/lib/constants/role-account-map';
 import type { EntityRole } from '@/lib/constants/entity-roles';
 import { logger } from '@/lib/logger';
+import { evaluateCondition } from '@/lib/rule-engine/conditions';
+
+import { buildReviewedCandidate, previewKey, reviewedEvidence, submitReviewedCandidate } from './reviewed-rule-candidate';
 
 interface ValidationErrorResponse {
   details?: { fieldErrors?: Record<string, string[]> };
@@ -158,6 +161,85 @@ interface RuleCondition {
   value: string;
 }
 
+export interface ClientDirectionProfile {
+  normalBalance: 'credit' | 'debit';
+  deviationThreshold: number;
+  allowOpposite?: boolean;
+}
+
+export function getValidClientDirectionProfile(
+  profiles: Record<string, ClientDirectionProfile>,
+  accountType?: string,
+): ClientDirectionProfile | undefined {
+  if (!accountType || !Object.prototype.hasOwnProperty.call(profiles, accountType)) {
+    return undefined;
+  }
+  const candidate = profiles[accountType];
+  if (
+    !candidate ||
+    (candidate.normalBalance !== 'debit' && candidate.normalBalance !== 'credit') ||
+    typeof candidate.deviationThreshold !== 'number' ||
+    !Number.isFinite(candidate.deviationThreshold) ||
+    candidate.deviationThreshold <= 0 ||
+    candidate.deviationThreshold > 1
+  ) {
+    return undefined;
+  }
+  return candidate;
+}
+
+export function resolveClientDirectionEvaluation(params: {
+  directionProfile: { creditPct: number; debitPct: number };
+  profiles: Record<string, ClientDirectionProfile>;
+  accountType?: string;
+  accountNormalBalance?: string;
+  profilesError?: string | null;
+}): {
+  profile?: ClientDirectionProfile;
+  threshold: number;
+  lockedDirection: 'credit' | 'debit';
+  directionClass: 'credit' | 'debit' | 'mixed';
+  isDirectionIncompatible: boolean;
+  missingProfileError?: string;
+} {
+  const cleanType = params.accountType?.trim() || '';
+  const profile = cleanType ? getValidClientDirectionProfile(params.profiles, cleanType) : undefined;
+  const missingProfileError =
+    cleanType && !profile
+      ? params.profilesError || `Direction profile unavailable for accountType "${cleanType}".`
+      : undefined;
+
+  const threshold = profile ? profile.deviationThreshold : 1;
+  const directionClass: 'credit' | 'debit' | 'mixed' =
+    params.directionProfile.creditPct >= threshold
+      ? 'credit'
+      : params.directionProfile.debitPct >= threshold
+        ? 'debit'
+        : 'mixed';
+  const lockedDirection: 'credit' | 'debit' =
+    params.directionProfile.creditPct >= threshold ? 'credit' : 'debit';
+
+  let isDirectionIncompatible = false;
+  if (profile && profile.allowOpposite !== true && directionClass !== 'mixed') {
+    const effectiveNormalBalance =
+      params.accountNormalBalance === 'debit' || params.accountNormalBalance === 'credit'
+        ? params.accountNormalBalance
+        : profile.normalBalance;
+    isDirectionIncompatible =
+      (directionClass === 'credit' && effectiveNormalBalance === 'debit') ||
+      (directionClass === 'debit' && effectiveNormalBalance === 'credit');
+  }
+
+  return {
+    profile,
+    threshold,
+    lockedDirection,
+    directionClass,
+    isDirectionIncompatible,
+    missingProfileError,
+  };
+}
+
 interface AISuggestion {
   role: string;
   account: { code: string; name: string; accountType?: string; normalBalance?: string };
@@ -170,16 +252,109 @@ interface AISuggestion {
   uncertaintyReasons?: string[];
 }
 
+export interface ReviewedRuleContext {
+  entityId: string;
+  entityName: string;
+  group: import('@/lib/services/entity-movement-groups').EntityMovementGroup;
+  account?: { id: string; code: string; name: string };
+  meaning?: string;
+}
+
+function ConditionValue({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const t = useLanguageStore(s => s.t);
+  return <Input aria-label={t('ruleBuilder.valuePlaceholder')} placeholder={t('ruleBuilder.valuePlaceholder')}
+    value={value} onChange={event => onChange(event.target.value)} className="h-8 text-[11px] flex-1 min-w-[80px]" />;
+}
+
+function ReviewedConditions({ context, companyId }: { context: ReviewedRuleContext; companyId: string }) {
+  const { language, t } = useLanguageStore();
+  const es = language === 'es';
+  const pending = es ? 'Pendiente' : 'Pending';
+  const { group } = context;
+  const [condition, setCondition] = useState<RuleCondition>({ field: 'description', operator: 'contains', value: group.description });
+  const [previewed, setPreviewed] = useState<string | null>(null);
+  const members = Array.isArray(group.members) ? group.members : [];
+  const available = reviewedEvidence(companyId, context, condition);
+  const key = previewKey(companyId, context, condition);
+  const candidate = buildReviewedCandidate(companyId, context, condition, previewed);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const locked = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  async function saveInactive() {
+    if (locked.current) return;
+    const current = buildReviewedCandidate(companyId, context, condition, previewed);
+    if (!current.ok) return;
+    locked.current = true;
+    setSaveState('saving');
+    try {
+      await submitReviewedCandidate(companyId, current);
+      if (mounted.current) setSaveState('saved');
+    } catch {
+      if (mounted.current) { locked.current = false; setSaveState('error'); }
+    }
+  }
+  function editCondition(next: RuleCondition) {
+    if (locked.current) return;
+    setSaveState('idle');
+    setPreviewed(null);
+    setCondition(next);
+  }
+  const partitions = { included: [] as typeof members, excluded: [] as typeof members };
+  if (available && previewed === key) {
+    const type = condition.operator === 'equals' ? 'description_eq' : 'description_contains';
+    for (const member of available.members) {
+      const { match } = evaluateCondition({ type, value: condition.value }, {
+        id: member.transactionId, description: member.description, date: new Date(member.date),
+        amount: member.amountCents / 100, bankAccountId: available.bankAccountId, companyId,
+      });
+      partitions[match ? 'included' : 'excluded'].push(member);
+    }
+  }
+  return <section data-testid="reviewed-rule" className="space-y-2" data-company-id={companyId} data-entity-id={context.entityId} data-group-id={group.id} data-account-id={context.account?.id}>
+    <h4>{context.entityName}</h4>
+    <p>{group.description} · {group.direction === 'credit' || group.direction === 'debit' ? group.direction : pending}</p>
+    <details><summary>{es ? 'Movimientos revisados' : 'Reviewed movements'} ({members.length})</summary>{members.map(member => member?.transactionId || pending).join(', ')}</details>
+    <p>{es ? 'Concepto' : 'Meaning'}: {context.meaning || pending}</p>
+    <p>{es ? 'Cuenta' : 'Account'}: {context.account ? `${context.account.code} — ${context.account.name}` : pending}</p>
+    <fieldset disabled={saveState === 'saving' || saveState === 'saved'}><legend>{es ? 'Descripción a verificar' : 'Description to check'}</legend>
+      <label>{t('ruleBuilder.fieldDescription')} <select value={condition.operator} onChange={e => editCondition({ ...condition, operator: e.target.value as RuleCondition['operator'] })}>
+        <option value="contains">{t('ruleBuilder.opContains')}</option><option value="equals">{t('ruleBuilder.opEquals')}</option>
+      </select></label>
+      <ConditionValue value={condition.value} onChange={value => editCondition({ ...condition, value })} />
+    </fieldset>
+    <Button type="button" disabled={!available} onClick={() => setPreviewed(key)}>{es ? 'Verificar grupo inspeccionado' : 'Preview inspected group'}</Button>
+    {!available && <p>{es ? 'Evidencia o condición insuficiente.' : 'Insufficient evidence or unsupported condition.'}</p>}
+    {available && previewed === key && <div aria-live="polite">
+      {candidate.ok && <p>{es ? 'Borrador local listo' : 'Local draft ready'}: {candidate.body.name}</p>}
+      <p>{es ? 'Solo el grupo inspeccionado; no indica cobertura histórica.' : 'Inspected group only; not historical rule coverage.'}</p>
+      {(['included', 'excluded'] as const).map(key => <div key={key}>
+        <strong>{key === 'included' ? (es ? 'Incluidos' : 'Included') : (es ? 'Excluidos' : 'Excluded')} ({partitions[key].length})</strong>
+        <ul data-testid={key}>{partitions[key].map(member => <li key={member.transactionId}><span hidden>{member.transactionId} · </span>{member.description}</li>)}</ul>
+      </div>)}
+      {candidate.ok && (saveState === 'saved'
+        ? <p role="status">{es ? 'Regla inactiva guardada.' : 'Inactive rule saved.'}</p>
+        : <><p>{es ? 'La regla quedará guardada, pero no clasificará movimientos hasta que la actives' : 'The rule will be saved, but will not classify movements until you activate it.'}</p>
+          {saveState === 'error' && <p role="alert">{es ? 'No se pudo confirmar el guardado. Conservamos tu borrador.' : 'Could not confirm the save. Your draft is still here.'}</p>}
+          <Button type="button" disabled={saveState === 'saving'} onClick={saveInactive}>{es ? 'Crear regla inactiva' : 'Create inactive rule'}</Button></>)}
+    </div>}
+  </section>;
+}
+
 interface ConversationalRuleBuilderProps {
   companyId: string;
   onComplete?: (ruleData: Record<string, unknown>) => void;
 }
 
-export function ConversationalRuleBuilder({
+export function ConversationalRuleBuilder(props: ConversationalRuleBuilderProps & { reviewed?: ReviewedRuleContext }) {
+  return props.reviewed ? <ReviewedConditions key={JSON.stringify([props.companyId, props.reviewed])} companyId={props.companyId} context={props.reviewed} /> : <StandaloneRuleBuilder {...props} />;
+}
+
+function StandaloneRuleBuilder({
   companyId,
   onComplete,
 }: ConversationalRuleBuilderProps) {
-  const { t } = useLanguageStore();
+  const { language, t } = useLanguageStore();
   const [candidates, setCandidates] = useState<EntityCandidate[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -335,23 +510,30 @@ export function ConversationalRuleBuilder({
     }
   }, [clickCount]);
 
-  // Perfiles de dirección cargados dinámicamente
+  // Perfiles de dirección normalizados cargados desde el servidor
   const [directionProfiles, setDirectionProfiles] = useState<
-    Record<string, { normalBalance: 'credit' | 'debit'; deviationThreshold: number }>
+    Record<string, ClientDirectionProfile>
   >({});
+  const [directionProfilesError, setDirectionProfilesError] = useState<string | null>(null);
 
   useEffect(() => {
     async function fetchProfiles() {
       try {
         const res = await fetch('/api/config/direction-profiles');
-        if (res.ok) {
-          const resData = await res.json();
-          if (resData.success && resData.data) {
-            setDirectionProfiles(resData.data);
-          }
+        const resData = await res.json().catch(() => null);
+        if (!res.ok || !resData?.success || !resData.data || typeof resData.data !== 'object' || Array.isArray(resData.data)) {
+          const msg = resData?.error || 'Direction profiles unavailable';
+          logger.warn('[INVALID DIRECTION PROFILES RESPONSE]', { status: res.status, error: msg });
+          setDirectionProfiles({});
+          setDirectionProfilesError(msg);
+          return;
         }
+        setDirectionProfiles(resData.data);
+        setDirectionProfilesError(null);
       } catch (err) {
         logger.warn('[FAILED TO FETCH DIRECTION PROFILES]', { error: String(err) });
+        setDirectionProfiles({});
+        setDirectionProfilesError('Direction profiles unavailable');
       }
     }
     fetchProfiles();
@@ -412,7 +594,12 @@ export function ConversationalRuleBuilder({
 
     setSuggestion({
       role: current.contextRole || '',
-      account: { code: account.code, name: account.name, accountType: account.accountType },
+      account: {
+        code: account.code,
+        name: account.name,
+        accountType: account.accountType,
+        normalBalance: account.normalBalance,
+      },
       suggestSubAccount: isMultiEntity,
       subAccountName: subName,
       conditions: [{ field: 'description', operator: 'contains', value: current.canonicalName }],
@@ -560,12 +747,27 @@ export function ConversationalRuleBuilder({
           setGlAccountMode('create');
 
           // Resolve AI-suggested account code against real DB accounts
-          const typeKey = sug.account.accountType || '';
-          const profile = typeKey ? directionProfiles[typeKey] : undefined;
-          const th = profile?.deviationThreshold ?? 0.9;
-          const direction = current.directionProfile.creditPct >= th ? 'credit' : 'debit';
-          const resolved = resolveSuggestionAccount(sug, allGlAccounts, direction);
+          const directionEval = resolveClientDirectionEvaluation({
+            directionProfile: current.directionProfile,
+            profiles: directionProfiles,
+            accountType: sug.account.accountType,
+            accountNormalBalance: sug.account.normalBalance,
+            profilesError: directionProfilesError,
+          });
+          if (directionEval.missingProfileError) {
+            throw new Error(directionEval.missingProfileError);
+          }
+          const resolved = resolveSuggestionAccount(
+            sug,
+            allGlAccounts,
+            directionEval.lockedDirection,
+          );
+          const resolvedAcc = allGlAccounts.find((a) => a.code === resolved.code);
           sug.account.name = resolved.name;
+          if (resolvedAcc) {
+            sug.account.accountType = resolvedAcc.accountType;
+            sug.account.normalBalance = resolvedAcc.normalBalance;
+          }
 
           if (sug.suggestSubAccount) {
             // Preserve parent code — server will create sub-account under it
@@ -588,7 +790,7 @@ export function ConversationalRuleBuilder({
         setProcessingAnswer(false);
       }
     },
-    [current, companyId, t, allGlAccounts, directionProfiles],
+    [current, companyId, t, allGlAccounts, directionProfiles, directionProfilesError],
   );
 
   // Paso 1: Interpretar respuesta libre con IA
@@ -602,9 +804,22 @@ export function ConversationalRuleBuilder({
     creatingRuleRef.current = true;
     setCreatingRule(true);
     try {
-      const typeKey = suggestion.account.accountType;
-      const profile = typeKey ? directionProfiles[typeKey] : undefined;
-      const threshold = profile?.deviationThreshold ?? 0.9;
+      const selectedLinkedAccount =
+        glAccountMode === 'link' && glAccountId
+          ? allGlAccounts.find((a) => a.id === glAccountId)
+          : undefined;
+      const typeKey = selectedLinkedAccount?.accountType || suggestion.account.accountType;
+      const directionEval = resolveClientDirectionEvaluation({
+        directionProfile: current.directionProfile,
+        profiles: directionProfiles,
+        accountType: typeKey,
+        accountNormalBalance:
+          selectedLinkedAccount?.normalBalance || suggestion.account.normalBalance,
+        profilesError: directionProfilesError,
+      });
+      if (directionEval.missingProfileError) {
+        throw new Error(directionEval.missingProfileError);
+      }
       const code = glAccountCodeInput || suggestion.account.code;
       const name = glAccountNameInput || suggestion.account.name;
 
@@ -614,7 +829,7 @@ export function ConversationalRuleBuilder({
         body: JSON.stringify({
           companyId,
           pattern: current.canonicalName,
-          lockedDirection: current.directionProfile.creditPct >= threshold ? 'credit' : 'debit',
+          lockedDirection: directionEval.lockedDirection,
           glAccountCode: code,
           role: suggestion.role,
           createSubAccount: localSuggestSubAccount,
@@ -667,6 +882,10 @@ export function ConversationalRuleBuilder({
     fetchAccounts,
     localSuggestSubAccount,
     directionProfiles,
+    directionProfilesError,
+    glAccountMode,
+    glAccountId,
+    allGlAccounts,
   ]);
 
   const handleToggleGrouping = useCallback(
@@ -744,9 +963,19 @@ export function ConversationalRuleBuilder({
         createdAccountType = selected.accountType;
       }
 
-      const typeKey = createdAccountType;
-      const profile = typeKey ? directionProfiles[typeKey] : undefined;
-      const th = profile?.deviationThreshold ?? 0.9;
+      const directionEval = resolveClientDirectionEvaluation({
+        directionProfile: current.directionProfile,
+        profiles: directionProfiles,
+        accountType: createdAccountType,
+        accountNormalBalance:
+          glAccountMode === 'link'
+            ? allGlAccounts.find((a) => a.id === glAccountId)?.normalBalance
+            : suggestion.account.normalBalance,
+        profilesError: directionProfilesError,
+      });
+      if (directionEval.missingProfileError) {
+        throw new Error(directionEval.missingProfileError);
+      }
 
       const retryRes = await fetch('/api/learning/rules', {
         method: 'POST',
@@ -754,7 +983,7 @@ export function ConversationalRuleBuilder({
         body: JSON.stringify({
           companyId,
           pattern: current.canonicalName,
-          lockedDirection: current.directionProfile.creditPct >= th ? 'credit' : 'debit',
+          lockedDirection: directionEval.lockedDirection,
           glAccountCode: finalCode,
           role: suggestion.role,
           createSubAccount: localSuggestSubAccount,
@@ -801,6 +1030,7 @@ export function ConversationalRuleBuilder({
     fetchAccounts,
     localSuggestSubAccount,
     directionProfiles,
+    directionProfilesError,
   ]);
 
   // Renderizado de estados
@@ -835,14 +1065,26 @@ export function ConversationalRuleBuilder({
       </div>
     );
 
-  const suggestedAccountType = suggestion?.account.accountType || '';
-  const profile = suggestedAccountType ? directionProfiles[suggestedAccountType] : undefined;
-  const threshold = profile?.deviationThreshold ?? 0.9;
+  const selectedLinkedAccount =
+    glAccountMode === 'link' && glAccountId
+      ? allGlAccounts.find((a) => a.id === glAccountId)
+      : undefined;
+  const suggestedAccountType =
+    selectedLinkedAccount?.accountType || suggestion?.account.accountType || '';
+  const suggestedNormalBalance =
+    selectedLinkedAccount?.normalBalance || suggestion?.account.normalBalance;
+  const renderDirectionEval = resolveClientDirectionEvaluation({
+    directionProfile: current.directionProfile,
+    profiles: directionProfiles,
+    accountType: suggestedAccountType,
+    accountNormalBalance: suggestedNormalBalance,
+    profilesError: directionProfilesError,
+  });
 
   const directionLabel =
-    current.directionProfile.creditPct >= threshold
+    renderDirectionEval.directionClass === 'credit'
       ? t('ruleBuilder.directionCredit')
-      : current.directionProfile.debitPct >= threshold
+      : renderDirectionEval.directionClass === 'debit'
         ? t('ruleBuilder.directionDebit')
         : t('ruleBuilder.directionMixed');
 
@@ -1024,12 +1266,14 @@ export function ConversationalRuleBuilder({
                 <Button
                   onClick={async () => {
                     if (!glAccountId || !glAccountCodeInput) return;
+                    const chosen = allGlAccounts.find((a) => a.id === glAccountId);
                     setSuggestion({
                       role: current.contextRole || '',
                       account: {
                         code: glAccountCodeInput,
                         name: glAccountNameInput,
-                        accountType: allGlAccounts.find((a) => a.id === glAccountId)?.accountType,
+                        accountType: chosen?.accountType,
+                        normalBalance: chosen?.normalBalance,
                       },
                       suggestSubAccount: localSuggestSubAccount,
                       subAccountName: localSuggestSubAccount ? current.canonicalName : undefined,
@@ -1247,6 +1491,24 @@ export function ConversationalRuleBuilder({
                       </ul>
                     )}
                   </div>
+                )}
+
+                {renderDirectionEval.isDirectionIncompatible && (
+                  <Alert variant="destructive" data-testid="direction-mismatch-alert">
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertDescription className="text-xs">
+                      {language === 'es'
+                        ? `Dirección contable incompatible: la cuenta sugerida tiene naturaleza ${
+                            (suggestedNormalBalance || renderDirectionEval.profile?.normalBalance) ===
+                            'credit'
+                              ? 'crédito'
+                              : 'débito'
+                          } y este tipo de cuenta no permite movimientos en sentido contrario.`
+                        : `Incompatible accounting direction: the suggested account has a ${
+                            suggestedNormalBalance || renderDirectionEval.profile?.normalBalance
+                          } normal balance and this account type does not allow opposite-direction postings.`}
+                    </AlertDescription>
+                  </Alert>
                 )}
 
                 {/* Agrupar / Individual toggle */}
@@ -1491,18 +1753,15 @@ export function ConversationalRuleBuilder({
                           </select>
 
                           {/* Value Input */}
-                          <Input
+                          <ConditionValue
                             value={cond.value}
-                            onChange={(e) => {
-                              const val = e.target.value;
+                            onChange={(val) => {
                               setEditableConditions((prev) => {
                                 const copy = [...prev];
                                 copy[idx] = { ...copy[idx], value: val };
                                 return copy;
                               });
                             }}
-                            placeholder={t('ruleBuilder.valuePlaceholder')}
-                            className="h-8 text-[11px] flex-1 min-w-[80px]"
                           />
 
                           {/* Remove Button */}

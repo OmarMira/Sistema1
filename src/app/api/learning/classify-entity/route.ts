@@ -118,6 +118,12 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
 
     const ruleRequested = createRule === true;
     const ruleCreationWarning = classifyResult.warning ? true : false;
+    // BR-03: additive rule-state reporting. `ruleCreated` keeps meaning "a rule
+    // was created" (now inactive by default); activation is never implied.
+    const ruleState = classifyResult.ruleState;
+    const ruleCreated = ruleRequested && !ruleCreationWarning
+      && (ruleState === undefined || ruleState === 'created-inactive');
+    const requiresReview = ruleRequested && (ruleCreationWarning || ruleState === 'requires-decision');
 
     // ENTITY-CLASSIFY-AUDIT-001: the domain classification is already
     // persisted (EntityContext + optional active BankRule, inside the
@@ -137,8 +143,10 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           directionOverride: directionOverride || undefined,
           intent: parsedIntent,
           userDescription: trimmedUserDescription ?? null,
-          ruleCreated: ruleRequested && !ruleCreationWarning,
-          requiresReview: ruleRequested && ruleCreationWarning,
+          ruleCreated,
+          requiresReview,
+          ruleState: ruleState ?? null,
+          ruleId: classifyResult.ruleId ?? null,
           createRule: ruleRequested,
         },
       });
@@ -156,8 +164,12 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       success: true,
       data: { role: finalRole, entityContext: classifyResult.context },
       ...(classifyResult.warning ? { warning: classifyResult.warning } : {}),
-      ...(ruleRequested && !ruleCreationWarning ? { ruleCreated: true } : {}),
-      ...(ruleRequested && ruleCreationWarning ? { ruleCreated: false, requiresReview: true } : {}),
+      ...(ruleState ? { ruleState } : {}),
+      ...(classifyResult.ruleId ? { ruleId: classifyResult.ruleId } : {}),
+      ...(classifyResult.ruleMessage ? { ruleMessage: classifyResult.ruleMessage } : {}),
+      ...(ruleRequested && ruleCreated ? { ruleCreated: true } : {}),
+      ...(ruleRequested && !ruleCreated ? { ruleCreated: false } : {}),
+      ...(requiresReview ? { requiresReview: true } : {}),
     });
   } catch (error: unknown) {
     return handleRouteError(error, '[CLASSIFY ENTITY ERROR]', 'Error al clasificar la entidad');

@@ -8,6 +8,7 @@ import { requireCompanyRole } from '@/lib/rbac';
 import { createAuditLogWithRetry } from '@/lib/audit';
 import { createLearningRuleSchema } from '@/lib/validations/learning-rule';
 import { handleRouteError } from '@/lib/route-error-handler';
+import { validateDirectionProfile } from '@/lib/services/direction-validation';
 
 export const POST = apiHandler(async (request: NextRequest, context: RouteContext) => {
   const { userId, companyId } = requireCompanyContext();
@@ -57,14 +58,32 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       const dbAcc = await db.glAccount.findFirst({
         where: { companyId, code: debitGlAccountCode, isActive: true },
       });
-      if (dbAcc) resolvedDebitGlAccountId = dbAcc.id;
+      if (!dbAcc) {
+        return NextResponse.json(
+          {
+            error: `Debit GL account ${debitGlAccountCode} not found in this company.`,
+            code: 'GL_ACCOUNT_NOT_FOUND',
+          },
+          { status: 400 },
+        );
+      }
+      resolvedDebitGlAccountId = dbAcc.id;
     }
 
     if (creditGlAccountCode) {
       const dbAcc = await db.glAccount.findFirst({
         where: { companyId, code: creditGlAccountCode, isActive: true },
       });
-      if (dbAcc) resolvedCreditGlAccountId = dbAcc.id;
+      if (!dbAcc) {
+        return NextResponse.json(
+          {
+            error: `Credit GL account ${creditGlAccountCode} not found in this company.`,
+            code: 'GL_ACCOUNT_NOT_FOUND',
+          },
+          { status: 400 },
+        );
+      }
+      resolvedCreditGlAccountId = dbAcc.id;
     }
 
     // Validate direct GL account IDs against the authenticated company.
@@ -123,6 +142,39 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           },
           { status: 400 },
         );
+      }
+    }
+
+    // Validate effective direction profile before opening the transaction so
+    // rejected rules perform zero writes (no sub-account, EntityContext, BankRule or AuditLog).
+    // When createSubAccount is true, the child inherits parentAccount's accountType and normalBalance.
+    let effectiveDebitGlAccountId = resolvedDebitGlAccountId;
+    let effectiveCreditGlAccountId = resolvedCreditGlAccountId;
+    if (!effectiveDebitGlAccountId && !effectiveCreditGlAccountId && parentAccount) {
+      const direction = lockedDirection || 'any';
+      if (direction === 'debit') {
+        effectiveDebitGlAccountId = parentAccount.id;
+      } else if (direction === 'credit') {
+        effectiveCreditGlAccountId = parentAccount.id;
+      } else {
+        effectiveDebitGlAccountId = parentAccount.id;
+        effectiveCreditGlAccountId = parentAccount.id;
+      }
+    }
+
+    if (effectiveDebitGlAccountId || effectiveCreditGlAccountId) {
+      try {
+        await validateDirectionProfile(
+          companyId,
+          effectiveDebitGlAccountId,
+          effectiveCreditGlAccountId,
+        );
+      } catch (validationErr: unknown) {
+        const validationMsg =
+          validationErr instanceof Error
+            ? validationErr.message
+            : 'Direction profile validation failed';
+        return NextResponse.json({ error: validationMsg }, { status: 400 });
       }
     }
 
@@ -246,7 +298,9 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           debitGlAccountId: resolvedDebitGlAccountId,
           creditGlAccountId: resolvedCreditGlAccountId,
           priority: parsed.data.priority ?? 10,
-          isActive: true,
+          // BR-03: a candidate is saved inactive unless the caller explicitly
+          // states otherwise; activating is a separate permission.
+          isActive: parsed.data.isActive ?? false,
         },
       });
 
@@ -300,7 +354,14 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     });
     // ─────────────────────────────────────────────────────────────────
 
-    return NextResponse.json({ success: true, data: rule });
+    // BR-03: flags describe what actually happened. `ruleSaved` is not a
+    // synonym of "active", and `ruleActivated` reports the persisted state.
+    return NextResponse.json({
+      success: true,
+      data: rule,
+      ruleSaved: true,
+      ruleActivated: rule.isActive === true,
+    });
   } catch (error) {
     return handleRouteError(error, '[POST LEARNING RULE ERROR]');
   }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,28 +16,32 @@ import { useLanguageStore } from '@/store/language-store';
 export function ResetPasswordPage() {
   const t = useLanguageStore((s) => s.t);
   const [token, setToken] = useState('');
-  const [checking, setChecking] = useState(true);
+  const [checking, setChecking] = useState(false);
   const [valid, setValid] = useState(false);
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    const value = new URLSearchParams(window.location.search).get('token') ?? '';
-    setToken(value);
-    if (!value) {
+  async function validateCode(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    setChecking(true);
+    try {
+      const res = await fetch('/api/auth/reset-password/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: token.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.valid) setError(t('auth.resetInvalid'));
+      else { setToken(token.trim()); setValid(true); }
+    } catch {
+      setError(t('common.error'));
+    } finally {
       setChecking(false);
-      return;
     }
-    fetch(`/api/auth/reset-password/validate?token=${encodeURIComponent(value)}`, {
-      credentials: 'include',
-    })
-      .then((res) => res.json())
-      .then((data) => setValid(Boolean(data?.valid)))
-      .catch(() => setValid(false))
-      .finally(() => setChecking(false));
-  }, []);
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -80,9 +84,16 @@ export function ResetPasswordPage() {
               {t('auth.resetChecking')}
             </p>
           ) : message ? (
-            <p className="text-sm text-muted-foreground">{message}</p>
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">{message}</p>
+              <a href="/" className="text-sm text-primary underline">{t('auth.resetBackToLogin')}</a>
+            </div>
           ) : !valid ? (
-            <p className="text-sm text-destructive">{t('auth.resetInvalid')}</p>
+            <form onSubmit={validateCode} className="space-y-4">
+              <Label htmlFor="recovery-code">{t('auth.resetCode')}</Label>
+              <Input id="recovery-code" value={token} onChange={(e) => setToken(e.target.value)} required autoComplete="off" />
+              <Button type="submit" className="w-full">{t('auth.resetValidate')}</Button>
+            </form>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-2">
@@ -105,6 +116,11 @@ export function ResetPasswordPage() {
             </form>
           )}
           {error && !valid && <p className="mt-2 text-sm text-destructive">{error}</p>}
+          {!message && (
+            <a href="/" className="mt-4 block text-center text-sm text-muted-foreground underline">
+              {t('common.cancel')}
+            </a>
+          )}
         </CardContent>
       </Card>
     </div>

@@ -10,7 +10,7 @@ import { auditPasswordReset, discardResetToken, issueResetToken } from '@/lib/pa
  * caller can never learn from the response whether an address is the owner.
  */
 const NEUTRAL =
-  'Si el correo pertenece al administrador de la instalación, recibirás un enlace para restablecer la contraseña. Si tu cuenta es de usuario, solicita a tu administrador que la restablezca.';
+  'Si el correo pertenece al administrador de la instalación, recibirás un código para restablecer la contraseña. Si tu cuenta es de usuario, solicita a tu administrador que la restablezca.';
 
 /**
  * An installation property, not an account property: saying it out loud cannot
@@ -29,13 +29,18 @@ export const POST = apiHandler(
     }
 
     const ip = getClientIp(request);
-    const rateCheck = authRateLimiter.check(`${ip}:${email}`);
+    // Keep recovery attempts separate from the existing login budgets.
+    const recoveryIp = ip === null ? null : `password-reset:${ip}`;
+    const recoveryEmail = `password-reset:${email}`;
+    const rateCheck = authRateLimiter.check(recoveryIp, recoveryEmail);
     if (!rateCheck.success) {
       return NextResponse.json(
         { error: 'Demasiados intentos. Intente nuevamente más tarde.' },
         { status: 429 },
       );
     }
+
+    authRateLimiter.increment(recoveryIp, recoveryEmail);
 
     const transport = createRecoveryMailTransport(process.env);
     if (!transport) {
@@ -52,9 +57,9 @@ export const POST = apiHandler(
     const outcome = await deliverRecoveryToken(transport, { to: email, token: issued.token });
     if (outcome !== 'sent') {
       // Never leave a usable token behind for a mail that did not leave.
-      await discardResetToken(issued.userId);
+      await discardResetToken(issued.userId, issued.token);
       await auditPasswordReset('PASSWORD_RESET_DELIVERY_FAILED', email, outcome);
-      return NextResponse.json({ message: NO_MAIL });
+      return NextResponse.json({ message: NEUTRAL });
     }
 
     await auditPasswordReset('PASSWORD_RESET_REQUESTED', email);

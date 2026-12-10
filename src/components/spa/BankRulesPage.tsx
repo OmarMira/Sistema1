@@ -60,7 +60,6 @@ import { useAuthStore } from '@/store/auth-store';
 import { toast } from 'sonner';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { EntityOnboardingModal } from '@/components/learning/EntityOnboardingModal';
-import { AIRulesGeneratorTab } from './settings/AIRulesGeneratorTab';
 
 /* ─── Types ─── */
 
@@ -301,6 +300,11 @@ export function BankRulesPage() {
   const [form, setForm] = useState<RuleForm>(defaultForm);
   const [saving, setSaving] = useState(false);
 
+  // Fase 3: explicit activation confirmation. A draft only becomes active
+  // through this step; applying the rule to history is a separate action.
+  const [activateConfirmOpen, setActivateConfirmOpen] = useState(false);
+  const [activating, setActivating] = useState(false);
+
   // Delete dialog
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingRule, setDeletingRule] = useState<BankRule | null>(null);
@@ -318,10 +322,7 @@ export function BankRulesPage() {
     data: ApplyAllResponse | null;
   }>({ view: 'idle', data: null });
 
-  // AI Rule Generator Modal state
-  const [aiModalOpen, setAiModalOpen] = useState(false);
-
-  // Entity onboarding modal
+  // Entity onboarding / unified movement review modal
   const [entityOnboardingOpen, setEntityOnboardingOpen] = useState(false);
 
   // Fetch accounts for dropdown
@@ -440,9 +441,21 @@ export function BankRulesPage() {
     setModalOpen(true);
   };
 
-  // Save rule
+  // Save rule — activation guard (Fase 3): saving a rule that would become
+  // active first shows an explicit confirmation. "Cancelar" writes nothing;
+  // "Activar" only flips the draft to active (future movements) and never
+  // applies it to history.
   const handleSave = async () => {
     if (!activeCompany?.id || !form.glAccountId || !form.name.trim()) return;
+    if (!editingRule?.isActive && form.isActive) {
+      setActivateConfirmOpen(true);
+      return;
+    }
+    await performSave(form);
+  };
+
+  const performSave = async (payload: RuleForm) => {
+    if (!activeCompany?.id) return;
 
     setSaving(true);
     try {
@@ -450,15 +463,15 @@ export function BankRulesPage() {
       const method = editingRule ? 'PUT' : 'POST';
 
       // V2 fields (keep V1 for backward compat)
-      const conditions = [{ field: 'description', operator: form.conditionType, value: form.conditionValue.trim() }];
+      const conditions = [{ field: 'description', operator: payload.conditionType, value: payload.conditionValue.trim() }];
       const debitGlAccountId =
-        form.transactionDirection === 'debit' || form.transactionDirection === 'any' ? form.glAccountId : null;
+        payload.transactionDirection === 'debit' || payload.transactionDirection === 'any' ? payload.glAccountId : null;
       const creditGlAccountId =
-        form.transactionDirection === 'credit' || form.transactionDirection === 'any' ? form.glAccountId : null;
+        payload.transactionDirection === 'credit' || payload.transactionDirection === 'any' ? payload.glAccountId : null;
 
       const body = editingRule
-        ? { ...form, companyId: activeCompany.id, conditions, debitGlAccountId, creditGlAccountId }
-        : { companyId: activeCompany.id, ...form, conditions, debitGlAccountId, creditGlAccountId };
+        ? { ...payload, companyId: activeCompany.id, conditions, debitGlAccountId, creditGlAccountId }
+        : { companyId: activeCompany.id, ...payload, conditions, debitGlAccountId, creditGlAccountId };
 
       const res = await fetch(url, {
         method,
@@ -479,6 +492,22 @@ export function BankRulesPage() {
       setSaving(false);
     }
   };
+
+  const handleConfirmActivate = async () => {
+    setActivating(true);
+    try {
+      await performSave({ ...form, isActive: true });
+      setActivateConfirmOpen(false);
+    } finally {
+      setActivating(false);
+    }
+  };
+
+  const handleCancelActivate = () => setActivateConfirmOpen(false);
+
+  // Account shown in the activation confirmation (plain language).
+  const confirmAccount =
+    editingRule?.glAccount ?? accounts.find((a) => a.id === form.glAccountId) ?? null;
 
   // Toggle active
   const handleToggleActive = async (rule: BankRule) => {
@@ -613,20 +642,12 @@ export function BankRulesPage() {
           <Button
             variant="outline"
             size="sm"
+            data-testid="review-movements-btn"
             onClick={() => setEntityOnboardingOpen(true)}
-            className="gap-2"
-          >
-            <Sparkles className="size-4" />
-            <span className="hidden sm:inline">{t('learning.classifyEntities')}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setAiModalOpen(true)}
             className="gap-2 border-violet-500/30 hover:border-violet-500/60 bg-violet-500/5 hover:bg-violet-500/10 text-violet-600 dark:text-violet-400 dark:hover:bg-violet-500/20"
           >
-            <Zap className="size-4 text-violet-500 fill-violet-500 animate-pulse" />
-            <span className="hidden sm:inline">{t('settings.aiRuleGenerator')}</span>
+            <Sparkles className="size-4" />
+            <span>{t('bankRules.reviewMovements')}</span>
           </Button>
           <Button
             variant="outline"
@@ -1258,29 +1279,62 @@ export function BankRulesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Entity Onboarding Modal */}
-      <EntityOnboardingModal
-        isOpen={entityOnboardingOpen}
-        onClose={() => setEntityOnboardingOpen(false)}
-        companyId={activeCompany?.id || ''}
-      />
-
-      {/* AI Rule Generator Modal */}
-      <Dialog
-        open={aiModalOpen}
+      {/* Fase 3: explicit activation confirmation. Activation affects future
+          movements only; applying the rule to history stays a separate action. */}
+      <AlertDialog
+        open={activateConfirmOpen}
         onOpenChange={(open) => {
-          setAiModalOpen(open);
-          if (!open) fetchRules();
+          if (!open) setActivateConfirmOpen(false);
         }}
       >
-        <DialogContent className="sm:max-w-[800px] max-h-[90vh] overflow-y-auto">
-          <DialogHeader className="sr-only">
-            <DialogTitle>{t('settings.aiRules.title')}</DialogTitle>
-            <DialogDescription>{t('settings.aiRules.subtitle')}</DialogDescription>
-          </DialogHeader>
-          <AIRulesGeneratorTab />
-        </DialogContent>
-      </Dialog>
+        <AlertDialogContent data-testid="activate-rule-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('accounts.activate')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              <span className="font-medium text-foreground">{form.name}</span>
+              <span>
+                {' — '}
+                {getConditionPreview(form, t)}
+              </span>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2 text-sm">
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">{t('bankRules.assignToAccount')}:</span>
+              {confirmAccount ? (
+                <>
+                  <span className="font-mono text-xs text-teal-600 dark:text-teal-400">{confirmAccount.code}</span>
+                  <span>{confirmAccount.name}</span>
+                </>
+              ) : (
+                <span className="text-xs text-muted-foreground italic">—</span>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">{t('learning.ruleConsequence')}</p>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={handleCancelActivate}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmActivate}
+              disabled={activating || saving}
+              className="gap-2"
+            >
+              {activating && <Loader2 className="size-4 animate-spin" />}
+              {t('accounts.activate')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Unified Review Movements Modal */}
+      <EntityOnboardingModal
+        isOpen={entityOnboardingOpen}
+        onClose={() => {
+          setEntityOnboardingOpen(false);
+          void fetchRules();
+        }}
+        companyId={activeCompany?.id || ''}
+      />
     </div>
   );
 }

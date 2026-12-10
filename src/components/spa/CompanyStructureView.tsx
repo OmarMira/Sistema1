@@ -239,7 +239,7 @@ export function CompanyStructureView() {
                   markerHeight="5"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#10b981" />
+                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--app-success)" />
                 </marker>
               </defs>
               {activeCategories.map((cat, index) => {

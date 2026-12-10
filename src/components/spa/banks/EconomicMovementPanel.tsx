@@ -22,6 +22,10 @@ type Progress = { job?: Job; prepared?: Prepared; deliveryId?: string; shown?: n
 // Feature-local translations so this panel does not modify the shared locale dictionaries.
 const copy = {
   es: {
+    invalidList: 'No se puede confirmar: la lista de movimientos debe incluir el original y tener identificadores válidos y únicos.',
+    movements: 'Movimientos para confirmar', scope: 'Disponibles en este detalle de cuenta. No son coincidencias económicas comprobadas.',
+    original: 'Original', included: 'Incluidos', omitted: 'Excluidos',
+    confirm: 'Confirmar significado', confirmed: 'Significado confirmado',
     open: 'Entender movimiento', close: 'Cerrar explicación', retry: 'Reintentar',
     loading: 'Buscando una explicación…', denied: 'No tenés permiso para consultar esta explicación.',
     requestError: 'No se pudo consultar la explicación.', presentationError: 'No se pudo registrar lo que se mostró.',
@@ -36,6 +40,10 @@ const copy = {
     },
   },
   en: {
+    invalidList: 'Cannot confirm: the movement list must include the original and have valid, unique IDs.',
+    movements: 'Movements to confirm', scope: 'Available in this account detail. These are not verified economic matches.',
+    original: 'Original', included: 'Included', omitted: 'Excluded',
+    confirm: 'Confirm meaning', confirmed: 'Meaning confirmed',
     open: 'Understand movement', close: 'Close explanation', retry: 'Retry',
     loading: 'Looking for an explanation…', denied: 'You do not have permission to view this explanation.',
     requestError: 'Could not load the explanation.', presentationError: 'Could not record what was shown.',
@@ -85,7 +93,8 @@ function CandidateEvidence({ candidate, currency, labels }: { candidate: Candida
   );
 }
 
-export function EconomicMovementPanel({ companyId, accountId, movementId, retryKey, onClose }: {
+export function EconomicMovementPanel({ companyId, accountId, movementId, transactions, retryKey, onClose }: {
+  transactions: readonly { id: string; date: string; description: string; amount: number }[];
   companyId: string; accountId: string; movementId: string; retryKey: string; onClose: () => void;
 }) {
   const labels = useEconomicMovementCopy();
@@ -168,13 +177,35 @@ export function EconomicMovementPanel({ companyId, accountId, movementId, retryK
     setProgress({ prepared, deliveryId, shown: count, job: presentationJob(prepared, deliveryId, count) });
   }
 
+  // Freeze the list presented for this opening, independently of explanation evidence.
+  const [available] = useState(() => transactions.map(({ id, description, amount, date }) => ({ id, description, amount, date })));
+  const ids = available.map(tx => tx.id);
+  const validList = validIds(ids) && ids.every(id => id.trim().length > 0) && ids.includes(movementId);
+  const [included, setIncluded] = useState(() => new Set([movementId]));
+  const [selected, setSelected] = useState<string>();
+  const [decision, setDecision] = useState<Readonly<{
+    includedIds: readonly string[]; excludedIds: readonly string[];
+    companyId: string; accountId: string; movementId: string; emissionId: string; candidateId: string; meaning: string;
+  }>>();
   const suggestion = prepared?.suggestion;
+  // Only a validated PRESENTED receipt clears the presentation job without failure.
+  const canChoose = validList && included.has(movementId) && !!deliveryId && shown !== undefined && !job && !failure && !decision;
+  function confirmSelection() {
+    if (!canChoose || !selected || !prepared || shown === undefined) return;
+    const index = prepared.candidateIds.slice(0, shown).indexOf(selected);
+    if (index < 0) return;
+    setDecision(Object.freeze({ companyId, accountId, movementId, emissionId: prepared.id,
+      includedIds: Object.freeze(available.filter(tx => included.has(tx.id)).map(tx => tx.id)),
+      excludedIds: Object.freeze(available.filter(tx => !included.has(tx.id)).map(tx => tx.id)),
+      candidateId: selected, meaning: prepared.suggestion.candidates[index].explanation }));
+  }
   return (
     <section aria-label={labels.open} className="space-y-3 rounded-lg border bg-card p-4 text-sm whitespace-normal">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="font-semibold">{suggestion ? labels.headings[suggestion.reason] : labels.open}</h4>
         <Button type="button" variant="ghost" size="sm" onClick={onClose}>{labels.close}</Button>
       </div>
+      {!validList && <p role="alert">{labels.invalidList}</p>}
       {failure && <div role="alert" className="flex flex-wrap items-center gap-2">
         <p>{labels[failure]}</p>
         {job && <Button type="button" size="sm" variant="outline" onClick={() => setProgress(current => ({ ...current, failure: undefined }))}>{labels.retry}</Button>}
@@ -187,7 +218,29 @@ export function EconomicMovementPanel({ companyId, accountId, movementId, retryK
           <Button type="button" size="sm" variant="outline" onClick={() => show(prepared.candidateIds.length)}>{labels.all}</Button>
         </div> : <>
           {suggestion.candidates.slice(0, shown).map((candidate, ordinal) =>
-            <CandidateEvidence key={prepared.candidateIds[ordinal]} candidate={candidate} currency={suggestion.movement.currency} labels={labels} />)}
+            <div key={prepared.candidateIds[ordinal]} className="flex items-start gap-2">
+              <input type="radio" name={`meaning-${prepared.id}`} aria-label={candidate.explanation}
+                checked={selected === prepared.candidateIds[ordinal]} disabled={!canChoose}
+                onChange={() => setSelected(prepared.candidateIds[ordinal])} />
+              <CandidateEvidence candidate={candidate} currency={suggestion.movement.currency} labels={labels} />
+            </div>)}
+          {validList && shown > 0 && <fieldset className="space-y-2" disabled={!canChoose}>
+            <legend>{labels.movements}</legend>
+            <p>{labels.scope}</p>
+            {available.map(tx => <label key={tx.id} className="flex items-center gap-2">
+              <input type="checkbox" checked={included.has(tx.id)} disabled={tx.id === movementId}
+                onChange={({ target: { checked } }) => setIncluded(previous => {
+                  const next = new Set(previous);
+                  if (checked) next.add(tx.id); else next.delete(tx.id);
+                  return next;
+                })} />
+              {tx.id === movementId && `${labels.original}: `}{tx.description} · {tx.date.slice(0, 10)} · {tx.amount} {suggestion.movement.currency} · {tx.amount < 0 ? labels.debit : tx.amount > 0 ? labels.credit : labels.neutral} · {tx.id}
+            </label>)}
+            <p>{labels.included}: {included.size}</p>
+          </fieldset>}
+          {shown > 0 && <Button type="button" disabled={!canChoose || !selected} onClick={confirmSelection}>{labels.confirm}</Button>}
+          {decision && <p role="status">{labels.confirmed}: {decision.meaning}<br />
+            {labels.included}: {decision.includedIds.join(', ')}<br />{labels.omitted}: {decision.excludedIds.join(', ') || '—'}</p>}
           {shown < prepared.candidateIds.length && <p className="text-muted-foreground">{labels.partial}</p>}
         </>}
         {suggestion.directionExclusions.length > 0 && <div className="space-y-1">

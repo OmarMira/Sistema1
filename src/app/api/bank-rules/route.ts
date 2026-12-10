@@ -7,6 +7,7 @@ import { requireCompanyRole } from '@/lib/rbac';
 import { logger } from '@/lib/logger';
 import { createAuditLogWithRetry } from '@/lib/audit';
 import { validateDirectionProfile } from '@/lib/services/direction-validation';
+import { validateActiveRuleAccountingIntegrity } from '@/lib/services/active-rule-integrity';
 import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 import { inspectRuleAccountScope, ScopedRuleWriteError, withScopedBankAccount } from '@/lib/services/scoped-bank-rule-write';
 import { wildcardExclusionError } from '@/lib/rule-engine/wildcard';
@@ -333,10 +334,22 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       return NextResponse.json({ error: 'priority must be between 0 and 20' }, { status: 400 });
     }
 
-    // ─── Direction Profile Validation ────────────────────────────────
-    // Verify that debit/credit GL accounts match their direction profiles
+    // ─── Direction Profile & Active Rule Integrity Validation ────────
+    // Verify that active rules have complete, valid GL destinations for every
+    // executable direction, and that debit/credit GL accounts match their profiles.
+    const willBeActive = scope.bankAccountId ? false : Boolean(isActive);
     try {
-      await validateDirectionProfile(companyId, debitGlAccountId, creditGlAccountId);
+      if (willBeActive) {
+        await validateActiveRuleAccountingIntegrity({
+          companyId,
+          transactionDirection,
+          glAccountId: glAccountId || null,
+          debitGlAccountId: debitGlAccountId || null,
+          creditGlAccountId: creditGlAccountId || null,
+        });
+      } else {
+        await validateDirectionProfile(companyId, debitGlAccountId, creditGlAccountId);
+      }
     } catch (validationErr: unknown) {
       const validationMsg =
         validationErr instanceof Error

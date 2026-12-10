@@ -20,6 +20,8 @@ import {
   Save,
   Phone,
   MapPin,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -120,6 +122,10 @@ export default function AdminUsersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmation, setShowConfirmation] = useState(false);
+  const [passwordMismatch, setPasswordMismatch] = useState(false);
 
   // Delete modal state
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
@@ -170,6 +176,10 @@ export default function AdminUsersPage() {
   }, [loadUsers]);
 
   const handleOpenCreate = () => {
+    setConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmation(false);
+    setPasswordMismatch(false);
     setEditingUser(null);
     setFormData({
       email: '',
@@ -191,6 +201,10 @@ export default function AdminUsersPage() {
   };
 
   const handleOpenEdit = (user: User) => {
+    setConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmation(false);
+    setPasswordMismatch(false);
     setEditingUser(user);
     setFormData({
       email: user.email,
@@ -214,6 +228,10 @@ export default function AdminUsersPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.email || !formData.firstName || !formData.lastName) return;
+    if (formData.password !== confirmPassword) {
+      setPasswordMismatch(true);
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -249,6 +267,13 @@ export default function AdminUsersPage() {
       });
 
       if (res.ok) {
+        if (editingUser && formData.password && editingUser.id === useAuthStore.getState().user?.id) {
+          const auth = useAuthStore.getState();
+          auth.logout();
+          useAuthStore.setState({ passwordChangeNotice: true });
+          auth.setCurrentView('login');
+          return;
+        }
         setModalOpen(false);
         loadUsers();
       } else {
@@ -554,21 +579,41 @@ export default function AdminUsersPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
-                  {t('adminUsers.labelPassword')} {editingUser && t('adminUsers.passwordHint')}
+                <Label htmlFor="admin-user-password" className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                  {t('adminUsers.labelPassword')}
                 </Label>
                 <div className="relative">
                   <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-slate-500" />
                   <Input
-                    type="password"
+                    id="admin-user-password"
+                    type={showPassword ? 'text' : 'password'}
                     required={!editingUser}
                     value={formData.password}
-                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                    onChange={(e) => { setFormData({ ...formData, password: e.target.value }); setPasswordMismatch(false); }}
                     placeholder={editingUser ? '••••••••' : t('adminUsers.placeholderPassword')}
-                    className="pl-11 bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                    className="pl-11 pr-11 bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
                   />
+                  <button type="button" aria-label={t(showPassword ? 'adminUsers.hidePassword' : 'adminUsers.showPassword')} aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)} className="absolute right-1 top-1/2 -translate-y-1/2 flex size-9 items-center justify-center rounded-md text-slate-400 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400">
+                    {showPassword ? <EyeOff aria-hidden="true" size={18} /> : <Eye aria-hidden="true" size={18} />}
+                  </button>
                 </div>
               </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="admin-user-confirm-password" className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                  {t('adminUsers.confirmPassword')}
+                </Label>
+                <div className="relative">
+                  <Input id="admin-user-confirm-password" type={showConfirmation ? 'text' : 'password'} value={confirmPassword} onChange={(e) => { setConfirmPassword(e.target.value); setPasswordMismatch(false); }} aria-invalid={passwordMismatch} aria-describedby={passwordMismatch ? 'admin-user-password-error' : undefined} autoComplete="new-password" className="pr-11 bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500" />
+                  <button type="button" aria-label={t(showConfirmation ? 'adminUsers.hideConfirmation' : 'adminUsers.showConfirmation')} aria-pressed={showConfirmation} onClick={() => setShowConfirmation(!showConfirmation)} className="absolute right-1 top-1/2 -translate-y-1/2 flex size-9 items-center justify-center rounded-md text-slate-400 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400">
+                    {showConfirmation ? <EyeOff aria-hidden="true" size={18} /> : <Eye aria-hidden="true" size={18} />}
+                  </button>
+                </div>
+                {passwordMismatch && <p id="admin-user-password-error" role="alert" className="text-sm text-rose-400">{t('adminUsers.passwordMismatch')}</p>}
+              </div>
+              {editingUser && <p className="text-xs text-slate-400 md:col-span-2">{t('adminUsers.passwordHint')}</p>}
+              {editingUser && editingUser.id === useAuthStore.getState().user?.id && formData.password && (
+                <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-100 md:col-span-2">{t('adminUsers.passwordChangeWarning')}</p>
+              )}
               <div className="space-y-1.5">
                 <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
                   {t('adminUsers.labelRole')}

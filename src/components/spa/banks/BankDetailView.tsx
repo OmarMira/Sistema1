@@ -207,7 +207,7 @@ function BankAccountDetail({
                 {canUnderstand && selection?.movementId === tx.id && <TableRow>
                   <TableCell colSpan={onReclassify ? 6 : 5}>
                     <EconomicMovementPanel key={selection.retryKey} companyId={economicCompanyId} accountId={account.id}
-                      movementId={tx.id} retryKey={selection.retryKey} onClose={() => setSelection(undefined)} />
+                      movementId={tx.id} transactions={transactions} retryKey={selection.retryKey} onClose={() => setSelection(undefined)} />
                   </TableCell>
                 </TableRow>}
                 </Fragment>

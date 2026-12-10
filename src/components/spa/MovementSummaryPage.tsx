@@ -300,8 +300,8 @@ export function MovementSummaryPage() {
                   />
                   <Tooltip content={<CustomChartTooltip />} />
                   <Legend wrapperStyle={{ fontSize: 12 }} />
-                  <Bar dataKey={t('movementSummary.debit')} fill="#0891b2" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey={t('movementSummary.credit')} fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey={t('movementSummary.debit')} fill="var(--app-destructive)" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey={t('movementSummary.credit')} fill="var(--chart-2)" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             ) : (

@@ -55,6 +55,7 @@ export interface ImportBatchFileResult {
   duplicatesSkipped: number;
   newAccountCreated?: boolean;
   bankAccountName?: string;
+  suspiciousInstruction?: boolean;
   /** Rows skipped/quarantined inside this file (same contract as a single import). */
   rejectedRows?: ImportRowRejection[];
 }
@@ -89,6 +90,12 @@ export const POST = apiHandler(async (request: NextRequest) => {
   const files = collectImportFiles(formData);
   const bankAccountId = formData.get('bankAccountId') as string | null;
   const bypassHolderValidation = formData.get('bypassHolderValidation') === 'true';
+  const approvalEntries = formData.getAll('approvedProposalId');
+  if (approvalEntries.length > 1 || (approvalEntries.length === 1 &&
+    (typeof approvalEntries[0] !== 'string' || !approvalEntries[0].trim() || files.length !== 1))) {
+    throw new ValidationError('La aprobación corresponde a un único archivo.');
+  }
+  const approvedProposalId = approvalEntries[0] as string | undefined;
 
   if (files.length === 0) {
     throw importError(serverT(locale, 'apiErrors.import.noFile'), 'IMPORT_NO_FILE');
@@ -102,7 +109,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
   }
 
   const importFile = (file: File) =>
-    importOneFile(file, { locale, companyId, bankAccountId, bypassHolderValidation, userId });
+    importOneFile(file, { locale, companyId, bankAccountId, bypassHolderValidation, userId, approvedProposalId });
 
   // Single file: unchanged. One transaction, the historical response body and
   // the historical error contract (pinned by tests/api/import-route-e2e).
@@ -161,9 +168,10 @@ async function importOneFile(
     bankAccountId: string | null;
     bypassHolderValidation: boolean;
     userId: string;
+    approvedProposalId?: string;
   },
 ): Promise<ImportResult> {
-  const { locale, companyId, bankAccountId, bypassHolderValidation, userId } = params;
+  const { locale, companyId, bankAccountId, bypassHolderValidation, userId, approvedProposalId } = params;
 
   if (file.size > MAX_SIZE) {
     throw importError(serverT(locale, 'apiErrors.import.tooLarge'), 'IMPORT_TOO_LARGE');
@@ -189,6 +197,7 @@ async function importOneFile(
     content,
     userId,
     bypassHolderValidation,
+    ...(approvedProposalId ? { approvedProposalId } : {}),
   });
   trackAPIResponseTime('ImportService.importFile', 'POST', performance.now() - importStart);
 
@@ -211,6 +220,7 @@ function toBatchFileResult(fileName: string, result: ImportResult): ImportBatchF
     duplicatesSkipped: result.duplicatesSkipped,
     newAccountCreated: result.newAccountCreated,
     bankAccountName: result.bankAccountName,
+    ...(result.suspiciousInstruction ? { suspiciousInstruction: true } : {}),
     ...(result.rejectedRows && { rejectedRows: result.rejectedRows }),
   };
 }

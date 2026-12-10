@@ -8,6 +8,7 @@ import { requireCompanyRole } from '@/lib/rbac';
 import { createAuditLogWithRetry } from '@/lib/audit';
 import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
 import { validateDirectionProfile } from '@/lib/services/direction-validation';
+import { validateActiveRuleAccountingIntegrity } from '@/lib/services/active-rule-integrity';
 import { serverT } from '@/lib/server-i18n';
 import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope';
@@ -300,12 +301,48 @@ export const PUT = apiHandler(async (request: NextRequest, context: RouteContext
   if (creditGlAccountId !== undefined) updateData.creditGlAccountId = creditGlAccountId;
   if (hasIntent) updateData.intent = parsedIntent;
 
-  const finalDebit = debitGlAccountId !== undefined ? debitGlAccountId : existing.debitGlAccountId;
-  const finalCredit =
-    creditGlAccountId !== undefined ? creditGlAccountId : existing.creditGlAccountId;
   const finalDirection =
     transactionDirection !== undefined ? transactionDirection : existing.transactionDirection;
-  if (glAccountId === undefined) {
+  const bifurcatedChanged = debitGlAccountId !== undefined || creditGlAccountId !== undefined;
+
+  // When a legacy caller updates glAccountId without explicit bifurcated fields,
+  // keep debitGlAccountId/creditGlAccountId synchronized with finalDirection so
+  // stale bifurcated columns cannot bypass validation or contradict glAccountId.
+  let finalDebit = debitGlAccountId !== undefined ? debitGlAccountId : existing.debitGlAccountId;
+  let finalCredit =
+    creditGlAccountId !== undefined ? creditGlAccountId : existing.creditGlAccountId;
+  if (glAccountId !== undefined && !bifurcatedChanged) {
+    const hasDistinctBifurcatedAccounts = Boolean(
+      existing.debitGlAccountId &&
+        existing.creditGlAccountId &&
+        existing.debitGlAccountId !== existing.creditGlAccountId,
+    );
+    const wouldClearExplicitOppositeSide =
+      (finalDirection === 'debit' &&
+        Boolean(existing.creditGlAccountId) &&
+        existing.transactionDirection !== 'credit') ||
+      (finalDirection === 'credit' &&
+        Boolean(existing.debitGlAccountId) &&
+        existing.transactionDirection !== 'debit');
+
+    if (hasDistinctBifurcatedAccounts || wouldClearExplicitOppositeSide) {
+      return NextResponse.json(
+        {
+          error:
+            'Cannot update a rule with explicit bifurcated GL accounts using legacy glAccountId alone. Provide debitGlAccountId and/or creditGlAccountId explicitly.',
+        },
+        { status: 409 },
+      );
+    }
+
+    finalDebit = finalDirection === 'debit' || finalDirection === 'any' ? glAccountId : null;
+    finalCredit = finalDirection === 'credit' || finalDirection === 'any' ? glAccountId : null;
+    updateData.debitGlAccountId = finalDebit;
+    updateData.creditGlAccountId = finalCredit;
+  }
+
+  const finalIsActive = isActive !== undefined ? Boolean(isActive) : existing.isActive;
+  if (glAccountId === undefined && (bifurcatedChanged || finalDebit || finalCredit)) {
     if (finalDirection === 'debit') {
       updateData.glAccountId = finalDebit;
     } else if (finalDirection === 'credit') {
@@ -314,15 +351,56 @@ export const PUT = apiHandler(async (request: NextRequest, context: RouteContext
       updateData.glAccountId = finalDebit || finalCredit || null;
     }
   }
+  const finalGl =
+    updateData.glAccountId !== undefined
+      ? (updateData.glAccountId as string | null)
+      : existing.glAccountId;
 
-  // Direction profile validation if bifurcated accounts are provided
-  if (debitGlAccountId !== undefined || creditGlAccountId !== undefined) {
+  // Validate effective persisted state:
+  // - If the rule will be active, enforce complete GL destinations + direction compatibility.
+  // - If the rule stays inactive or is being deactivated, preserve draft policy and
+  //   only validate direction when GL/direction fields were explicitly changed.
+  if (finalIsActive) {
     try {
-      await validateDirectionProfile(
+      await validateActiveRuleAccountingIntegrity({
         companyId,
-        debitGlAccountId !== undefined ? debitGlAccountId : existing.debitGlAccountId,
-        creditGlAccountId !== undefined ? creditGlAccountId : existing.creditGlAccountId,
-      );
+        transactionDirection: finalDirection,
+        glAccountId: finalGl,
+        debitGlAccountId: finalDebit,
+        creditGlAccountId: finalCredit,
+      });
+    } catch (validationErr: unknown) {
+      const validationMsg =
+        validationErr instanceof Error
+          ? validationErr.message
+          : 'Direction profile validation failed';
+      return NextResponse.json({ error: validationMsg }, { status: 400 });
+    }
+  } else if (
+    debitGlAccountId !== undefined ||
+    creditGlAccountId !== undefined ||
+    glAccountId !== undefined ||
+    transactionDirection !== undefined
+  ) {
+    const effectiveDebit =
+      debitGlAccountId !== undefined
+        ? finalDebit
+        : finalDirection === 'debit' || finalDirection === 'any'
+          ? glAccountId !== undefined
+            ? finalGl
+            : (finalDebit ?? finalGl)
+          : null;
+    const effectiveCredit =
+      creditGlAccountId !== undefined
+        ? finalCredit
+        : finalDirection === 'credit' || finalDirection === 'any'
+          ? glAccountId !== undefined
+            ? finalGl
+            : (finalCredit ?? finalGl)
+          : null;
+
+    try {
+      await validateDirectionProfile(companyId, effectiveDebit, effectiveCredit);
     } catch (validationErr: unknown) {
       const validationMsg =
         validationErr instanceof Error

@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
-import { readJsonConfig } from '@/lib/config-loader';
+import {
+  loadDirectionProfiles,
+  normalizeDirectionProfilesForApi,
+} from '@/lib/services/direction-validation';
 import { logger } from '@/lib/logger';
 
 export async function GET() {
   try {
-    const profiles = await readJsonConfig('direction-profiles.json');
+    const rawProfiles = loadDirectionProfiles();
+    const profiles = normalizeDirectionProfilesForApi(rawProfiles);
     return NextResponse.json({ success: true, data: profiles });
   } catch (err: unknown) {
     logger.error('[DIRECTION PROFILES CONFIG ERROR]', { error: String(err) });

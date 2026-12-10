@@ -22,7 +22,7 @@ import { translateApiError } from '@/i18n/errors';
 
 export function LoginPage() {
   const t = useLanguageStore((s) => s.t);
-  const { login, setCurrentView } = useAuthStore();
+  const { login, setCurrentView, passwordChangeNotice } = useAuthStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -130,6 +130,12 @@ export function LoginPage() {
           </CardHeader>
           <form onSubmit={handleSubmit}>
             <CardContent className="space-y-4">
+              {passwordChangeNotice && (
+                <div role="status" className="rounded-md border border-primary/30 bg-primary/10 px-4 py-3 text-sm">
+                  <p className="font-semibold">{t('adminUsers.passwordUpdatedTitle')}</p>
+                  <p>{t('adminUsers.passwordUpdatedLoginNotice')}</p>
+                </div>
+              )}
               {error && (
                 <div className="rounded-md bg-destructive/10 px-4 py-3 text-sm text-destructive">
                   {error}
@@ -207,6 +213,7 @@ export function LoginPage() {
                   {recoveryMessage && (
                     <p className="text-xs text-muted-foreground">{recoveryMessage}</p>
                   )}
+                  <a href="/reset-password" className="text-xs text-primary underline">{t('auth.resetHaveCode')}</a>
                 </div>
               )}
             </CardContent>

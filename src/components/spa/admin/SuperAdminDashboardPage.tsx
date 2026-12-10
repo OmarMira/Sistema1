@@ -65,13 +65,16 @@ export default function SuperAdminDashboardPage() {
     systemLoad: null as string | null,
   });
   const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState(false);
 
   // Load stats from API
   useEffect(() => {
     async function loadStats() {
       setStatsLoading(true);
+      setStatsError(false);
       try {
         const res = await fetch('/api/admin/stats');
+        if (!res.ok) throw new Error('Failed to load admin statistics');
         if (res.ok) {
           const data = await res.json();
           setStats({
@@ -84,6 +87,7 @@ export default function SuperAdminDashboardPage() {
           });
         }
       } catch (err) {
+        setStatsError(true);
         logger.error('Error loading stats:', { error: String(err) });
       } finally {
         setStatsLoading(false);
@@ -233,7 +237,11 @@ export default function SuperAdminDashboardPage() {
                   <div className="absolute right-0 top-0 h-full w-1/3 bg-gradient-to-l from-indigo-500/10 to-transparent pointer-events-none" />
                 </div>
 
-                <AdminStatCards t={t} stats={stats} loading={statsLoading} onNavigate={(v) => setCurrentView(v as ViewName)} />
+                {statsError ? (
+                  <p role="alert">{t('dashboard.loadError')}</p>
+                ) : (
+                  <AdminStatCards t={t} stats={stats} loading={statsLoading} onNavigate={(v) => setCurrentView(v as ViewName)} />
+                )}
 
                 <AdminQuickActions t={t} onNavigate={(v) => setCurrentView(v as ViewName)} />
               </div>

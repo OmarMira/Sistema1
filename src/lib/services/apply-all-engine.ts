@@ -17,7 +17,12 @@ import {
 } from '@/lib/services/rule-precedence-apply-all-resolver';
 import type { RuleRecord } from '@/lib/services/rule-precedence-import-resolver';
 import { JournalEntryService } from '@/lib/services/journal-entry.service';
-import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
+import {
+  eligibleForClassificationWhere,
+  loadPendingHumanDecisionRefs,
+  lockBankTransactionsForDecision,
+  withoutPendingHumanDecision,
+} from '@/lib/services/transaction-invariants';
 import { orderStableBatch } from '@/lib/services/apply-all-batch';
 import { requiresMovementBreakdown } from '@/lib/services/movement-breakdown-policy';
 import {
@@ -80,42 +85,8 @@ export const MAX_PER_BATCH = 200;
 // BankTransaction.importHash"). Resolved approvals (accepted/corrected/
 // rejected/...) never exclude — only the still-pending decision does.
 
-const PENDING_HUMAN_DECISION_ACTION = 'ai_classification_proposal';
-const PENDING_HUMAN_DECISION_STATUS = 'pending';
-
-async function loadPendingHumanDecisionImportHashes(
-  executor: Pick<typeof db, 'pendingApproval'>,
-  companyId: string,
-): Promise<string[]> {
-  const rows = await executor.pendingApproval.findMany({
-    where: {
-      companyId,
-      action: PENDING_HUMAN_DECISION_ACTION,
-      status: PENDING_HUMAN_DECISION_STATUS,
-    },
-    select: { payload: true },
-  });
-
-  const hashes: string[] = [];
-  for (const row of rows) {
-    const txId = (row.payload as { transactionId?: unknown } | null)?.transactionId;
-    if (typeof txId === 'string' && txId.length > 0) {
-      hashes.push(txId);
-    }
-  }
-  return hashes;
-}
-
-function withoutPendingHumanDecision(
-  pendingImportHashes: string[],
-): Prisma.BankTransactionWhereInput {
-  if (pendingImportHashes.length === 0) return {};
-  // importHash is nullable (NULL for non-imported rows) — those rows keep
-  // flowing, so the NULL case is matched explicitly alongside notIn.
-  return {
-    OR: [{ importHash: null }, { importHash: { notIn: pendingImportHashes } }],
-  };
-}
+// PendingApproval protection migrated to SSOT in transaction-invariants.ts
+// (covers both ai_classification_proposal and import_authority_conflict).
 
 // ─── Types ──────────────────────────────────────────────────
 
@@ -203,7 +174,48 @@ export interface ReviewedRuleSnapshot {
   entityFirstMode: boolean;
   rolePriorities: Record<string, number>;
   entityContexts: Array<{ pattern: string; role: string }>;
+  /**
+   * Reviewed mode only: the rows this SAME resolution attributed to another
+   * active rule, in MatchResult.matchedRules shape. `matchResult.matchedRules`
+   * keeps listing the candidate alone (activation/apply rely on that), so these
+   * winners are exposed here instead of being recomputed by a second pass.
+   */
+  otherWinners: MatchResult['matchedRules'];
   flags: { adapter: boolean; v2: boolean; mode: string };
+}
+
+/** Per-rule accumulation shape shared by the candidate winners and the other winners. */
+interface WinnerBucket {
+  ruleId: string;
+  ruleName: string;
+  txIds: string[];
+  confidenceDistribution: { high: number; medium: number; low: number };
+}
+
+function recordWinner(
+  target: Map<string, WinnerBucket>,
+  rule: { id: string; name: string },
+  txId: string,
+  confidenceLabel: 'high' | 'medium' | 'low' | undefined,
+): void {
+  const existing = target.get(rule.id);
+  if (existing) {
+    existing.txIds.push(txId);
+    if (confidenceLabel) {
+      existing.confidenceDistribution[confidenceLabel]++;
+    }
+    return;
+  }
+  target.set(rule.id, {
+    ruleId: rule.id,
+    ruleName: rule.name,
+    txIds: [txId],
+    confidenceDistribution: {
+      high: confidenceLabel === 'high' ? 1 : 0,
+      medium: confidenceLabel === 'medium' ? 1 : 0,
+      low: confidenceLabel === 'low' ? 1 : 0,
+    },
+  });
 }
 
 interface ExecuteMatchingResult {
@@ -216,7 +228,12 @@ async function executeMatching(
   companyId: string,
   mode: MatchingMode,
   options?: MatchOptions,
-  reviewed?: { reader: RuleMatchReader; candidate: RuleRecord },
+  reviewed?: {
+    reader: RuleMatchReader;
+    candidate: RuleRecord;
+    /** Fase 3c — optional [gte, lt) range the reviewed resolution is scoped to. */
+    periodRange?: { gte: Date; lt: Date };
+  },
 ): Promise<ExecuteMatchingResult> {
   const reader = reviewed?.reader ?? db;
   const efCtx = reviewed ? await loadEntityFirstContext(companyId, reader) : await loadEntityFirstContext(companyId);
@@ -262,8 +279,8 @@ async function executeMatching(
 
   // MATCH-TIME GUARD: rows governed by a still-pending human decision are
   // never proposed as candidates.
-  const pendingHumanDecisionHashes =
-    await loadPendingHumanDecisionImportHashes(reader, companyId);
+  const pendingHumanDecisionRefs =
+    await loadPendingHumanDecisionRefs(reader, companyId);
 
   const reviewStatus: Prisma.BankTransactionWhereInput = { status: { in: ['unreviewed', 'posted'] } };
   const loadedRows = await reader.bankTransaction.findMany({
@@ -272,8 +289,14 @@ async function executeMatching(
         eligibleForClassificationWhere({
           statementId: { in: statementIds },
         }),
-        withoutPendingHumanDecision(pendingHumanDecisionHashes),
+        withoutPendingHumanDecision(pendingHumanDecisionRefs),
         ...(reviewed ? [reviewStatus] : []),
+        // Fase 3c — optional reviewed-period scope: ONE conditional spread so
+        // rows outside the confirmed period never match. Inert when absent:
+        // no date clause reaches the query and the pass is byte-identical.
+        ...(reviewed?.periodRange
+          ? [{ date: { gte: reviewed.periodRange.gte, lt: reviewed.periodRange.lt } }]
+          : []),
       ],
     },
   });
@@ -293,12 +316,12 @@ async function executeMatching(
   let matchedCount = 0;
   let evaluatedCount = 0;
 
-  const winnerMap = new Map<string, {
-    ruleId: string;
-    ruleName: string;
-    txIds: string[];
-    confidenceDistribution: { high: number; medium: number; low: number };
-  }>();
+  const winnerMap = new Map<string, WinnerBucket>();
+  // Reviewed mode only: rows this resolution gives to ANOTHER active rule. They
+  // never enter `matchedRules` (review mode reports the candidate alone) and
+  // never consume the candidate cap, but they are kept from this single pass so
+  // callers can attribute them without a second engine run.
+  const otherWinnerMap: Map<string, WinnerBucket> | null = reviewed ? new Map() : null;
   const ambiguousTxs: AmbiguousTxEntry[] = [];
   const rolePriorities = await loadRolePriorities();
   const entityContexts = await reader.entityContext.findMany({
@@ -385,30 +408,18 @@ async function executeMatching(
       continue;
     }
 
-    if (reviewed && resolution.resolvedRule.id !== reviewed.candidate.id) continue;
-    matchedCount += 1;
-    const existing = winnerMap.get(resolution.resolvedRule.id);
-    if (existing) {
-      existing.txIds.push(tx.id);
-      if (resolution.confidenceLabel) {
-        existing.confidenceDistribution[resolution.confidenceLabel]++;
+    if (reviewed && resolution.resolvedRule.id !== reviewed.candidate.id) {
+      if (otherWinnerMap) {
+        recordWinner(otherWinnerMap, resolution.resolvedRule, tx.id, resolution.confidenceLabel);
       }
-    } else {
-      winnerMap.set(resolution.resolvedRule.id, {
-        ruleId: resolution.resolvedRule.id,
-        ruleName: resolution.resolvedRule.name,
-        txIds: [tx.id],
-        confidenceDistribution: {
-          high: resolution.confidenceLabel === 'high' ? 1 : 0,
-          medium: resolution.confidenceLabel === 'medium' ? 1 : 0,
-          low: resolution.confidenceLabel === 'low' ? 1 : 0,
-        },
-      });
+      continue;
     }
+    matchedCount += 1;
+    recordWinner(winnerMap, resolution.resolvedRule, tx.id, resolution.confidenceLabel);
   }
 
-  const matchResult: MatchResult = (() => {
-    const matchedRules = Array.from(winnerMap.entries()).map(([ruleId, entry]) => {
+  const toMatchedRuleEntries = (buckets: Map<string, WinnerBucket>): MatchResult['matchedRules'] =>
+    Array.from(buckets.entries()).map(([ruleId, entry]) => {
       const rule = rules.find((r) => r.id === ruleId);
       return {
         rule: { id: ruleId, name: entry.ruleName, priority: rule?.priority ?? null },
@@ -416,6 +427,9 @@ async function executeMatching(
         confidenceDistribution: entry.confidenceDistribution,
       };
     });
+
+  const matchResult: MatchResult = (() => {
+    const matchedRules = toMatchedRuleEntries(winnerMap);
 
     const matchedTxIds = new Set(matchedRules.flatMap((r) => r.txIds));
     const matchedTransactions = unmatchedTransactions.filter((tx) => matchedTxIds.has(tx.id));
@@ -448,15 +462,33 @@ async function executeMatching(
     ...(reviewed ? { reviewedSnapshot: {
       rules: ruleRecords, rows: unmatchedRows, statements: companyStatements,
       maxApplyTransactions: effectiveCap, ...efCtx, rolePriorities, entityContexts,
+      otherWinners: otherWinnerMap ? toMatchedRuleEntries(otherWinnerMap) : [],
       flags: { adapter: isRuleEngineAdapterEnabled(), v2: isRuleEngineV2Enabled(), mode: getEngineMode() },
     } } : {}),
   };
 }
 
+/** Optional reviewed-period scope for matchReviewedRuleCandidate (Fase 3c).
+ * Absent → the reviewed pass is byte-identical to the unscoped one. */
+export interface ReviewedPeriodOptions {
+  /** [gte, lt) UTC range covering the confirmed calendar period. */
+  periodRange?: { gte: Date; lt: Date };
+}
+
 /** Server-only seam: overlay one validated candidate; public options cannot enable it. */
-export async function matchReviewedRuleCandidate(reader: RuleMatchReader, companyId: string, candidate: RuleRecord) {
+export async function matchReviewedRuleCandidate(
+  reader: RuleMatchReader,
+  companyId: string,
+  candidate: RuleRecord,
+  options?: ReviewedPeriodOptions,
+) {
   if (candidate.companyId !== companyId) throw new Error('Candidate company mismatch');
-  const result = await executeMatching(companyId, { shadow: 'disabled' }, undefined, { reader, candidate });
+  const result = await executeMatching(
+    companyId,
+    { shadow: 'disabled' },
+    undefined,
+    { reader, candidate, periodRange: options?.periodRange },
+  );
   if (!result.reviewedSnapshot) throw new Error('Reviewed matching snapshot unavailable');
   return { match: result.matchResult, snapshot: result.reviewedSnapshot };
 }
@@ -606,16 +638,20 @@ export async function executeApplyAll(
 
   const allTxIds = matchResult.matchedRules.flatMap((r) => r.txIds);
 
-  // WRITE-TIME GUARD: a PendingApproval pending can appear between
-  // matchTransactions() and executeApplyAll() (TOCTOU). Re-read the
-  // governing decisions inside the apply transaction so a stale MatchResult
-  // can never classify a row that now awaits a human decision.
-  const pendingHumanDecisionHashes =
-    await loadPendingHumanDecisionImportHashes(tx, companyId);
+  // Level 1 + Level 2 lock before re-reading PendingApproval and claiming rows:
+  // prevents TOCTOU races with concurrent conflict creation or resolution.
+  await lockBankTransactionsForDecision(tx, companyId, allTxIds);
+
+  // WRITE-TIME GUARD: re-read all pending human decisions (AI proposals and
+  // authority conflicts) inside the transaction after acquiring row/advisory locks.
+  const pendingHumanDecisionRefs = await loadPendingHumanDecisionRefs(tx, companyId);
+  const hasPendingDecisions =
+    pendingHumanDecisionRefs.importHashes.length > 0 ||
+    pendingHumanDecisionRefs.transactionIds.length > 0;
   const writeGuard = (base: Prisma.BankTransactionWhereInput): Prisma.BankTransactionWhereInput =>
-    pendingHumanDecisionHashes.length === 0
+    !hasPendingDecisions
       ? base
-      : { AND: [base, withoutPendingHumanDecision(pendingHumanDecisionHashes)] };
+      : { AND: [base, withoutPendingHumanDecision(pendingHumanDecisionRefs)] };
 
   const stillUnmatched = await tx.bankTransaction.findMany({
     where: writeGuard(eligibleForClassificationWhere({

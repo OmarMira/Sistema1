@@ -3,6 +3,7 @@ import { matchReviewedRuleCandidate, type MatchResult } from './apply-all-engine
 import { db } from '@/lib/db';
 import { type RuleRecord } from '@/lib/services/rule-precedence-import-resolver';
 import { executeSingleRuleClassificationApply, type SingleRuleApplyInput } from './single-rule-apply.service';
+import { validateActiveRuleAccountingIntegrity } from './active-rule-integrity';
 
 export interface ReviewedActivationResult {
   rule: {
@@ -18,11 +19,23 @@ export interface ReviewedActivationResult {
   matchedPreviewCount: number;
 }
 
+export interface ReviewedApplyMovement {
+  id: string;
+  /** ISO date (YYYY-MM-DD) of the movement. */
+  date: string;
+  description: string;
+  amount: number;
+}
+
 export interface ReviewedApplyPreviewResult {
   totalCount: number;
   totalAmount: number;
   matchedRules: Array<{ id: string; name: string; priority: number | null; txIds: string[] }>;
   remaining: number;
+  /** Concrete movements the user reviews before confirming. */
+  movements: ReviewedApplyMovement[];
+  /** Calendar month(s) the movements fall in: 'YYYY-MM' or 'YYYY-MM..YYYY-MM'; null when empty. */
+  period: string | null;
 }
 
 export async function activateReviewedRule(
@@ -54,6 +67,25 @@ export async function activateReviewedRule(
       throw new ScopedRuleWriteError('Scope changed since preview; activation blocked', 409);
     }
 
+    try {
+      await validateActiveRuleAccountingIntegrity(
+        {
+          companyId,
+          transactionDirection: fresh.transactionDirection,
+          glAccountId: fresh.glAccountId,
+          debitGlAccountId: fresh.debitGlAccountId,
+          creditGlAccountId: fresh.creditGlAccountId,
+        },
+        tx,
+      );
+    } catch (validationErr: unknown) {
+      const message =
+        validationErr instanceof Error
+          ? validationErr.message
+          : 'Active rule accounting validation failed';
+      throw new ScopedRuleWriteError(message, 400);
+    }
+
     return tx.bankRule.update({
       where: { id: ruleId },
       data: { isActive: true },
@@ -69,27 +101,196 @@ export async function activateReviewedRule(
   };
 }
 
-export async function reviewedApplyPreview(companyId: string, ruleId: string): Promise<ReviewedApplyPreviewResult> {
+export async function reviewedApplyPreview(
+  companyId: string,
+  ruleId: string,
+  period?: string,
+): Promise<ReviewedApplyPreviewResult> {
   const existing = await db.bankRule.findFirst({ where: { id: ruleId, companyId } });
   if (!existing) throw new ScopedRuleWriteError('Rule not found', 404);
 
   const candidate = toCandidate(existing);
-  const { match } = await matchReviewedRuleCandidate(db, companyId, candidate);
+  // Fase 3c — the SAME server-side period filter the apply re-verifies with:
+  // one parsed range injected into the reviewed match, so the FIRST preview
+  // only ever reports movements inside the chosen period. Absent period →
+  // the legacy 3-argument unscoped call (inert).
+  const periodRange = period === undefined ? undefined : requirePeriodRange(period);
+  const { match } = await matchReviewedRuleCandidate(
+    db,
+    companyId,
+    candidate,
+    ...(periodRange ? [{ periodRange }] : []),
+  );
 
-  return formatMatchResult(match, existing.id, existing.name, existing.priority);
+  return buildPreview(match, existing);
+}
+
+/**
+ * Fase 3c — parse a confirmed review period ('YYYY-MM' or 'YYYY-MM..YYYY-MM')
+ * into a [gte, lt) UTC range covering those calendar months. This is the ONE
+ * parser shared by the preview and the apply — the filter is never duplicated.
+ * null when the string is not a valid period.
+ */
+export function parsePeriodRange(period: string): { gte: Date; lt: Date } | null {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])(?:\.\.(\d{4})-(0[1-9]|1[0-2]))?$/.exec(period);
+  if (!match) return null;
+  const startYear = Number(match[1]);
+  const startMonth = Number(match[2]) - 1;
+  const endYear = match[3] !== undefined ? Number(match[3]) : startYear;
+  const endMonth = match[4] !== undefined ? Number(match[4]) - 1 : startMonth;
+  if (endYear < startYear || (endYear === startYear && endMonth < startMonth)) return null;
+  return {
+    gte: new Date(Date.UTC(startYear, startMonth, 1)),
+    lt: new Date(Date.UTC(endYear, endMonth + 1, 1)),
+  };
+}
+
+function requirePeriodRange(period: string): { gte: Date; lt: Date } {
+  const range = parsePeriodRange(period);
+  if (!range) {
+    throw new ScopedRuleWriteError(
+      `Invalid period "${period}": expected a month (YYYY-MM) or range (YYYY-MM..YYYY-MM)`,
+      400,
+    );
+  }
+  return range;
+}
+
+function isoDate(value: unknown): string {
+  return value instanceof Date && !Number.isNaN(value.getTime())
+    ? value.toISOString().slice(0, 10)
+    : '';
+}
+
+async function loadTxDates(txIds: string[]): Promise<Map<string, Date>> {
+  if (txIds.length === 0) return new Map();
+  const rows = await db.bankTransaction.findMany({
+    where: { id: { in: txIds } },
+    select: { id: true, date: true },
+  });
+  return new Map(rows.map((row) => [row.id, row.date]));
+}
+
+/** Calendar month(s) covered by ISO dates: 'YYYY-MM', 'YYYY-MM..YYYY-MM' or null. */
+function periodOf(dates: string[]): string | null {
+  const months = [...new Set(dates.filter(Boolean).map((d) => d.slice(0, 7)))].sort();
+  if (months.length === 0) return null;
+  return months.length === 1 ? months[0] : `${months[0]}..${months[months.length - 1]}`;
+}
+
+/** Period the CURRENT match covers, computed from the stored movement dates. */
+async function matchPeriod(match: MatchResult): Promise<string | null> {
+  const dateById = await loadTxDates(match.transactions.map((tx) => tx.id));
+  return periodOf(match.transactions.map((tx) => isoDate(dateById.get(tx.id))));
+}
+
+async function buildPreview(
+  match: MatchResult,
+  existing: { id: string; name: string; priority: number | null },
+): Promise<ReviewedApplyPreviewResult> {
+  const txIds = match.transactions.map((tx) => tx.id);
+  const dateById = await loadTxDates(txIds);
+  const movements = match.transactions
+    .map((tx) => ({
+      id: tx.id,
+      date: isoDate(dateById.get(tx.id)),
+      description: tx.description,
+      amount: Number(tx.amount),
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  return {
+    totalCount: match.totalCount,
+    totalAmount: match.totalAmount,
+    matchedRules: [
+      {
+        id: existing.id,
+        name: existing.name,
+        priority: existing.priority ?? null,
+        txIds,
+      },
+    ],
+    remaining: match.remaining ?? 0,
+    movements,
+    period: periodOf(movements.map((m) => m.date)),
+  };
+}
+
+export interface ApplyReviewedRuleOptions {
+  /**
+   * Fase 3 — exact movement ids the user reviewed in the preview. When
+   * provided, the apply verifies that the CURRENT match set is identical to
+   * the reviewed set (per-movement identity, not just the total) BEFORE
+   * writing anything. On divergence it fails closed: no writes, and a fresh
+   * preview is returned so the caller can re-review the new set.
+   */
+  reviewedTxIds?: string[];
+  /**
+   * Fase 3 — the period the preview reported ('YYYY-MM' or
+   * 'YYYY-MM..YYYY-MM'). When provided, the apply verifies that the current
+   * match still covers the SAME period before writing anything; a mismatch is
+   * rejected with no writes (ScopedRuleWriteError 409).
+   */
+  period?: string;
+}
+
+export interface ApplyReviewedRuleResult {
+  appliedCount: number;
+  /** 'APPLIED' when writes happened; 'STALE_PREVIEW' when nothing was written. */
+  status: 'APPLIED' | 'STALE_PREVIEW';
+  /** Fresh preview, present only when status is 'STALE_PREVIEW' (fail closed). */
+  preview?: ReviewedApplyPreviewResult;
 }
 
 export async function applyReviewedRule(
   companyId: string,
   ruleId: string,
   userId: string,
-): Promise<{ appliedCount: number }> {
+  options?: ApplyReviewedRuleOptions,
+): Promise<ApplyReviewedRuleResult> {
   const existing = await db.bankRule.findFirst({ where: { id: ruleId, companyId } });
   if (!existing) throw new ScopedRuleWriteError('Rule not found', 404);
   if (!existing.isActive) throw new ScopedRuleWriteError('Rule must be active to apply', 409);
 
   const candidate = toCandidate(existing);
-  const { match } = await matchReviewedRuleCandidate(db, companyId, candidate);
+  // Fase 3c — the confirmed period scopes the fresh match itself: rows outside
+  // it never match, so they can never be previewed NOR applied. Same parsed
+  // range, same engine injection as the preview (one filter, no duplication).
+  const periodRange = options?.period === undefined ? undefined : requirePeriodRange(options.period);
+  const { match } = await matchReviewedRuleCandidate(
+    db,
+    companyId,
+    candidate,
+    ...(periodRange ? [{ periodRange }] : []),
+  );
+
+  if (options?.period !== undefined) {
+    const currentPeriod = await matchPeriod(match);
+    if (currentPeriod !== options.period) {
+      // Fail closed: the period the user confirmed no longer describes the
+      // current (in-range) match — e.g. it became empty. Nothing is written.
+      throw new ScopedRuleWriteError(
+        `Period mismatch: confirmed ${options.period}, the current match covers ${currentPeriod ?? 'no movements'}`,
+        409,
+      );
+    }
+  }
+
+  if (options?.reviewedTxIds) {
+    const reviewed = [...new Set(options.reviewedTxIds)].sort();
+    const fresh = match.transactions.map((tx) => tx.id).sort();
+    const unchanged =
+      reviewed.length === fresh.length && reviewed.every((id, index) => id === fresh[index]);
+    if (!unchanged) {
+      // Fail closed: the user reviewed a different movement set than the one
+      // that matches now. Nothing is written; the fresh preview is returned
+      // so the caller can show the new set for re-review.
+      return {
+        appliedCount: 0,
+        status: 'STALE_PREVIEW',
+        preview: await buildPreview(match, existing),
+      };
+    }
+  }
 
   const debitIds = match.transactions
     .filter((tx) => Number(tx.amount) < 0)
@@ -116,7 +317,7 @@ export async function applyReviewedRule(
     return executeSingleRuleClassificationApply(tx, applyInput);
   });
 
-  return { appliedCount: result.actualMatched };
+  return { appliedCount: result.actualMatched, status: 'APPLIED' as const };
 }
 
 function toCandidate(rule: {
@@ -146,28 +347,6 @@ function toCandidate(rule: {
     debitGlAccountId: rule.debitGlAccountId ?? null,
     creditGlAccountId: rule.creditGlAccountId ?? null,
     isActive: rule.isActive,
-  };
-}
-
-function formatMatchResult(
-  match: MatchResult,
-  ruleId: string,
-  ruleName: string,
-  rulePriority: number | null,
-): ReviewedApplyPreviewResult {
-  const txIds = match.transactions.map((tx) => tx.id);
-  return {
-    totalCount: match.totalCount,
-    totalAmount: match.totalAmount,
-    matchedRules: [
-      {
-        id: ruleId,
-        name: ruleName,
-        priority: rulePriority ?? null,
-        txIds,
-      },
-    ],
-    remaining: match.remaining ?? 0,
   };
 }
 

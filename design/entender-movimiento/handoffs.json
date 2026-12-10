@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "chosen": "03-ficha.html",
+  "handoffs": {
+    "03-ficha.html": {
+      "status": "implemented",
+      "queued": false,
+      "sentAt": "2026-11-23T22:50:53.790Z",
+      "startedAt": "2026-11-23T22:50:57.143Z",
+      "implementedAt": "2026-11-23T22:53:42.089Z",
+      "note": "Implemented standalone Next.js route /entender-movimiento with four synthetic disclosures. Two component tests passed; no live app preview verified."
+    }
+  }
+}

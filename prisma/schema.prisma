@@ -9,6 +9,7 @@ datasource db {
 
 enum TransactionIntent {
   LOAN_PAYMENT
+  CREDIT_CARD_PAYMENT
   RENT_PAYMENT
   OPERATING_EXPENSE
   OWNER_CONTRIBUTION

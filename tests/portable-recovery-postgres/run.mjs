@@ -23,8 +23,10 @@
  * the child environment), no credentials, no backups, no SMTP/relay.
  *
  * Usage: node tests/portable-recovery-postgres/run.mjs
+ * Default discovery runs every *.pg.test.ts in this directory EXCEPT the files
+ * owned by run-economic-prepared.mjs (they refuse any other cluster by design).
  * Optional: PORTABLE_RECOVERY_PG_TEST=<file>.pg.test.ts runs exactly one
- * existing test file from this directory instead of the default discovery.
+ * existing test file from this directory (owned or not) instead of discovery.
  * Exit: 0 green, 1 red, 2 unavailable (Docker or the local image is missing).
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -41,6 +43,13 @@ const IMAGE = 'postgres:16-alpine';
 const DATABASE = 'accountexpress_bootstraptest';
 const SCOPE = 'portable-recovery-t15';
 const PG_TEST_SUFFIX = '.pg.test.ts';
+// Owned by run-economic-prepared.mjs: these read ECONOMIC_PREPARED_PG_* and
+// refuse any other cluster by design, so default discovery here skips them.
+const OWNED_BY_ECONOMIC_PREPARED_RUNNER = [
+  'economic-prepared.pg.test.ts',
+  'inactive-rule-closure.pg.test.ts',
+  'subaccount-creation.pg.test.ts',
+];
 
 /** Quote a caller-controlled value for an error without echoing it verbatim. */
 function quoteForError(value) {
@@ -50,9 +59,18 @@ function quoteForError(value) {
     .replace(/[\u007f-\u009f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
+/** Default discovery: every *.pg.test.ts in `dir` that no other runner owns. */
+function discoverPgTests(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(PG_TEST_SUFFIX)
+      && !OWNED_BY_ECONOMIC_PREPARED_RUNNER.includes(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+}
+
 /**
  * Resolve PORTABLE_RECOVERY_PG_TEST to one authorized test file name.
- * - undefined -> null: no filter argument, default discovery stays identical.
+ * - undefined -> null: no filter argument, the default discovery is used.
  * - a plain existing `<suffix>` file name in `dir` -> that name.
  * - anything else throws (no separators, no `..`, no escapes, must exist).
  */
@@ -212,14 +230,16 @@ async function main() {
     };
     console.log(`PORTABLE_RECOVERY_PG_DATA_DIR ${dataDir}`);
 
-    // Optional single-file selection: unset keeps the default discovery (all
-    // *.pg.test.ts) byte-identical, while a set value must name exactly one
-    // existing test file in this directory.
+    // Optional single-file selection: unset uses the default discovery, while a
+    // set value must name exactly one existing test file in this directory and
+    // reaches vitest unchanged, even when it names an owned file.
     const selection = parsePgTestSelection(process.env.PORTABLE_RECOVERY_PG_TEST, here);
+    const targets = selection ? [selection] : discoverPgTests(here);
+    if (targets.length === 0) throw new Error(`No *${PG_TEST_SUFFIX} files to run in ${path.basename(here)}`);
     const child = spawn(process.execPath, [
       path.join(root, 'node_modules', 'vitest', 'vitest.mjs'),
       'run', '--config', path.join(here, 'vitest.config.mts'),
-      ...(selection ? [`tests/portable-recovery-postgres/${selection}`] : []),
+      ...targets.map((name) => `tests/portable-recovery-postgres/${name}`),
     ], { cwd: root, env, stdio: 'inherit', windowsHide: true });
     const code = await new Promise((resolve, reject) => {
       child.on('error', reject);

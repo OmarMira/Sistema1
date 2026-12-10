@@ -219,7 +219,7 @@ export function FinancialDashboardPage() {
           <div><p className="text-sm">{copy.opening}</p><p className="text-2xl font-semibold tabular-nums">{money(context!.opening)}</p><p className="text-sm text-muted-foreground">{date(context!.start)}</p></div>
           <div><p className="text-sm">{copy.closing}</p><p className="text-2xl font-semibold tabular-nums">{money(context!.closing)}</p><p className="text-sm text-muted-foreground">{date(context!.end)}</p></div>
         </div>
-        {!context!.verified && <p role="alert" className="mt-4 text-sm text-amber-700 dark:text-amber-400">{copy.coverage}</p>}
+        {!context!.verified && <p role="alert" className="mt-4 text-sm text-warning">{copy.coverage}</p>}
         {!context!.fullYear && <p className="mt-2 text-sm text-muted-foreground">{copy.partialYear}</p>}
       </Card>
       <Card role="region" className={panel} aria-label={copy.activity}>
@@ -230,7 +230,7 @@ export function FinancialDashboardPage() {
           <div className="mt-4 grid gap-4 md:grid-cols-2">
             {[[copy.incoming, totals.incoming, copy.incomeHelp], [copy.outgoing, totals.outgoing, copy.expenseHelp]].map(([label, amount, description], index) => {
               const Icon = [TrendingUp, TrendingDown][index];
-              const iconClass = ['bg-emerald-100 text-emerald-600 dark:bg-emerald-950', 'bg-orange-100 text-orange-600 dark:bg-orange-950'][index];
+              const iconClass = ['bg-success/15 text-success-text', 'bg-orange-100 text-orange-600 dark:bg-orange-950'][index];
               return <Card key={String(label)} className="relative overflow-hidden"><CardContent className="p-6"><div className="flex items-start justify-between gap-3"><div className="min-w-0 space-y-1"><h3 className="text-sm font-medium text-muted-foreground">{label}</h3><p className="break-words text-2xl font-bold tracking-tight tabular-nums">{money(Number(amount))}</p></div><span className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${iconClass}`}><Icon className="size-5" aria-hidden="true" /></span></div><p className="mt-3 text-xs text-muted-foreground">{description}</p></CardContent></Card>;
             })}
           </div>
@@ -286,7 +286,7 @@ export function FinancialDashboardPage() {
           <Button variant="outline" onClick={() => setActiveTab('movements')}>{copy.filters}</Button>
           {invalidDates ? <p role="alert">{copy.invalidDates}</p> : !visible.length ? <p role="status">{copy.empty}</p> : <>
         <BankActivityCharts data={data} visible={visible} months={months} language={language} money={money} />
-        <details className={panel}><summary className="cursor-pointer font-semibold">{copy.categories}</summary><p className="mt-3 text-sm text-muted-foreground">{copy.categoriesHelp}</p><div className="mt-4 grid gap-6 sm:grid-cols-2">{(['credito', 'debito'] as const).map(type => <div key={type}><h3 className="font-medium">{type === 'credito' ? copy.incoming : copy.outgoing}</h3>{bankCategories(visible, type).length ? bankCategories(visible, type).map(c => <div key={c.name} className="mt-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><span>{categoryName(c.name)}</span><span>{money(c.value)} · {c.percentage.toFixed(1)}%</span></div><div className="mt-1 h-2 rounded bg-muted"><div className="h-2 rounded bg-teal-600" style={{
+        <details className={panel}><summary className="cursor-pointer font-semibold">{copy.categories}</summary><p className="mt-3 text-sm text-muted-foreground">{copy.categoriesHelp}</p><div className="mt-4 grid gap-6 sm:grid-cols-2">{(['credito', 'debito'] as const).map(type => <div key={type}><h3 className="font-medium">{type === 'credito' ? copy.incoming : copy.outgoing}</h3>{bankCategories(visible, type).length ? bankCategories(visible, type).map(c => <div key={c.name} className="mt-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><span>{categoryName(c.name)}</span><span>{money(c.value)} · {c.percentage.toFixed(1)}%</span></div><div className="mt-1 h-2 rounded bg-muted"><div className="h-2 rounded bg-primary" style={{
                     width: `${c.percentage}%`
                   }} /></div></div>) : <p className="mt-2 text-sm text-muted-foreground">{type === 'credito' ? copy.noIncome : copy.noExpense}</p>}</div>)}</div></details>
           </>}
@@ -298,7 +298,7 @@ export function FinancialDashboardPage() {
           <h2 className="font-semibold">{copy.monthly}</h2><p className="mt-1 text-sm text-muted-foreground">{copy.monthlyHelp}</p>
           <div className="mt-4 overflow-x-auto"><table aria-label={language === 'en' ? 'Monthly movement summary' : 'Resumen mensual de movimientos'} className="w-full min-w-[680px] text-left text-sm">
             <thead><tr>{[copy.month, copy.incoming, copy.outgoing, copy.net, copy.bankClosing, copy.closingDate].map(label => <th key={label} scope="col" className="border-b p-3 font-medium">{label}</th>)}</tr></thead>
-            <tbody>{months.map(m => <tr key={m.key} className="border-b last:border-0"><th scope="row" className="p-3 font-medium capitalize">{monthName(m.key.slice(5), true)} {data.year}</th><td className="p-3 tabular-nums"><span>{money(m.incoming)}</span><span aria-hidden="true" className="mt-1 block h-1 rounded bg-emerald-600" style={{
+            <tbody>{months.map(m => <tr key={m.key} className="border-b last:border-0"><th scope="row" className="p-3 font-medium capitalize">{monthName(m.key.slice(5), true)} {data.year}</th><td className="p-3 tabular-nums"><span>{money(m.incoming)}</span><span aria-hidden="true" className="mt-1 block h-1 rounded bg-success" style={{
                       width: `${m.incoming / barMax * 100}%`
                     }} /></td><td className="p-3 tabular-nums"><span>{money(m.outgoing)}</span><span aria-hidden="true" className="mt-1 block h-1 rounded bg-orange-600" style={{
                       width: `${m.outgoing / barMax * 100}%`

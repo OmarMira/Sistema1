@@ -5,7 +5,7 @@ import { CheckCircle2, XCircle } from 'lucide-react';
 export function BalanceIndicator({ balanced }: { balanced: boolean }) {
   if (balanced) {
     return (
-      <span className="inline-flex items-center gap-1 text-sm font-medium text-emerald-600 dark:text-emerald-400">
+      <span className="inline-flex items-center gap-1 text-sm font-medium text-success-text">
         <CheckCircle2 className="size-4" />
         Balanced
       </span>

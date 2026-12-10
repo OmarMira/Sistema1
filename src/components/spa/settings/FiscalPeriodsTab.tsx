@@ -326,7 +326,7 @@ export function FiscalPeriodsTab() {
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div>
                 <CardTitle className="text-lg flex items-center gap-2 font-semibold">
-                  <Calendar className="size-5 text-indigo-500" />
+                  <Calendar className="size-5 text-primary-text" />
                   {t('settings.fiscalPeriodsTab')}
                 </CardTitle>
                 <CardDescription className="mt-1">{t('settings.fiscalYear')}</CardDescription>
@@ -338,16 +338,16 @@ export function FiscalPeriodsTab() {
                     <Button
                       variant="outline"
                       size="sm"
-                      className="border-indigo-200 hover:border-indigo-300 dark:border-indigo-900/50"
+                      className="border-primary/40 hover:border-primary"
                     >
-                      <Sparkles className="size-3.5 mr-1.5 text-indigo-500 animate-pulse" />
+                      <Sparkles className="size-3.5 mr-1.5 text-primary-text animate-pulse" />
                       {dt.autoGeneration}
                     </Button>
                   </DialogTrigger>
                   <DialogContent className="sm:max-w-[425px]">
                     <DialogHeader>
                       <DialogTitle className="flex items-center gap-2">
-                        <Sparkles className="size-5 text-indigo-500" />
+                        <Sparkles className="size-5 text-primary-text" />
                         {dt.generatePeriods}
                       </DialogTitle>
                       <DialogDescription>{dt.autoGenDesc}</DialogDescription>
@@ -404,7 +404,7 @@ export function FiscalPeriodsTab() {
                       <Button
                         onClick={handleGeneratePeriods}
                         disabled={generating}
-                        className="bg-indigo-600 hover:bg-indigo-700"
+                        className="bg-primary hover:bg-primary/90"
                       >
                         {generating ? <Loader2 className="size-4 animate-spin mr-1" /> : null}
                         {dt.generateFiscalYear}
@@ -419,7 +419,7 @@ export function FiscalPeriodsTab() {
                     <Button
                       variant="destructive"
                       size="sm"
-                      className="bg-amber-600 hover:bg-amber-700 text-white border-none"
+                      className="bg-warning hover:bg-warning/90 text-white border-none"
                     >
                       <Lock className="size-3.5 mr-1.5" />
                       {dt.yearEndClose}
@@ -427,8 +427,8 @@ export function FiscalPeriodsTab() {
                   </DialogTrigger>
                   <DialogContent className="sm:max-w-[425px]">
                     <DialogHeader>
-                      <DialogTitle className="flex items-center gap-2 text-amber-600">
-                        <AlertTriangle className="size-5 text-amber-500 animate-bounce" />
+                      <DialogTitle className="flex items-center gap-2 text-warning">
+                        <AlertTriangle className="size-5 text-warning animate-bounce" />
                         {dt.yearEndCloseTitle}
                       </DialogTitle>
                       <DialogDescription>{dt.yearEndCloseDesc}</DialogDescription>
@@ -442,7 +442,7 @@ export function FiscalPeriodsTab() {
                           onChange={(e) => setCloseYear(Number(e.target.value))}
                         />
                       </div>
-                      <div className="rounded-lg bg-amber-50 dark:bg-amber-950/20 p-3 border border-amber-200/40 text-amber-800 dark:text-amber-300 text-xs leading-relaxed space-y-1">
+                      <div className="rounded-lg bg-warning/15 p-3 border border-warning/40 text-warning text-xs leading-relaxed space-y-1">
                         <p className="font-semibold">{dt.accountingWarning}</p>
                         <p>{dt.warning1}</p>
                         <p>{dt.warning2}</p>
@@ -455,7 +455,7 @@ export function FiscalPeriodsTab() {
                       <Button
                         onClick={handleYearEndClose}
                         disabled={closing}
-                        className="bg-amber-600 hover:bg-amber-700 text-white"
+                        className="bg-warning hover:bg-warning/90 text-white"
                       >
                         {closing ? <Loader2 className="size-4 animate-spin mr-1" /> : null}
                         {dt.executeClose}
@@ -579,8 +579,8 @@ export function FiscalPeriodsTab() {
                           variant={period.isLocked ? 'outline' : 'outline'}
                           className={`text-xs ${
                             period.isLocked
-                              ? 'border-amber-200/50 bg-amber-50 text-amber-700 dark:bg-amber-950/20 dark:text-amber-400'
-                              : 'border-emerald-200/50 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/20 dark:text-emerald-400'
+                              ? 'border-warning/40 bg-warning/15 text-warning'
+                              : 'border-success/40 bg-success/15 text-success-text'
                           }`}
                         >
                           {period.isLocked ? dt.closed : dt.open}
@@ -593,7 +593,7 @@ export function FiscalPeriodsTab() {
                             size="sm"
                             onClick={() => setLockTarget(period)}
                             disabled={toggling}
-                            className="text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50/50"
+                            className="text-xs text-warning hover:bg-warning/20"
                           >
                             <Lock className="size-3.5 mr-1.5" />
                             {dt.lock}
@@ -619,7 +619,7 @@ export function FiscalPeriodsTab() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
-              <Lock className="size-5 text-amber-500" />
+              <Lock className="size-5 text-warning" />
               {t('settings.periods.confirmLock')}
             </AlertDialogTitle>
             <AlertDialogDescription className="space-y-3">
@@ -636,7 +636,7 @@ export function FiscalPeriodsTab() {
             <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => lockTarget && handleLockPeriod(lockTarget)}
-              className="bg-amber-600 hover:bg-amber-700 text-white"
+              className="bg-warning hover:bg-warning/90 text-white"
             >
               {dt.confirmLock}
             </AlertDialogAction>

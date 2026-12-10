@@ -234,7 +234,7 @@ export function ModulesTab() {
                   {t(`settings.modules.reason.${state.reason}`)}
                 </p>
                 {state.reason === 'MISSING_DEPENDENCY' && state.missingDependencies.length > 0 && (
-                  <p className="text-sm text-amber-600" data-testid={`module-missing-${entry.key}`}>
+                  <p className="text-sm text-warning" data-testid={`module-missing-${entry.key}`}>
                     {t('settings.modules.missingDependency')}:{' '}
                     {state.missingDependencies.map((dependency) => displayNameOf(dependency)).join(', ')}
                   </p>

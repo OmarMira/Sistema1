@@ -300,7 +300,7 @@ export function UsersTab() {
                         <TableCell>
                           <Badge
                             variant={u.isActive ? 'default' : 'secondary'}
-                            className={`text-xs ${u.isActive ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : ''}`}
+                            className={`text-xs ${u.isActive ? 'bg-success/15 text-success-text' : ''}`}
                           >
                             {u.isActive ? t('users.active') : t('users.inactive')}
                           </Badge>

@@ -5,9 +5,9 @@ import { useLanguageStore } from '@/store/language-store';
 
 const BALANCE_STYLES: Record<string, string> = {
   debit:
-    'bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+    'bg-primary/15 text-primary-text border-primary/20',
   credit:
-    'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+    'bg-success/15 text-success-text border-success/20',
 };
 
 const BALANCE_KEYS: Record<string, string> = {
@@ -25,7 +25,7 @@ export function BalanceBadge({ normalBalance, className }: BalanceBadgeProps) {
   const label = t(BALANCE_KEYS[normalBalance] ?? normalBalance);
   const style =
     BALANCE_STYLES[normalBalance] ??
-    'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-300';
+    'bg-muted text-foreground';
 
   return (
     <Badge variant="outline" className={`font-medium ${style} ${className ?? ''}`}>

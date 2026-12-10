@@ -30,9 +30,9 @@ function formatRate(value: number | null): string {
 }
 
 function getPassedIcon(passed: boolean | undefined): { icon: React.ComponentType<{ className?: string }>; color: string } {
-  if (passed === true) return { icon: CheckCircle, color: 'text-green-600 dark:text-green-400' };
+  if (passed === true) return { icon: CheckCircle, color: 'text-success-text' };
   if (passed === false) return { icon: XCircle, color: 'text-red-600 dark:text-red-400' };
-  return { icon: MinusCircle, color: 'text-gray-400 dark:text-gray-500' };
+  return { icon: MinusCircle, color: 'text-muted-foreground' };
 }
 
 function RateSkeleton() {

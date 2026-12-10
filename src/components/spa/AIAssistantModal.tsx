@@ -622,8 +622,7 @@ export function AIAssistantModal() {
 
           {/* Modal */}
           <motion.div
-            className="relative z-10 flex w-[90%] max-w-4xl max-h-[90vh] h-[800px] flex-col overflow-hidden rounded-2xl shadow-2xl"
-            style={{ backgroundColor: '#1a2332' }}
+            className="relative z-10 flex w-[90%] max-w-4xl max-h-[90vh] h-[800px] flex-col overflow-hidden rounded-2xl bg-inverse shadow-2xl"
             variants={modalVariants}
             initial="hidden"
             animate="visible"
@@ -631,17 +630,17 @@ export function AIAssistantModal() {
             onClick={(e) => e.stopPropagation()}
           >
             {/* ── Header ── */}
-            <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
+            <div className="flex items-center justify-between border-b border-inverse-border px-6 py-4">
               <div className="flex items-center gap-3">
                 <div className="flex size-10 items-center justify-center rounded-xl bg-purple-600/20">
                   <Sparkles className="size-5 text-purple-400" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-semibold text-white">{t('aiAssistant.title')}</h2>
-                  <p className="text-xs text-slate-400">
+                  <h2 className="text-lg font-semibold text-inverse-foreground">{t('aiAssistant.title')}</h2>
+                  <p className="text-xs text-inverse-muted-foreground">
                     {activeCompany?.legalName ?? 'AccountExpress'}{' '}
-                    <span className="text-slate-500">·</span>{' '}
-                    <span className="text-slate-500">{activeCompany?.taxId ?? ''}</span>
+                    <span className="text-inverse-muted-foreground">·</span>{' '}
+                    <span className="text-inverse-muted-foreground">{activeCompany?.taxId ?? ''}</span>
                   </p>
                 </div>
               </div>
@@ -664,7 +663,7 @@ export function AIAssistantModal() {
                       'flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
                       mode === 'chat'
                         ? 'bg-blue-600 text-white shadow-sm'
-                        : 'text-slate-400 hover:text-white',
+                        : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                     )}
                   >
                     <MessageSquare className="size-3.5" />
@@ -690,7 +689,7 @@ export function AIAssistantModal() {
                       'flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
                       mode === 'create-rule'
                         ? 'bg-blue-600 text-white shadow-sm'
-                        : 'text-slate-400 hover:text-white',
+                        : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                     )}
                   >
                     <FilePlus2 className="size-3.5" />
@@ -700,7 +699,7 @@ export function AIAssistantModal() {
 
                 <button
                   onClick={() => setAiAssistantOpen(false)}
-                  className="ml-2 flex size-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+                  className="ml-2 flex size-8 items-center justify-center rounded-lg text-inverse-muted-foreground transition-colors hover:bg-white/10 hover:text-inverse-foreground"
                 >
                   <X className="size-5" />
                 </button>
@@ -731,7 +730,7 @@ export function AIAssistantModal() {
                   handleSaveWizardAccount={handleSaveWizardAccount}
                 />
                 {memoryProposal && memoryProposal.companyId === activeCompany?.id && (
-                  <section className="max-h-[40%] space-y-2 overflow-y-auto border-t border-white/10 p-4 text-sm text-white" aria-label={t('aiAssistant.memoryProposal')}>
+                  <section className="max-h-[40%] space-y-2 overflow-y-auto border-t border-inverse-border p-4 text-sm text-inverse-foreground" aria-label={t('aiAssistant.memoryProposal')}>
                     <p className="font-semibold">{t('aiAssistant.memoryProposal')}</p>
                     <p className="break-words font-medium">{memoryProposal.proposal.title}</p>
                     <p className="whitespace-pre-wrap break-words">{memoryProposal.proposal.content}</p>

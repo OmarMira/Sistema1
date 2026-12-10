@@ -52,8 +52,8 @@ export default function ReadinessChecksTable({ checks, failedChecks, t }: Readin
                   <div className="flex items-center gap-2">
                     {check.passed ? (
                       <>
-                        <CheckCircle className="size-4 text-green-600 dark:text-green-400" />
-                        <span className="text-green-700 dark:text-green-300">{t('admin.readiness.passed')}</span>
+                        <CheckCircle className="size-4 text-success-text" />
+                        <span className="text-success-text">{t('admin.readiness.passed')}</span>
                       </>
                     ) : (
                       <>

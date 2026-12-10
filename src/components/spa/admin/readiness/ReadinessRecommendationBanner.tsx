@@ -8,9 +8,9 @@ interface ReadinessRecommendationBannerProps {
 }
 
 const STATUS_STYLES: Record<string, string> = {
-  READY: 'border-green-500/30 bg-green-50 dark:bg-green-950/20 text-green-800 dark:text-green-300',
-  NOT_READY: 'border-amber-500/30 bg-amber-50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-300',
-  INSUFFICIENT_DATA: 'border-gray-500/30 bg-gray-50 dark:bg-gray-950/20 text-gray-700 dark:text-gray-300',
+  READY: 'border-success/40 bg-success/15 text-success-text',
+  NOT_READY: 'border-warning/40 bg-warning/15 text-warning',
+  INSUFFICIENT_DATA: 'border-border bg-muted text-foreground',
 };
 
 function getRecommendationKey(status: string): string {

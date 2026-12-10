@@ -353,7 +353,7 @@ export function BackupTab() {
       {/* Persistent DB Badge */}
       <motion.div variants={itemVariants}>
         <div className="flex items-center gap-2">
-          <Badge className="bg-emerald-100 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-400 border-0">
+          <Badge className="bg-success/15 text-success-text hover:bg-success/25 border-0">
             <HardDrive className="size-3 mr-1" />
             {t('settings.backup.databasePersistent')}
           </Badge>
@@ -401,7 +401,7 @@ export function BackupTab() {
 
       {/* Restore Backup */}
       <motion.div variants={itemVariants}>
-        <Card className="border-amber-200 dark:border-amber-900/50">
+        <Card className="border-warning/40">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
               <Upload className="size-4" />
@@ -410,9 +410,9 @@ export function BackupTab() {
             <CardDescription>{t('settings.backup.restoreBackupDesc')}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30 p-3 flex items-start gap-2">
-              <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
-              <p className="text-sm text-amber-700 dark:text-amber-300">
+            <div className="rounded-lg border border-warning/40 bg-warning/15 p-3 flex items-start gap-2">
+              <AlertTriangle className="size-4 text-warning mt-0.5 shrink-0" />
+              <p className="text-sm text-warning">
                 {t('settings.backup.restoreWarning')}
               </p>
             </div>
@@ -444,7 +444,7 @@ export function BackupTab() {
             {portable && (
               <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
                 <div className="flex items-start gap-2">
-                  <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+                  <AlertTriangle className="size-4 text-warning mt-0.5 shrink-0" />
                   <div className="space-y-1">
                     <p className="text-sm font-medium">{t('settings.backup.portableDetected')}</p>
                     <p className="text-xs text-muted-foreground">{t('settings.backup.portableDesc')}</p>
@@ -554,20 +554,20 @@ export function BackupTab() {
           </CardHeader>
           <CardContent>
             {unreadable.length > 0 && (
-              <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30 p-3 flex items-start gap-2">
-                <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+              <div className="mb-3 rounded-lg border border-warning/40 bg-warning/15 p-3 flex items-start gap-2">
+                <AlertTriangle className="size-4 text-warning mt-0.5 shrink-0" />
                 <div className="min-w-0 space-y-1">
-                  <p className="text-sm text-amber-700 dark:text-amber-300">
+                  <p className="text-sm text-warning">
                     {t('settings.backup.unreadableBackupsTitle')}
                   </p>
-                  <p className="text-xs text-amber-700/80 dark:text-amber-400/80">
+                  <p className="text-xs text-warning/80">
                     {t('settings.backup.unreadableBackupsDesc')}
                   </p>
                   <ul className="space-y-0.5">
                     {unreadable.map((file) => (
-                      <li key={file.filename} className="text-xs text-amber-800 dark:text-amber-300">
+                      <li key={file.filename} className="text-xs text-warning">
                         <span className="font-mono break-all">{file.filename}</span>
-                        <span className="block text-amber-700/70 dark:text-amber-400/70 break-words">
+                        <span className="block text-warning/70 break-words">
                           {file.error}
                         </span>
                       </li>
@@ -641,7 +641,7 @@ export function BackupTab() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="size-8 shrink-0 text-muted-foreground hover:text-amber-600"
+                        className="size-8 shrink-0 text-muted-foreground hover:text-warning"
                         onClick={() => setShowRestoreHistoryConfirm(backup)}
                         disabled={restoringFromList === backup.id}
                       >
@@ -667,7 +667,7 @@ export function BackupTab() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="size-5 text-amber-600" />
+              <AlertTriangle className="size-5 text-warning" />
               {t('settings.backup.confirmRestore')}
             </AlertDialogTitle>
             <AlertDialogDescription>

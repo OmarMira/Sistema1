@@ -55,7 +55,7 @@ export function AccountDeleteClientDialog({
 
         <AlertDialogFooter>
           {deleteError ? (
-            <AlertDialogCancel className="bg-teal-600 hover:bg-teal-700 text-white hover:text-white dark:bg-teal-700 dark:hover:bg-teal-600">
+            <AlertDialogCancel className="bg-primary hover:bg-primary/90 text-white hover:text-white dark:bg-primary/90 dark:hover:bg-primary">
               {language === 'es' ? 'Aceptar' : 'OK'}
             </AlertDialogCancel>
           ) : (

@@ -304,12 +304,12 @@ export function BootstrapPage({ hasUsers }: { hasUsers?: boolean }) {
               )}
 
               <Card
-                className="cursor-pointer transition-all hover:shadow-lg hover:-translate-y-0.5 border-amber-200/50"
+                className="cursor-pointer transition-all hover:shadow-lg hover:-translate-y-0.5 border-warning/40"
                 onClick={() => setMode('restore')}
               >
                 <CardHeader>
                   <CardTitle className="text-base flex items-center gap-2">
-                    <Upload className="size-4 text-amber-600" />
+                    <Upload className="size-4 text-warning" />
                     {t('bootstrap.restoreBackup')}
                   </CardTitle>
                   <CardDescription>{t('bootstrap.restoreBackupDesc')}</CardDescription>
@@ -331,18 +331,18 @@ export function BootstrapPage({ hasUsers }: { hasUsers?: boolean }) {
             animate={{ opacity: 1, y: 0 }}
             className="w-full max-w-md space-y-6"
           >
-            <Card className="border-amber-200 dark:border-amber-900">
+            <Card className="border-warning/40">
               <CardHeader>
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Upload className="size-4 text-amber-600" />
+                  <Upload className="size-4 text-warning" />
                   {t('bootstrap.restoreBackup')}
                 </CardTitle>
                 <CardDescription>{t('bootstrap.restoreBackupDesc')}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3">
-                  <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
-                  <p className="text-xs text-amber-800 dark:text-amber-300">
+                <div className="flex items-start gap-2 rounded-lg bg-warning/15 border border-warning/40 p-3">
+                  <AlertTriangle className="size-4 text-warning mt-0.5 shrink-0" />
+                  <p className="text-xs text-warning">
                     {t('bootstrap.overwriteWarning')}
                   </p>
                 </div>
@@ -378,7 +378,7 @@ export function BootstrapPage({ hasUsers }: { hasUsers?: boolean }) {
                   {restoreFile && (
                     <div className="rounded-lg border bg-muted/50 p-3">
                       <div className="flex items-center gap-2 min-w-0">
-                        <CheckCircle2 className="size-4 shrink-0 text-emerald-600" />
+                        <CheckCircle2 className="size-4 shrink-0 text-success-text" />
                         <p className="text-sm font-medium truncate flex-1 min-w-0">{restoreFile.name}</p>
                         <span className="text-xs text-muted-foreground shrink-0">
                           {formatFileSize(restoreFile.size)}

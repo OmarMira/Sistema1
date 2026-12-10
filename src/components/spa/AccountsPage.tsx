@@ -335,7 +335,7 @@ export function AccountsPage() {
         </div>
         <Button
           onClick={openCreateModal}
-          className="bg-teal-600 hover:bg-teal-700 text-white shrink-0"
+          className="bg-primary hover:bg-primary/90 text-white shrink-0"
         >
           <Plus className="size-4 mr-2" />
           {t('accounts.newAccount')}

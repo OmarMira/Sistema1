@@ -260,7 +260,7 @@ export function UsersPage() {
                 <p className="text-sm text-rose-600 dark:text-rose-400">{inviteError}</p>
               )}
               {inviteSuccess && (
-                <p className="flex items-center gap-2 text-sm text-emerald-600 dark:text-emerald-400">
+                <p className="flex items-center gap-2 text-sm text-success-text">
                   <CheckCircle2 className="size-4" />
                   {t('users.userCreated')}
                 </p>
@@ -332,8 +332,8 @@ export function UsersPage() {
                             variant="secondary"
                             className={
                               u.role === 'super_admin'
-                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400'
-                                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
+                                ? 'bg-warning/15 text-warning'
+                                : 'bg-success/15 text-success-text'
                             }
                           >
                             {u.role === 'super_admin'
@@ -352,8 +352,8 @@ export function UsersPage() {
                             variant={u.isActive ? 'default' : 'secondary'}
                             className={
                               u.isActive
-                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
-                                : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+                                ? 'bg-success/15 text-success-text'
+                                : 'bg-muted text-muted-foreground'
                             }
                           >
                             {u.isActive ? t('users.active') : t('users.inactive')}

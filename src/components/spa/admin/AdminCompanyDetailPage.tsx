@@ -232,7 +232,7 @@ export default function AdminCompanyDetailPage() {
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center py-40 gap-4">
-        <Loader2 className="size-10 text-indigo-500 animate-spin" />
+        <Loader2 className="size-10 text-primary-text animate-spin" />
         <p className="text-muted-foreground text-sm">{dt.loading}</p>
       </div>
     );
@@ -251,7 +251,7 @@ export default function AdminCompanyDetailPage() {
         </p>
         <Button
           onClick={() => setCurrentView('admin-companies')}
-          className="mt-6 bg-indigo-600 hover:bg-indigo-700 text-white shadow-md"
+          className="mt-6 bg-primary hover:bg-primary/90 text-white shadow-md"
         >
           {dt.backBtn}
         </Button>
@@ -276,13 +276,13 @@ export default function AdminCompanyDetailPage() {
       {/* Main Info Header */}
       <div className="p-6 bg-card text-card-foreground rounded-2xl border shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div className="flex items-center gap-4">
-          <div className="p-3 bg-indigo-500/10 rounded-xl">
-            <Building2 className="size-8 text-indigo-600 dark:text-indigo-400" />
+          <div className="p-3 bg-primary/10 rounded-xl">
+            <Building2 className="size-8 text-primary-text" />
           </div>
           <div>
             <h1 className="text-2xl font-bold text-foreground leading-snug">{company.legalName}</h1>
             <div className="flex items-center gap-2 mt-1">
-              <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
+              <Badge className="bg-success/15 text-success-text border border-success/20">
                 {company.isActive ? dt.statusActive : dt.statusInactive}
               </Badge>
               {company.taxId && (
@@ -295,7 +295,7 @@ export default function AdminCompanyDetailPage() {
         </div>
         <Button
           onClick={() => setAssignOpen(true)}
-          className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-lg shadow-indigo-500/20 gap-2"
+          className="bg-primary hover:bg-primary/90 text-white font-semibold shadow-lg shadow-indigo-500/20 gap-2"
         >
           <UserPlus className="size-4.5" />
           {dt.assignBtn}
@@ -307,7 +307,7 @@ export default function AdminCompanyDetailPage() {
         {/* Left column: Card details */}
         <div className="space-y-6 lg:col-span-1">
           <div className="p-6 bg-card text-card-foreground rounded-2xl border shadow-sm space-y-4">
-            <h2 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider">
+            <h2 className="text-sm font-bold text-primary-text uppercase tracking-wider">
               {dt.identityCardTitle}
             </h2>
             <div className="space-y-3.5 text-sm">
@@ -341,7 +341,7 @@ export default function AdminCompanyDetailPage() {
         <div className="lg:col-span-2 space-y-4">
           <div className="p-6 bg-card text-card-foreground rounded-2xl border shadow-sm">
             <h2 className="text-lg font-bold text-foreground mb-4 flex items-center gap-2">
-              <Key className="size-5.5 text-indigo-600 dark:text-indigo-400" />
+              <Key className="size-5.5 text-primary-text" />
               {dt.authorizedAccessTitle.replace('{count}', members.length.toString())}
             </h2>
 
@@ -374,7 +374,7 @@ export default function AdminCompanyDetailPage() {
                           {member.user.email}
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm">
-                          <Badge className="bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border border-indigo-500/20">
+                          <Badge className="bg-primary/15 text-primary-text border border-primary/20">
                             {member.role === 'super_admin'
                               ? dt.badgeSuperAdmin
                               : member.role === 'employee'
@@ -417,23 +417,23 @@ export default function AdminCompanyDetailPage() {
 
       {/* Assign User Modal */}
       <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
-        <DialogContent className="bg-slate-900 text-white border border-white/10 rounded-2xl max-w-md shadow-2xl">
+        <DialogContent className="bg-inverse text-inverse-foreground border border-inverse-border rounded-2xl max-w-md shadow-2xl">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-indigo-400">
+            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-inverse-foreground">
               <UserPlus className="size-6" />
               {dt.modalTitle}
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleAssign} className="space-y-4 py-2">
             <div className="space-y-1.5">
-              <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+              <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                 {dt.selectUserLabel}
               </Label>
               <select
                 required
                 value={selectedUserId}
                 onChange={(e) => setSelectedUserId(e.target.value)}
-                className="block w-full rounded-xl border border-white/10 bg-slate-950 text-white px-4 py-2.5 text-sm focus:ring-indigo-500 outline-none cursor-pointer"
+                className="block w-full rounded-xl border border-inverse-border bg-inverse text-inverse-foreground px-4 py-2.5 text-sm focus:ring-ring outline-none cursor-pointer"
               >
                 <option value="">{dt.chooseUserOption}</option>
                 {unassignedUsers.map((u) => (
@@ -444,14 +444,14 @@ export default function AdminCompanyDetailPage() {
               </select>
             </div>
             <div className="space-y-1.5">
-              <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+              <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                 {dt.roleLabel}
               </Label>
               <select
                 required
                 value={selectedRole}
                 onChange={(e) => setSelectedRole(e.target.value)}
-                className="block w-full rounded-xl border border-white/10 bg-slate-950 text-white px-4 py-2.5 text-sm focus:ring-indigo-500 outline-none cursor-pointer"
+                className="block w-full rounded-xl border border-inverse-border bg-inverse text-inverse-foreground px-4 py-2.5 text-sm focus:ring-ring outline-none cursor-pointer"
               >
                 <option value="company_admin">{dt.badgeCompanyAdmin}</option>
                 <option value="employee">{dt.badgeEmployee}</option>
@@ -463,14 +463,14 @@ export default function AdminCompanyDetailPage() {
                 type="button"
                 variant="ghost"
                 onClick={() => setAssignOpen(false)}
-                className="text-slate-400 hover:text-white rounded-xl"
+                className="text-inverse-muted-foreground hover:text-inverse-foreground rounded-xl"
               >
                 {dt.cancelBtn}
               </Button>
               <Button
                 type="submit"
                 disabled={assigning || !selectedUserId}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl shadow-lg shadow-indigo-500/20"
+                className="bg-primary hover:bg-primary/90 text-white font-semibold rounded-xl shadow-lg shadow-indigo-500/20"
               >
                 {assigning ? dt.assigningBtn : dt.confirmBtn}
               </Button>

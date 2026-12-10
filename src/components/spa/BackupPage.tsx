@@ -359,14 +359,14 @@ export function BackupPage() {
 
       {/* Info Banner */}
       <motion.div variants={itemVariants}>
-        <Card className="border-teal-200 dark:border-teal-900 bg-teal-50/50 dark:bg-teal-950/20">
+        <Card className="border-primary/40 bg-primary/15">
           <CardContent className="flex items-center gap-3 p-4">
-            <HardDrive className="size-5 text-teal-600 dark:text-teal-400 shrink-0" />
+            <HardDrive className="size-5 text-primary-text shrink-0" />
             <div>
-              <p className="text-sm font-medium text-teal-800 dark:text-teal-300">
+              <p className="text-sm font-medium text-primary-text">
                 {t('settings.backup.databasePersistent')}
               </p>
-              <p className="text-xs text-teal-700/70 dark:text-teal-400/70">
+              <p className="text-xs text-primary-text/70">
                 {t('settings.backup.persistentDesc')}
               </p>
             </div>
@@ -418,19 +418,19 @@ export function BackupPage() {
           </Card>
 
           {/* Restore Backup */}
-          <Card className="border-amber-200 dark:border-amber-900">
+          <Card className="border-warning/40">
             <CardHeader>
               <CardTitle className="text-base flex items-center gap-2">
-                <ArrowDownToLine className="size-4 text-amber-600 dark:text-amber-400" />
+                <ArrowDownToLine className="size-4 text-warning" />
                 {t('settings.backup.restoreBackup')}
               </CardTitle>
               <CardDescription>{t('settings.backup.restoreBackupDesc')}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               {/* Warning */}
-              <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 p-3">
-                <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
-                <p className="text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex items-start gap-2 rounded-lg bg-warning/15 border border-warning/40 p-3">
+                <AlertTriangle className="size-4 text-warning mt-0.5 shrink-0" />
+                <p className="text-xs text-warning">
                   {t('settings.backup.restoreWarning')}
                 </p>
               </div>
@@ -496,7 +496,7 @@ export function BackupPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="size-5 text-amber-600" />
+              <AlertTriangle className="size-5 text-warning" />
               {t('settings.backup.confirmRestore')}
             </AlertDialogTitle>
             <AlertDialogDescription>
@@ -530,7 +530,7 @@ export function BackupPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="size-5 text-amber-600" />
+              <AlertTriangle className="size-5 text-warning" />
               {t('settings.backup.confirmRestore')}
             </AlertDialogTitle>
             <AlertDialogDescription>

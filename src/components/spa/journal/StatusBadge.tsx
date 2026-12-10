@@ -9,12 +9,12 @@ export function StatusBadge({ status }: { status: string }) {
   const config: Record<string, { className: string; label: string }> = {
     draft: {
       className:
-        'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300 border-gray-200 dark:border-gray-700',
+        'bg-muted text-foreground border-border',
       label: t('journal.draft'),
     },
     posted: {
       className:
-        'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+        'bg-success/15 text-success-text border-success/20',
       label: t('journal.posted'),
     },
     void: {

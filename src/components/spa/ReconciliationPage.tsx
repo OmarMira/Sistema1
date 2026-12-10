@@ -701,7 +701,7 @@ export function ReconciliationPage() {
           className={cn(
             'font-mono text-sm text-right whitespace-nowrap',
             type === 'deposit'
-              ? 'text-emerald-600 dark:text-emerald-400'
+              ? 'text-success-text'
               : 'text-rose-600 dark:text-rose-400',
           )}
         >
@@ -724,7 +724,7 @@ export function ReconciliationPage() {
         <TableCell className="w-[120px]">
           {tx.matchedRule ? (
             tx.matchedRule.name === 'Amount Match' ? (
-              <Badge variant="outline" className="text-xs gap-1 border-blue-300 text-blue-600">
+              <Badge variant="outline" className="text-xs gap-1 border-primary/40 text-primary-text">
                 <BookOpen className="size-3" />
                 {t('reconciliation.amountMatch')}
               </Badge>
@@ -755,7 +755,7 @@ export function ReconciliationPage() {
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-7 text-xs text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950"
+                className="h-7 text-xs text-success-text hover:bg-success/20"
                 onClick={() => handleApproveReview(tx.id)}
               >
                 <Check className="size-3 mr-1" />
@@ -773,7 +773,7 @@ export function ReconciliationPage() {
             </div>
           )}
           {isReconciled && tx.reconciledAt && statusFilter !== 'pending_review' && (
-            <Badge variant="outline" className="text-xs gap-1 border-emerald-300 text-emerald-600">
+            <Badge variant="outline" className="text-xs gap-1 border-success/40 text-success-text">
               <Check className="size-3" />
               {formatDate(tx.reconciledAt)}
             </Badge>
@@ -798,7 +798,7 @@ export function ReconciliationPage() {
           <Button
             size="sm"
             onClick={() => setCurrentView('import')}
-            className="gap-2 bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-700 dark:hover:bg-indigo-600 text-white border-none shadow-sm hover:shadow transition-all"
+            className="gap-2 bg-primary hover:bg-primary/90 dark:bg-primary/90 dark:hover:bg-primary text-white border-none shadow-sm hover:shadow transition-all"
           >
             <Upload className="size-4" />
             {t('banks.uploadStatement')}
@@ -879,7 +879,7 @@ export function ReconciliationPage() {
             currency={bankAccountInfo?.currency ?? 'USD'}
           />
           {differentCutoffs && (
-            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+            <p role="status" className="text-sm text-warning">
               {t('reconciliation.report.differentCutoffs')}
             </p>
           )}
@@ -918,16 +918,16 @@ export function ReconciliationPage() {
                     className={cn(
                       'text-2xl font-bold',
                       Math.abs(summary.difference) < 0.005
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-amber-700 dark:text-amber-400',
+                        ? 'text-success-text'
+                        : 'text-warning',
                     )}
                   >
                     {formatCurrency(summary.difference)}
                   </p>
                   {Math.abs(summary.difference) < 0.005 ? (
-                    <Check className="size-5 text-emerald-600 dark:text-emerald-400" />
+                    <Check className="size-5 text-success-text" />
                   ) : (
-                    <AlertTriangle className="size-5 text-amber-700 dark:text-amber-400" />
+                    <AlertTriangle className="size-5 text-warning" />
                   )}
                 </div>
                 <p className="text-xs text-muted-foreground mt-1">
@@ -941,15 +941,15 @@ export function ReconciliationPage() {
 
           {/* Period Banner */}
           {openPeriod && (
-            <Card className="border-teal-300 bg-teal-50/50 dark:bg-teal-950/20 dark:border-teal-700">
+            <Card className="border-primary/40 bg-primary/15">
               <CardContent className="p-4">
                 <div className="flex items-center justify-between flex-wrap gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="flex size-10 items-center justify-center rounded-lg bg-teal-100 dark:bg-teal-900/40">
-                      <Calendar className="size-5 text-teal-600 dark:text-teal-400" />
+                    <div className="flex size-10 items-center justify-center rounded-lg bg-primary/25">
+                      <Calendar className="size-5 text-primary-text" />
                     </div>
                     <div>
-                      <p className="text-sm font-semibold text-teal-700 dark:text-teal-300">
+                      <p className="text-sm font-semibold text-primary-text">
                         {t('reconciliation.periodActive')}
                       </p>
                       <p className="text-xs text-muted-foreground">
@@ -959,7 +959,7 @@ export function ReconciliationPage() {
                         )}
                       </p>
                     </div>
-                    <Badge variant="outline" className="border-teal-400 text-teal-600">
+                    <Badge variant="outline" className="border-primary/40 text-primary-text">
                       {openPeriod.transactionCount}{' '}
                       {t('reconciliation.periodTransactions').toLowerCase()}
                     </Badge>
@@ -969,7 +969,7 @@ export function ReconciliationPage() {
                       variant="outline"
                       size="sm"
                       onClick={() => handlePeriod('complete', openPeriod.id)}
-                      className="gap-2 border-teal-400 text-teal-700 hover:bg-teal-100"
+                      className="gap-2 border-primary/40 text-primary-text hover:bg-primary/25"
                     >
                       <Check className="size-4" />
                       {t('reconciliation.completePeriod')}
@@ -1002,7 +1002,7 @@ export function ReconciliationPage() {
                       {t('reconciliation.showUnreconciled')} ({summary.unreconciledCount})
                     </TabsTrigger>
                     <TabsTrigger value="pending_review" className="text-xs px-3 h-6">
-                      <AlertTriangle className="size-3 mr-1 text-amber-500" />
+                      <AlertTriangle className="size-3 mr-1 text-warning" />
                       {t('reconciliation.report.pendingReview')} ({summary.pendingReviewCount})
                     </TabsTrigger>
                     <TabsTrigger value="reconciled" className="text-xs px-3 h-6">
@@ -1096,7 +1096,7 @@ export function ReconciliationPage() {
                       className={cn(
                         'gap-2 transition-all',
                         autoMatchPreviewCount && autoMatchPreviewCount > 0
-                          ? 'animate-pulse border-emerald-500 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:text-emerald-400 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/50 shadow-sm'
+                          ? 'animate-pulse border-success/40 text-success-text bg-success/15 hover:bg-success/25 shadow-sm'
                           : '',
                       )}
                     >
@@ -1258,7 +1258,7 @@ export function ReconciliationPage() {
                   <span className="text-sm text-muted-foreground mr-3">
                     {t('reconciliation.total')}:
                   </span>
-                  <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                  <span className="font-mono font-semibold text-success-text">
                     {formatCurrency(summary.depositsTotal)}
                   </span>
                 </div>
@@ -1368,7 +1368,7 @@ export function ReconciliationPage() {
                       className="flex items-center justify-between p-3 rounded-lg border bg-muted/20"
                     >
                       <div className="flex items-center gap-3">
-                        <Check className="size-4 text-emerald-500" />
+                        <Check className="size-4 text-success-text" />
                         <div>
                           <p className="text-sm font-medium">
                             {p.transactionCount} {t('reconciliation.transactionsReconciled')}
@@ -1387,7 +1387,7 @@ export function ReconciliationPage() {
                         <span
                           className={cn(
                             'text-xs font-mono',
-                            Math.abs(p.difference) < 0.005 ? 'text-emerald-600' : 'text-rose-600',
+                            Math.abs(p.difference) < 0.005 ? 'text-success-text' : 'text-rose-600',
                           )}
                         >
                           Diff: {formatCurrency(p.difference)}

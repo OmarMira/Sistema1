@@ -108,7 +108,7 @@ export function JournalDetailView({
             {entry.lines.map((line: JournalEntryLine) => (
               <TableRow key={line.id}>
                 <TableCell>
-                  <span className="font-mono text-xs text-teal-600 dark:text-teal-400">
+                  <span className="font-mono text-xs text-primary-text">
                     {line.glAccount.code}
                   </span>
                 </TableCell>

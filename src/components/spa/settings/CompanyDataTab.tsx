@@ -578,7 +578,7 @@ export function CompanyDataTab() {
                     value={companyData.state}
                     aria-invalid={!!formErrors.state}
                     onChange={(e) => setCompanyData((prev) => ({ ...prev, state: e.target.value }))}
-                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-950 aria-invalid:border-destructive aria-invalid:ring-destructive"
+                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 dark:bg-background aria-invalid:border-destructive aria-invalid:ring-destructive"
                   >
                     <option value="">{t('settings.companyProfile.selectState')}</option>
                     {US_STATES.map((st) => (

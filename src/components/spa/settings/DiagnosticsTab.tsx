@@ -162,20 +162,20 @@ export function DiagnosticsTab() {
           <div
             className={`rounded-lg border p-4 flex items-center gap-3 ${
               allChecksPassed
-                ? 'border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/30'
-                : 'border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30'
+                ? 'border-success/40 bg-success/15'
+                : 'border-warning/40 bg-warning/15'
             }`}
           >
             {allChecksPassed ? (
-              <CheckCircle2 className="size-5 text-emerald-500 shrink-0" />
+              <CheckCircle2 className="size-5 text-success-text shrink-0" />
             ) : (
-              <AlertTriangle className="size-5 text-amber-500 shrink-0" />
+              <AlertTriangle className="size-5 text-warning shrink-0" />
             )}
             <p
               className={`text-sm ${
                 allChecksPassed
-                  ? 'text-emerald-700 dark:text-emerald-300'
-                  : 'text-amber-700 dark:text-amber-300'
+                  ? 'text-success-text'
+                  : 'text-warning'
               }`}
             >
               {allChecksPassed
@@ -213,21 +213,21 @@ export function DiagnosticsTab() {
             />
             <StatCard
               icon={BookOpen}
-              iconColor="bg-sky-100 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400"
+              iconColor="bg-primary/15 text-primary-text"
               label={t('settings.diag.accounts')}
               value={data.accounts.total}
               subValue={`${data.accounts.active} ${t('settings.diag.active')}`}
             />
             <StatCard
               icon={Settings}
-              iconColor="bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400"
+              iconColor="bg-warning/15 text-warning"
               label={t('settings.diag.journalEntries')}
               value={data.journalEntries.total}
               subValue={`${data.journalEntries.posted} ${t('settings.diag.posted')} · ${data.journalEntries.draft} ${t('settings.diag.draft')}`}
             />
             <StatCard
               icon={Landmark}
-              iconColor="bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400"
+              iconColor="bg-success/15 text-success-text"
               label={t('settings.diag.bankAccounts')}
               value={data.bankAccounts.total}
               subValue={t('settings.diag.total')}
@@ -241,7 +241,7 @@ export function DiagnosticsTab() {
             />
             <StatCard
               icon={ArrowLeftRight}
-              iconColor="bg-teal-100 text-teal-600 dark:bg-teal-900/30 dark:text-teal-400"
+              iconColor="bg-primary/15 text-primary-text"
               label={t('settings.diag.transactions')}
               value={data.transactions.total}
               subValue={`${data.transactions.reconciled} ${t('settings.diag.reconciled')} · ${data.transactions.unreconciled} ${t('settings.diag.unreconciled')}`}

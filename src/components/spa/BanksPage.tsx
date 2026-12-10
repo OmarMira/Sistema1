@@ -352,7 +352,7 @@ function CompanyBanksPage() {
         </div>
         <Button
           onClick={() => setCurrentView('import')}
-          className="bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-700 dark:hover:bg-indigo-600 text-white border-none shadow-sm hover:shadow transition-all"
+          className="bg-primary hover:bg-primary/90 dark:bg-primary/90 dark:hover:bg-primary text-white border-none shadow-sm hover:shadow transition-all"
         >
           <Upload className="size-4 mr-1.5" />
           {t('banks.uploadStatement')}
@@ -365,9 +365,9 @@ function CompanyBanksPage() {
 
       {/* Total balance banner */}
       {activeAccounts.length > 0 && (
-        <div className="rounded-lg border bg-gradient-to-r from-teal-50 to-emerald-50 dark:from-teal-950/30 dark:to-emerald-950/30 p-4 flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-full bg-teal-100 dark:bg-teal-900/50">
-            <DollarSign className="size-5 text-teal-600 dark:text-teal-400" />
+        <div className="rounded-lg border bg-gradient-to-r from-primary/15 to-success/15 p-4 flex items-center gap-3">
+          <div className="flex size-10 items-center justify-center rounded-full bg-primary/15">
+            <DollarSign className="size-5 text-primary-text" />
           </div>
           <div>
             <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">
@@ -376,7 +376,7 @@ function CompanyBanksPage() {
             <p
               className={`text-2xl font-bold font-mono ${
                 totalBalance >= 0
-                  ? 'text-teal-700 dark:text-teal-300'
+                  ? 'text-primary-text'
                   : 'text-red-700 dark:text-red-300'
               }`}
             >
@@ -394,8 +394,8 @@ function CompanyBanksPage() {
       ) : accounts.length === 0 ? (
         /* Empty state */
         <div className="flex flex-col items-center justify-center py-20 text-center">
-          <div className="flex size-16 items-center justify-center rounded-2xl bg-teal-100 dark:bg-teal-900/40 mb-4">
-            <Landmark className="size-8 text-teal-600 dark:text-teal-400" />
+          <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/15 mb-4">
+            <Landmark className="size-8 text-primary-text" />
           </div>
           <h3 className="text-lg font-semibold mb-1">{t('banks.noBankAccounts')}</h3>
           <p className="text-sm text-muted-foreground mb-4">

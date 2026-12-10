@@ -10,9 +10,9 @@ interface ReadinessStatusCardProps {
 }
 
 const STATUS_CONFIG: Record<string, { icon: React.ComponentType<{ className?: string }>; color: string }> = {
-  READY: { icon: CheckCircle, color: 'text-green-600 dark:text-green-400' },
-  NOT_READY: { icon: AlertTriangle, color: 'text-amber-600 dark:text-amber-400' },
-  INSUFFICIENT_DATA: { icon: MinusCircle, color: 'text-gray-500 dark:text-gray-400' },
+  READY: { icon: CheckCircle, color: 'text-success-text' },
+  NOT_READY: { icon: AlertTriangle, color: 'text-warning' },
+  INSUFFICIENT_DATA: { icon: MinusCircle, color: 'text-muted-foreground' },
 };
 
 function getStatusLabelKey(status: string): string {

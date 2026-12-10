@@ -34,16 +34,16 @@ export function UtcEducationalModal({ children }: { children?: React.ReactNode }
           <Button
             variant="ghost"
             size="sm"
-            className="h-7 gap-1 px-2 text-xs font-semibold text-amber-700 hover:text-amber-800 hover:bg-amber-100/50 dark:text-amber-400 dark:hover:text-amber-300 dark:hover:bg-amber-950/30 shrink-0 border border-amber-200 dark:border-amber-800/60 rounded-md"
+            className="h-7 gap-1 px-2 text-xs font-semibold text-warning hover:bg-warning/20 shrink-0 border border-warning/40 rounded-md"
           >
             <Info className="size-3.5" />
             <span>{t('common.didacticSupport')}</span>
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent className="sm:max-w-md border-amber-100 dark:border-amber-950">
+      <DialogContent className="sm:max-w-md border-warning/40">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold">
+          <DialogTitle className="flex items-center gap-2 text-warning font-bold">
             <Globe className="size-5" />
             {t('utc.modal.title')}
           </DialogTitle>
@@ -52,7 +52,7 @@ export function UtcEducationalModal({ children }: { children?: React.ReactNode }
           </DialogDescription>
         </DialogHeader>
 
-        <div className="rounded-lg bg-amber-500/5 border border-amber-500/10 p-3.5 text-xs text-muted-foreground leading-relaxed">
+        <div className="rounded-lg bg-warning/15 border border-warning/40 p-3.5 text-xs text-muted-foreground leading-relaxed">
           {t('utc.modal.benefit')}
         </div>
 

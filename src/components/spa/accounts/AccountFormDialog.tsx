@@ -248,7 +248,7 @@ export function AccountFormDialog({
           <Button
             onClick={onSubmit}
             disabled={submitting}
-            className="bg-teal-600 hover:bg-teal-700 text-white"
+            className="bg-primary hover:bg-primary/90 text-white"
           >
             {submitting && <Loader2 className="size-4 mr-2 animate-spin" />}
             {editingAccount ? t('common.save') : t('common.create')}

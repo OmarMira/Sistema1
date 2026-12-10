@@ -22,7 +22,7 @@ const itemVariants = {
 function PermissionItem({ label }: { label: string }) {
   return (
     <div className="flex items-center gap-2 py-1.5">
-      <CheckCircle2 className="size-3.5 text-emerald-500 shrink-0" />
+      <CheckCircle2 className="size-3.5 text-success-text shrink-0" />
       <span className="text-sm text-muted-foreground">{label}</span>
     </div>
   );
@@ -94,8 +94,8 @@ export function RolesTab() {
               <motion.div variants={itemVariants}>
                 <div className="rounded-lg border p-4 space-y-3">
                   <div className="flex items-center gap-3">
-                    <div className="flex items-center justify-center size-10 rounded-lg bg-amber-100 dark:bg-amber-900/30">
-                      <Crown className="size-5 text-amber-600 dark:text-amber-400" />
+                    <div className="flex items-center justify-center size-10 rounded-lg bg-warning/15">
+                      <Crown className="size-5 text-warning" />
                     </div>
                     <div>
                       <h3 className="font-semibold text-sm">{t('settings.roles.superAdmin')}</h3>
@@ -112,7 +112,7 @@ export function RolesTab() {
                   <div className="flex justify-end">
                     <Badge
                       variant="outline"
-                      className="text-xs border-amber-300 text-amber-700 dark:border-amber-700 dark:text-amber-400"
+                      className="text-xs border-warning/40 text-warning"
                     >
                       Super Admin
                     </Badge>
@@ -124,8 +124,8 @@ export function RolesTab() {
               <motion.div variants={itemVariants}>
                 <div className="rounded-lg border p-4 space-y-3">
                   <div className="flex items-center gap-3">
-                    <div className="flex items-center justify-center size-10 rounded-lg bg-sky-100 dark:bg-sky-900/30">
-                      <Building2 className="size-5 text-sky-600 dark:text-sky-400" />
+                    <div className="flex items-center justify-center size-10 rounded-lg bg-primary/15">
+                      <Building2 className="size-5 text-primary-text" />
                     </div>
                     <div>
                       <h3 className="font-semibold text-sm">{t('settings.roles.companyAdmin')}</h3>
@@ -142,7 +142,7 @@ export function RolesTab() {
                   <div className="flex justify-end">
                     <Badge
                       variant="outline"
-                      className="text-xs border-sky-300 text-sky-700 dark:border-sky-700 dark:text-sky-400"
+                      className="text-xs border-primary/40 text-primary-text"
                     >
                       Admin
                     </Badge>

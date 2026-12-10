@@ -64,20 +64,20 @@ export function BankAccountCard({
           <div
             className={`p-2 rounded-xl ${
               isActive
-                ? 'bg-teal-50 dark:bg-teal-900/30'
-                : 'bg-gray-50 dark:bg-gray-800'
+                ? 'bg-primary/15'
+                : 'bg-muted'
             }`}
           >
             <Landmark
               className={`size-5 ${
                 isActive
-                  ? 'text-teal-600 dark:text-teal-400'
-                  : 'text-gray-400 dark:text-gray-500'
+                  ? 'text-primary-text'
+                  : 'text-muted-foreground'
               }`}
             />
           </div>
           <div>
-            <h3 className="font-semibold text-gray-900 dark:text-gray-100 text-sm">
+            <h3 className="font-semibold text-foreground text-sm">
               {account.accountName}
             </h3>
             <p className="text-xs text-muted-foreground">
@@ -96,7 +96,7 @@ export function BankAccountCard({
             <p
               className={`text-lg font-bold font-mono ${
                 account.balance >= 0
-                  ? 'text-emerald-600 dark:text-emerald-400'
+                  ? 'text-success-text'
                   : 'text-red-600 dark:text-red-400'
               }`}
             >
@@ -168,7 +168,7 @@ export function BankAccountCard({
         <div className="flex items-center gap-3 mt-2 pt-2 border-t text-[11px] text-muted-foreground">
           <span className="font-mono">{maskAccountNo(account.accountNo)}</span>
           <span>{account.currency}</span>
-          <span className="font-mono text-teal-600 dark:text-teal-400">
+          <span className="font-mono text-primary-text">
             {account.glAccount.code}
           </span>
         </div>

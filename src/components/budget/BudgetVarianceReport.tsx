@@ -41,7 +41,7 @@ export function BudgetVarianceReport({
                 {row.status === 'CRITICAL' ? (
                   <AlertTriangle className="text-red-500" />
                 ) : (
-                  <CheckCircle className="text-green-500" />
+                  <CheckCircle className="text-success-text" />
                 )}
                 <div>
                   <p className="font-medium text-sm">{row.accountName}</p>
@@ -61,7 +61,7 @@ export function BudgetVarianceReport({
                 <div className="text-right w-24">
                   <p className="text-muted-foreground text-xs">{t('budget.varianceLabel')}</p>
                   <p
-                    className={`flex items-center justify-end gap-1 ${row.variance > 0 ? 'text-red-500' : 'text-green-500'}`}
+                    className={`flex items-center justify-end gap-1 ${row.variance > 0 ? 'text-red-500' : 'text-success-text'}`}
                   >
                     {row.variance > 0 ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
                     {Math.abs(row.variancePercent).toFixed(1)}%

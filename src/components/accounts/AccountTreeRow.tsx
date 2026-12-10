@@ -135,7 +135,7 @@ export function AccountTreeRow({
             className={cn('flex-1 truncate', isRoot ? 'font-semibold' : 'font-medium text-sm')}
           >
             {account.isSystem && (
-              <Lock className="inline size-3 mr-1 text-amber-500" aria-label="System account" />
+              <Lock className="inline size-3 mr-1 text-warning" aria-label="System account" />
             )}
             {account.name}
           </span>
@@ -165,7 +165,7 @@ export function AccountTreeRow({
             <div className="shrink-0 hidden sm:block mr-2">
               <Badge
                 variant="secondary"
-                className="text-[10px] px-1.5 py-0 bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400"
+                className="text-[10px] px-1.5 py-0 bg-muted text-muted-foreground"
               >
                 {t('common.inactive')}
               </Badge>
@@ -180,8 +180,8 @@ export function AccountTreeRow({
               className={cn(
                 'size-7 transition-colors',
                 account.isActive
-                  ? 'text-emerald-500 hover:text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/30'
-                  : 'text-amber-500 hover:text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/30',
+                  ? 'text-success-text hover:bg-success/15'
+                  : 'text-warning hover:bg-warning/15',
               )}
               onClick={(e) => {
                 e.stopPropagation();
@@ -212,7 +212,7 @@ export function AccountTreeRow({
               className={cn(
                 'size-7 transition-colors',
                 account.isSystem
-                  ? 'text-zinc-500/60 dark:text-zinc-400/50 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                  ? 'text-muted-foreground/60 dark:text-muted-foreground/50 hover:bg-muted'
                   : 'text-red-500 hover:text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30',
               )}
               onClick={(e) => {

@@ -533,7 +533,7 @@ function renderMovementPatternsSummary(
                 </p>
               )}
               {hasPatternInterp && patternInterp!.confirmationQuestion?.trim() && (
-                <p className="text-amber-700 dark:text-amber-400">
+                <p className="text-warning">
                   <span className="font-medium">
                     {es ? 'Qué confirmar: ' : 'Needs confirmation: '}
                   </span>
@@ -646,7 +646,7 @@ function renderGroupInterpretationsSection(
               {item.uncertainty}
             </p>
             {item.confirmationQuestion && (
-              <p className="text-amber-700 dark:text-amber-400">
+              <p className="text-warning">
                 <span className="font-medium">{es ? 'Qué confirmar: ' : 'Needs confirmation: '}</span>
                 {item.confirmationQuestion}
               </p>
@@ -748,9 +748,9 @@ function renderCandidateBehaviorMemory(
               data-testid="group-behavior-meaning"
               data-group-id={group.id}
               data-status="CONFLICT"
-              className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-2.5 text-xs space-y-1"
+              className="rounded-md border border-warning/40 bg-warning/15 p-2.5 text-xs space-y-1"
             >
-              <p className="font-semibold text-amber-800 dark:text-amber-300">{t('learning.behaviorMemoryConflictTitle')}</p>
+              <p className="font-semibold text-warning">{t('learning.behaviorMemoryConflictTitle')}</p>
               <p className="font-medium">{group.description}</p>
               <p className="text-muted-foreground">{t('learning.behaviorMemoryConflictHint')}</p>
             </div>
@@ -764,9 +764,9 @@ function renderCandidateBehaviorMemory(
               data-testid="group-behavior-meaning"
               data-group-id={group.id}
               data-status="MULTIPLE_CANDIDATES"
-              className="rounded-md border border-blue-200 bg-blue-50/60 dark:bg-blue-950/30 p-2.5 text-xs space-y-1.5"
+              className="rounded-md border border-primary/40 bg-primary/15 p-2.5 text-xs space-y-1.5"
             >
-              <p className="font-semibold text-blue-800 dark:text-blue-300">{t('learning.behaviorMemoryMultipleTitle')}</p>
+              <p className="font-semibold text-primary-text">{t('learning.behaviorMemoryMultipleTitle')}</p>
               <p className="font-medium">{group.description}</p>
               <p className="text-muted-foreground">{t('learning.behaviorMemoryMultipleHint')}</p>
               <div className="space-y-1.5 pl-2 border-l">
@@ -789,11 +789,11 @@ function renderCandidateBehaviorMemory(
             data-status={res.status}
             className={
               isConfirmed
-                ? 'rounded-md border border-emerald-200 bg-emerald-50/60 dark:bg-emerald-950/30 p-2.5 text-xs space-y-1'
-                : 'rounded-md border border-slate-200 bg-muted/40 p-2.5 text-xs space-y-1'
+                ? 'rounded-md border border-success/40 bg-success/15 p-2.5 text-xs space-y-1'
+                : 'rounded-md border border-border bg-muted/40 p-2.5 text-xs space-y-1'
             }
           >
-            <p className={isConfirmed ? 'font-semibold text-emerald-800 dark:text-emerald-300' : 'font-semibold text-foreground'}>
+            <p className={isConfirmed ? 'font-semibold text-success-text' : 'font-semibold text-foreground'}>
               {t(isConfirmed ? 'learning.behaviorMemoryConfirmedTitle' : 'learning.behaviorMemoryTentativeTitle')}
             </p>
             <p className="font-medium">{group.description}</p>
@@ -837,7 +837,7 @@ function renderAutomationSection(
           onChange={(e) =>
             setCreateRuleFlags((prev) => ({ ...prev, [name]: e.target.checked }))
           }
-          className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
+          className="h-4 w-4 rounded border-input text-primary focus:ring-primary"
           data-testid="create-rule-toggle"
         />
         <span className="select-none">
@@ -2110,11 +2110,11 @@ function CompanyOnboarding({
         ) : !candidate ? (
           <div className="py-12 text-center text-muted-foreground space-y-2" data-testid="deck-empty-state">
             {lastRetiredStatus && (
-              <p role="status" className="text-sm text-emerald-700 dark:text-emerald-400">
+              <p role="status" className="text-sm text-success-text">
                 {lastRetiredStatus}
               </p>
             )}
-            <CheckCircle2 className="h-8 w-8 mx-auto text-green-500" />
+            <CheckCircle2 className="h-8 w-8 mx-auto text-success-text" />
             <p className="text-base font-medium text-foreground">
               {language === 'es' ? 'No quedan entidades pendientes' : 'No pending entities remaining'}
             </p>
@@ -2124,7 +2124,7 @@ function CompanyOnboarding({
         ) : (
             <div className="flex-1 flex flex-col min-h-0 space-y-3">
               {lastRetiredStatus && (
-                <p role="status" className="text-xs px-3 py-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                <p role="status" className="text-xs px-3 py-1.5 rounded-md border border-success/40 bg-success/15 text-success-text">
                   {lastRetiredStatus}
                 </p>
               )}
@@ -2205,7 +2205,7 @@ function CompanyOnboarding({
                             data-testid="back-operations-count"
                             className={
                               isPartialOperationsList
-                                ? 'text-xs font-medium text-amber-700 dark:text-amber-300'
+                                ? 'text-xs font-medium text-warning'
                                 : 'text-xs text-foreground/75'
                             }
                           >
@@ -2271,7 +2271,7 @@ function CompanyOnboarding({
                               </div>
                             )}
                             {operationsError && (
-                              <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">
+                              <p role="alert" className="text-xs text-warning">
                                 {operationsError}
                               </p>
                             )}
@@ -2389,7 +2389,7 @@ function CompanyOnboarding({
                           {resolutionStatus.partial && (
                             <span
                               data-testid="partial-review-badge"
-                              className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                              className="rounded-full border border-warning/40 bg-warning/15 px-2.5 py-0.5 text-[11px] font-medium text-warning"
                             >
                               {es ? 'Revisión parcial' : 'Partial review'}
                             </span>
@@ -2412,7 +2412,7 @@ function CompanyOnboarding({
                       {resolutionStatus.partial && resolutionStatus.reason && (
                         <p
                           data-testid="partial-review-reason"
-                          className="text-xs rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-amber-800 dark:text-amber-200"
+                          className="text-xs rounded-md border border-warning/40 bg-warning/15 px-2.5 py-1.5 text-warning"
                         >
                           {resolutionStatus.reason}
                         </p>
@@ -2460,7 +2460,7 @@ function CompanyOnboarding({
                               </Button>
                             </div>
                             {provisionalErrors[name] && (
-                              <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">
+                              <p role="alert" className="text-xs text-warning">
                                 {provisionalErrors[name]}
                               </p>
                             )}
@@ -2639,7 +2639,7 @@ function CompanyOnboarding({
 
                   {/* ── Entity error ────────────────────────────────────── */}
                   {entityError && (
-                    <div role="alert" className="flex items-start gap-2 p-2.5 text-sm text-amber-700 bg-amber-50 dark:bg-amber-950 border border-amber-200 dark:border-amber-800 rounded-md">
+                    <div role="alert" className="flex items-start gap-2 p-2.5 text-sm text-warning bg-warning/15 border border-warning/40 rounded-md">
                       <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                       <span className="flex-1 text-xs">{entityError}</span>
                       {state === 'error' && aiFailures[name] && (
@@ -2812,11 +2812,11 @@ function CompanyOnboarding({
                         </div>
                       ) : suggestion.isNewRole ? (
                         /* ── NEW ROLE SUGGESTION ── */
-                        <div className="p-3 border border-blue-200 dark:border-blue-800 rounded-md bg-blue-50 dark:bg-blue-950">
+                        <div className="p-3 border border-primary/40 rounded-md bg-primary/15">
                           {!hasSuggestedPatterns && (
                             <>
                               <div className="flex items-center gap-2 mb-2">
-                                <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-primary/15 text-primary-text">
                                   {t('learning.suggestionBanner.newRoleTitle')}
                                 </span>
                               </div>

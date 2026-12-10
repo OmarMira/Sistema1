@@ -211,7 +211,7 @@ export function EntityAccountGuidance({
           <details><summary className="text-xs text-muted-foreground cursor-pointer">{locale === 'es' ? 'Detalles técnicos' : 'Technical details'}</summary><span className="text-xs text-muted-foreground">{parent.name} → {childCode}</span></details>
           <label className="block text-sm">{t('learning.accountGuidance.childName')}
           <Input aria-label={t('learning.accountGuidance.childName')} data-testid="subaccount-name" value={name} onChange={(event) => setName(event.target.value)} disabled={saving} /></label>
-          {duplicate && <p role="status" className="text-xs text-amber-600 dark:text-amber-300">{t('learning.accountGuidance.duplicateName')}</p>}
+          {duplicate && <p role="status" className="text-xs text-warning">{t('learning.accountGuidance.duplicateName')}</p>}
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" data-testid="confirm-subaccount-btn" onClick={createChild} disabled={saving || !name.trim() || duplicate}>{t('learning.accountGuidance.confirmCreate')}</Button>
             <Button type="button" size="sm" variant="ghost" data-testid="cancel-subaccount-btn" disabled={saving} onClick={() => { setCreating(false); setError(''); }}>{t('learning.accountGuidance.cancel')}</Button>

@@ -221,7 +221,7 @@ export function ReclassifyDialog({
                 {transaction.amount.toFixed(2)}
               </p>
               {decisionExplanation && (
-                <p className="text-xs text-teal-600 dark:text-teal-400 font-medium mt-1">
+                <p className="text-xs text-primary-text font-medium mt-1">
                   Clasificado por: {decisionExplanation.label}
                 </p>
               )}
@@ -244,7 +244,7 @@ export function ReclassifyDialog({
                 placeholder={t('banks.reclassifyTx.selectAccount')}
               />
               {isNoOp && (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
+                <p className="text-xs text-warning">
                   {t('banks.reclassifyTx.sameAccount')}
                 </p>
               )}

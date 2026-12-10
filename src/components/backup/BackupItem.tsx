@@ -97,7 +97,7 @@ export function BackupItem({ backup, downloading, restoring, onDownload, onResto
         <Button
           variant="ghost"
           size="icon"
-          className="size-8 text-muted-foreground hover:text-amber-600"
+          className="size-8 text-muted-foreground hover:text-warning"
           onClick={onRestore}
           disabled={restoring}
         >

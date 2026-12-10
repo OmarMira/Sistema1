@@ -154,7 +154,7 @@ export function SplitTransactionDialog({
                     Math.abs(splittingTx?.amount || 0) -
                       currentSplits.reduce((sum, s) => sum + s.amount, 0),
                   ) < 0.01
-                    ? 'text-emerald-600'
+                    ? 'text-success-text'
                     : 'text-rose-600',
                 )}
               >
@@ -222,21 +222,21 @@ export function AutoMatchDialog({
           <DialogDescription>{t('reconciliation.autoMatchDesc')}</DialogDescription>
         </DialogHeader>
         {createJournalEntries && (
-          <div className="flex items-center gap-2 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
-            <AlertTriangle className="size-4 text-amber-600" />
-            <p className="text-xs text-amber-700 dark:text-amber-400">
+          <div className="flex items-center gap-2 p-3 rounded-lg bg-warning/15 border border-warning/40">
+            <AlertTriangle className="size-4 text-warning" />
+            <p className="text-xs text-warning">
               {t('reconciliation.createJournalEntriesDesc')}
             </p>
           </div>
         )}
         {autoMatchResult ? (
           <div className="space-y-4">
-            <Card className="bg-emerald-50 border-emerald-200 dark:bg-emerald-900/20 dark:border-emerald-800">
+            <Card className="bg-success/15 border-success/40">
               <CardContent className="p-4 text-center">
-                <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+                <p className="text-2xl font-bold text-success-text">
                   {autoMatchResult.matched}
                 </p>
-                <p className="text-sm text-emerald-600 dark:text-emerald-400 mt-1">
+                <p className="text-sm text-success-text mt-1">
                   {t('reconciliation.transactionsMatched')}
                 </p>
                 <div className="flex justify-center gap-4 mt-2">
@@ -312,21 +312,21 @@ export function ReconcileDialog({
           </DialogDescription>
         </DialogHeader>
         {createJournalEntries && (
-          <div className="flex items-center gap-2 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
-            <AlertTriangle className="size-4 text-amber-600" />
-            <p className="text-xs text-amber-700 dark:text-amber-400">
+          <div className="flex items-center gap-2 p-3 rounded-lg bg-warning/15 border border-warning/40">
+            <AlertTriangle className="size-4 text-warning" />
+            <p className="text-xs text-warning">
               {t('reconciliation.createJournalEntriesDesc')}
             </p>
           </div>
         )}
         {reconcileResult !== null ? (
           <div className="space-y-4">
-            <Card className="bg-emerald-50 border-emerald-200 dark:bg-emerald-900/20 dark:border-emerald-800">
+            <Card className="bg-success/15 border-success/40">
               <CardContent className="p-4 text-center">
-                <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+                <p className="text-2xl font-bold text-success-text">
                   {reconcileResult}
                 </p>
-                <p className="text-sm text-emerald-600 dark:text-emerald-400 mt-1">
+                <p className="text-sm text-success-text mt-1">
                   {t('reconciliation.transactionsReconciled')}
                 </p>
               </CardContent>
@@ -387,12 +387,12 @@ export function UnreconcileDialog({
         </DialogHeader>
         {unreconcileResult !== null ? (
           <div className="space-y-4">
-            <Card className="bg-amber-50 border-amber-200 dark:bg-amber-900/20 dark:border-amber-800">
+            <Card className="bg-warning/15 border-warning/40">
               <CardContent className="p-4 text-center">
-                <p className="text-2xl font-bold text-amber-700 dark:text-amber-300">
+                <p className="text-2xl font-bold text-warning">
                   {unreconcileResult}
                 </p>
-                <p className="text-sm text-amber-600 dark:text-amber-400 mt-1">
+                <p className="text-sm text-warning mt-1">
                   {t('reconciliation.transactionsUnreconciled')}
                 </p>
               </CardContent>
@@ -613,7 +613,7 @@ export function HistoryDialog({
                     <span
                       className={cn(
                         'font-mono',
-                        Math.abs(p.difference) < 0.005 ? 'text-emerald-600' : 'text-rose-600',
+                        Math.abs(p.difference) < 0.005 ? 'text-success-text' : 'text-rose-600',
                       )}
                     >
                       {formatCurrency(p.difference)}

@@ -247,7 +247,7 @@ export function MovementSummaryPage() {
                     <SelectItem value="__all__">{t('movementSummary.allAccounts')}</SelectItem>
                     {glAccounts.map((acc) => (
                       <SelectItem key={acc.id} value={acc.id}>
-                        <span className="font-mono text-teal-600 dark:text-teal-400">
+                        <span className="font-mono text-primary-text">
                           {acc.code}
                         </span>{' '}
                         — {acc.name}

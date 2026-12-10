@@ -62,7 +62,7 @@ export function StatCard({
   const hasDelta = delta != null && Number.isFinite(delta);
   const isGood = hasDelta && delta !== 0 ? (delta > 0) === deltaUpIsGood : null;
   const deltaColor =
-    isGood === null ? 'text-muted-foreground' : isGood ? 'text-emerald-600' : 'text-rose-600';
+    isGood === null ? 'text-muted-foreground' : isGood ? 'text-success-text' : 'text-rose-600';
   const deltaText = hasDelta
     ? `${delta > 0 ? '+' : ''}${delta.toLocaleString(language === 'en' ? 'en-US' : 'es-AR', {
         maximumFractionDigits: 1,
@@ -159,8 +159,8 @@ export function SummaryMiniCards({ t, loading, data }: SummaryMiniCardsProps) {
       </Card>
       <Card className="p-4">
         <div className="flex items-center gap-3">
-          <div className="flex size-9 items-center justify-center rounded-lg bg-emerald-100 dark:bg-emerald-950">
-            <CheckCircle2 className="size-4 text-emerald-600" />
+          <div className="flex size-9 items-center justify-center rounded-lg bg-success/15">
+            <CheckCircle2 className="size-4 text-success-text" />
           </div>
           <div>
             <p className="text-xs text-muted-foreground">{t('reconciliation.reconciled')}</p>
@@ -189,8 +189,8 @@ export function SummaryMiniCards({ t, loading, data }: SummaryMiniCardsProps) {
       </Card>
       <Card className="p-4">
         <div className="flex items-center gap-3">
-          <div className="flex size-9 items-center justify-center rounded-lg bg-amber-100 dark:bg-amber-950">
-            <FileText className="size-4 text-amber-600" />
+          <div className="flex size-9 items-center justify-center rounded-lg bg-warning/15">
+            <FileText className="size-4 text-warning" />
           </div>
           <div>
             <p className="text-xs text-muted-foreground">{t('journal.posted')}</p>
@@ -388,18 +388,18 @@ export function RecentTransactionsTable({ t, loading, transactions }: RecentTran
                     </div>
                   </TableCell>
                   <TableCell className="text-right font-mono font-medium">
-                    <span className={tx.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
+                    <span className={tx.amount >= 0 ? 'text-success-text' : 'text-rose-600'}>
                       {formatCurrency(tx.amount)}
                     </span>
                   </TableCell>
                   <TableCell className="text-center">
                     {tx.isReconciled ? (
-                      <Badge variant="secondary" className="bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
+                      <Badge variant="secondary" className="bg-success/15 text-success-text">
                         <CheckCircle2 className="size-3 mr-1" />
                         {t('reconciliation.reconciled')}
                       </Badge>
                     ) : (
-                      <Badge variant="outline" className="text-amber-600 border-amber-300">
+                      <Badge variant="outline" className="text-warning border-warning/20">
                         {t('reconciliation.unreconciled')}
                       </Badge>
                     )}
@@ -537,12 +537,12 @@ export function AdminStatCards({ t, stats, loading, onNavigate }: AdminStatCards
   return (
     <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-4">
       <Card
-        className="cursor-pointer hover:shadow-md hover:border-indigo-500/50 transition-all duration-200 group"
+        className="cursor-pointer hover:shadow-md hover:border-primary/40 transition-all duration-200 group"
         {...statCardActivation(t('superAdmin.totalCompanies'), () => onNavigate('admin-companies'))}
       >
         <CardHeader className="flex flex-row items-center justify-between pb-2">
           <CardTitle className="text-sm font-semibold text-muted-foreground">{t('superAdmin.totalCompanies')}</CardTitle>
-          <div className="rounded-xl bg-indigo-500/10 p-2 text-indigo-600 dark:text-indigo-400 group-hover:scale-110 transition-transform">
+          <div className="rounded-xl bg-primary/15 p-2 text-primary-text group-hover:scale-110 transition-transform">
             <Building2 className="size-5" />
           </div>
         </CardHeader>
@@ -557,7 +557,7 @@ export function AdminStatCards({ t, stats, loading, onNavigate }: AdminStatCards
       </Card>
 
       <Card
-        className="cursor-pointer hover:shadow-md hover:border-indigo-500/50 transition-all duration-200 group"
+        className="cursor-pointer hover:shadow-md hover:border-primary/40 transition-all duration-200 group"
         {...statCardActivation(t('superAdmin.globalUsers'), () => onNavigate('admin-users'))}
       >
         <CardHeader className="flex flex-row items-center justify-between pb-2">
@@ -577,12 +577,12 @@ export function AdminStatCards({ t, stats, loading, onNavigate }: AdminStatCards
       </Card>
 
       <Card
-        className="cursor-pointer hover:shadow-md hover:border-indigo-500/50 transition-all duration-200 group"
+        className="cursor-pointer hover:shadow-md hover:border-primary/40 transition-all duration-200 group"
         {...statCardActivation(t('superAdmin.auditLogs'), () => onNavigate('admin-audit-logs'))}
       >
         <CardHeader className="flex flex-row items-center justify-between pb-2">
           <CardTitle className="text-sm font-semibold text-muted-foreground">{t('superAdmin.auditLogs')}</CardTitle>
-          <div className="rounded-xl bg-emerald-500/10 p-2 text-emerald-600 dark:text-emerald-400 group-hover:scale-110 transition-transform">
+          <div className="rounded-xl bg-success/15 p-2 text-success-text group-hover:scale-110 transition-transform">
             <Activity className="size-5" />
           </div>
         </CardHeader>
@@ -599,7 +599,7 @@ export function AdminStatCards({ t, stats, loading, onNavigate }: AdminStatCards
       <Card className="group">
         <CardHeader className="flex flex-row items-center justify-between pb-2">
           <CardTitle className="text-sm font-semibold text-muted-foreground">{t('superAdmin.serverLoad')}</CardTitle>
-          <div className="rounded-xl bg-amber-500/10 p-2 text-amber-600 dark:text-amber-400 group-hover:scale-110 transition-transform">
+          <div className="rounded-xl bg-warning/15 p-2 text-warning group-hover:scale-110 transition-transform">
             <Database className="size-5" />
           </div>
         </CardHeader>
@@ -626,10 +626,10 @@ interface AdminQuickActionsProps {
 export function AdminQuickActions({ t, onNavigate }: AdminQuickActionsProps) {
   return (
     <div className="grid gap-6 md:grid-cols-3">
-      <Card className="relative overflow-hidden group hover:border-indigo-500/30 transition-colors">
+      <Card className="relative overflow-hidden group hover:border-primary/40 transition-colors">
         <CardHeader>
           <CardTitle className="text-base font-bold flex items-center gap-2">
-            <Building2 className="size-5 text-indigo-600" />
+            <Building2 className="size-5 text-primary-text" />
             {t('superAdmin.companiesCardTitle')}
           </CardTitle>
           <CardDescription>{t('superAdmin.companiesCardDesc')}</CardDescription>
@@ -658,10 +658,10 @@ export function AdminQuickActions({ t, onNavigate }: AdminQuickActionsProps) {
         </CardContent>
       </Card>
 
-      <Card className="relative overflow-hidden group hover:border-emerald-500/30 transition-colors">
+      <Card className="relative overflow-hidden group hover:border-primary/40 transition-colors">
         <CardHeader>
           <CardTitle className="text-base font-bold flex items-center gap-2">
-            <Activity className="size-5 text-emerald-600" />
+            <Activity className="size-5 text-success-text" />
             {t('superAdmin.logsCardTitle')}
           </CardTitle>
           <CardDescription>{t('superAdmin.logsCardDesc')}</CardDescription>

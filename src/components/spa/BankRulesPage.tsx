@@ -190,20 +190,20 @@ function getPriorityBadge(priority: number, t: (k: string) => string) {
   }
   if (priority <= 9) {
     return (
-      <Badge className="bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:border-amber-800">
+      <Badge className="bg-warning/15 text-warning border-warning/20">
         {t('bankRules.priorityHigh')} ({priority})
       </Badge>
     );
   }
   if (priority <= 14) {
     return (
-      <Badge className="bg-sky-100 text-sky-700 border-sky-200 dark:bg-sky-900/40 dark:text-sky-300 dark:border-sky-800">
+      <Badge className="bg-primary/15 text-primary-text border-primary/20">
         {t('bankRules.priorityMedium')} ({priority})
       </Badge>
     );
   }
   return (
-    <Badge className="bg-gray-100 text-gray-700 border-gray-200 dark:bg-gray-900/40 dark:text-gray-300 dark:border-gray-800">
+    <Badge className="bg-muted text-muted-foreground border-border">
       {t('bankRules.priorityLow')} ({priority})
     </Badge>
   );
@@ -741,7 +741,7 @@ export function BankRulesPage() {
                         <span className="flex items-center gap-2">
                           {rule.glAccount ? (
                             <>
-                              <span className="font-mono text-xs text-teal-600 dark:text-teal-400">
+                              <span className="font-mono text-xs text-primary-text">
                                 {rule.glAccount.code}
                               </span>
                               <span className="text-sm">{rule.glAccount.name}</span>
@@ -1018,7 +1018,7 @@ export function BankRulesPage() {
                 </DialogDescription>
               </DialogHeader>
               <div className="space-y-3 py-2">
-                <Card className="bg-amber-50 border-amber-200 dark:bg-amber-900/20 dark:border-amber-800">
+                <Card className="bg-warning/15 border-warning/40">
                   <CardContent className="p-4 space-y-2">
                     <div className="flex justify-between text-sm">
                       <span className="text-muted-foreground">{t('bankRules.reason')}</span>
@@ -1045,10 +1045,10 @@ export function BankRulesPage() {
                 {/* S6: conflicts visible BEFORE applying */}
                 {applyState.data.ambiguousTransactions && applyState.data.ambiguousTransactions.length > 0 && (
                   <div className="space-y-2">
-                    <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                    <p className="text-sm font-medium text-warning">
                       {t('bankRules.ambiguousTxTitle')}
                     </p>
-                    <div className="divide-y rounded-lg border border-amber-200 dark:border-amber-800">
+                    <div className="divide-y rounded-lg border border-warning/40">
                       {applyState.data.ambiguousTransactions.map((ambTx) => (
                         <div key={ambTx.transactionId} className="px-3 py-2 text-sm">
                           <p className="font-mono text-xs text-muted-foreground mb-2">
@@ -1092,12 +1092,12 @@ export function BankRulesPage() {
                 <DialogDescription>{t('bankRules.applyAllDesc')}</DialogDescription>
               </DialogHeader>
               {applyState.data.policyWarning && (
-                <Card className="bg-amber-50 border-amber-200 dark:bg-amber-900/20 dark:border-amber-800">
+                <Card className="bg-warning/15 border-warning/40">
                   <CardContent className="p-3 text-sm flex items-start gap-2">
-                    <span className="text-amber-600 dark:text-amber-400">
+                    <span className="text-warning">
                       {applyState.data.policyWarning.reasonCode}
                     </span>
-                    <span className="text-amber-700 dark:text-amber-300">
+                    <span className="text-warning">
                       {'—'} {t('bankRules.policyWarningSuffix')}
                     </span>
                   </CardContent>
@@ -1114,12 +1114,12 @@ export function BankRulesPage() {
                   </CardContent>
                 </Card>
               ) : (
-                <Card className="bg-emerald-50 border-emerald-200 dark:bg-emerald-900/20 dark:border-emerald-800">
+                <Card className="bg-success/15 border-success/40">
                   <CardContent className="p-4 text-center">
-                    <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+                    <p className="text-2xl font-bold text-success-text">
                       {applyState.data.matched}
                     </p>
-                    <p className="text-sm text-emerald-600 dark:text-emerald-400 mt-1">
+                    <p className="text-sm text-success-text mt-1">
                       {t('bankRules.transactionsCategorized')}
                     </p>
                   </CardContent>
@@ -1140,12 +1140,12 @@ export function BankRulesPage() {
                           <span className="text-muted-foreground ml-2">{r.count} tx</span>
                           <div className="flex items-center gap-2 ml-auto">
                             {dist.high > 0 && (
-                              <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                              <span className="inline-flex items-center rounded-full bg-success/15 px-2 py-0.5 text-xs font-medium text-success-text">
                                 {t('bankRules.confidenceHigh')} {dist.high}
                               </span>
                             )}
                             {dist.medium > 0 && (
-                              <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
+                              <span className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning">
                                 {t('bankRules.confidenceMedium')} {dist.medium}
                               </span>
                             )}
@@ -1164,25 +1164,25 @@ export function BankRulesPage() {
               {/* ── ambiguous transactions ── */}
               {applyState.data.ambiguousTransactions && applyState.data.ambiguousTransactions.length > 0 && (
                 <div className="space-y-2">
-                  <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                  <p className="text-sm font-medium text-warning">
                     {t('bankRules.ambiguousTxTitle')}
                   </p>
-                  <div className="divide-y rounded-lg border border-amber-200 dark:border-amber-800">
+                  <div className="divide-y rounded-lg border border-warning/40">
                     {applyState.data.ambiguousTransactions.map((ambTx) => (
                       <div key={ambTx.transactionId} className="px-3 py-2 text-sm">
                         <p className="font-mono text-xs text-muted-foreground mb-2">
                           {t('bankRules.transaction')} #{ambTx.transactionId.slice(-6)}
                         </p>
                         {ambTx.candidates.map((cand) => (
-                          <div key={cand.ruleId} className="flex items-start justify-between py-1 border-b last:border-0 border-dashed border-gray-200 dark:border-gray-700">
+                          <div key={cand.ruleId} className="flex items-start justify-between py-1 border-b last:border-0 border-dashed border-border">
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2">
                                 <span className="font-medium truncate">{cand.ruleName}</span>
                                 <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
                                   cand.confidenceLabel === 'high'
-                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                                    ? 'bg-success/15 text-success-text'
                                     : cand.confidenceLabel === 'medium'
-                                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                                      ? 'bg-warning/15 text-warning'
                                       : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
                                 }`}>
                                   {cand.confidenceLabel === 'high'
@@ -1303,7 +1303,7 @@ export function BankRulesPage() {
               <span className="text-muted-foreground">{t('bankRules.assignToAccount')}:</span>
               {confirmAccount ? (
                 <>
-                  <span className="font-mono text-xs text-teal-600 dark:text-teal-400">{confirmAccount.code}</span>
+                  <span className="font-mono text-xs text-primary-text">{confirmAccount.code}</span>
                   <span>{confirmAccount.name}</span>
                 </>
               ) : (

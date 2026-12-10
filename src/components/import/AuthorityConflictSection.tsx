@@ -257,7 +257,7 @@ export function AuthorityConflictSection({
 
   return (
     <section data-testid="authority-conflict-section" className="space-y-3">
-      <div className="flex items-center gap-2 text-sm font-medium text-amber-700 dark:text-amber-400">
+      <div className="flex items-center gap-2 text-sm font-medium text-warning">
         <ShieldAlert className="size-4" />
         {t('banks.authorityConflicts.title')}
       </div>
@@ -280,7 +280,7 @@ export function AuthorityConflictSection({
             key={item.approvalId}
             data-testid="authority-conflict-item"
             data-approval-id={item.approvalId}
-            className="space-y-3 rounded-md border border-amber-300/60 bg-amber-50/30 p-3 dark:border-amber-800/60 dark:bg-amber-950/20"
+            className="space-y-3 rounded-md border border-warning/40 bg-warning/15 p-3"
           >
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-0.5">
@@ -347,7 +347,7 @@ export function AuthorityConflictSection({
             {item.validity.staleReasons.length > 0 && (
               <div
                 data-testid="conflict-stale-notice"
-                className="flex items-start gap-2 rounded border border-amber-400/50 bg-amber-100/40 p-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+                className="flex items-start gap-2 rounded border border-warning/40 bg-warning/15 p-2 text-xs text-warning"
               >
                 <AlertTriangle className="size-3.5 mt-0.5 shrink-0" />
                 <div>

@@ -237,7 +237,7 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
 
         {fetchState === 'loaded' && transactions.length === 0 && (
           <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-            <CheckCircle2 className="size-10 text-emerald-500" />
+            <CheckCircle2 className="size-10 text-success-text" />
             <p className="text-sm text-muted-foreground">{t('banks.importReview.empty')}</p>
           </div>
         )}
@@ -323,7 +323,7 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                         </TableCell>
                         <TableCell
                           className={`text-right font-mono ${
-                            tx.direction === 'credit' ? 'text-emerald-600' : 'text-rose-600'
+                            tx.direction === 'credit' ? 'text-success-text' : 'text-rose-600'
                           }`}
                         >
                           {tx.amount.toFixed(2)}

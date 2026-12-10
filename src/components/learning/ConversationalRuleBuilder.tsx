@@ -1060,7 +1060,7 @@ function StandaloneRuleBuilder({
     );
   if (currentIndex >= candidates.length)
     return (
-      <div className="p-6 text-center text-green-600 flex items-center justify-center gap-2">
+      <div className="p-6 text-center text-success-text flex items-center justify-center gap-2">
         <CheckCircle2 /> {t('ruleBuilder.allProcessed')}
       </div>
     );
@@ -1104,7 +1104,7 @@ function StandaloneRuleBuilder({
           {/* Info de la Entidad */}
           <div
             ref={entityCardRef}
-            className="rounded-lg bg-indigo-500/5 border-indigo-500/20 p-4 space-y-3 border"
+            className="rounded-lg bg-primary/5 border-primary/20 p-4 space-y-3 border"
           >
             <h3 className="font-semibold text-lg tracking-tight">
               {current.canonicalName}
@@ -1152,7 +1152,7 @@ function StandaloneRuleBuilder({
           {/* Flujo Conversacional */}
           {!suggestion && current.hasContext ? (
             <div className="space-y-4">
-              <div className="rounded-lg bg-green-500/5 border border-green-500/20 p-4 space-y-3">
+              <div className="rounded-lg bg-success/5 border border-success/20 p-4 space-y-3">
                 <p className="text-sm text-foreground">
                   {t('ruleBuilder.contextInfo')
                     .replace('{role}', current.contextRole || '')
@@ -1186,7 +1186,7 @@ function StandaloneRuleBuilder({
                   {/* Agrupar / Individual toggle */}
                   <div className="space-y-1">
                     <label className="text-xs font-medium">{t('ruleBuilder.groupingLabel')}</label>
-                    <div className="grid grid-cols-2 gap-2 bg-slate-900/50 dark:bg-slate-900/80 p-1 rounded-lg border">
+                    <div className="grid grid-cols-2 gap-2 bg-muted p-1 rounded-lg border">
                       <button
                         type="button"
                         onClick={() => {
@@ -1197,8 +1197,8 @@ function StandaloneRuleBuilder({
                         }}
                         className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                           !localSuggestSubAccount
-                            ? 'bg-blue-600 text-white shadow-sm'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-primary text-white shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         {t('ruleBuilder.groupUnder', { code: glAccountCodeInput || '' })}
@@ -1211,8 +1211,8 @@ function StandaloneRuleBuilder({
                         }}
                         className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                           localSuggestSubAccount
-                            ? 'bg-blue-600 text-white shadow-sm'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-primary text-white shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         {t('ruleBuilder.groupIndividual')}
@@ -1225,14 +1225,14 @@ function StandaloneRuleBuilder({
                     <label className="text-xs font-medium">
                       {t('ruleBuilder.chartOfAccountsLabel')}
                     </label>
-                    <div className="grid grid-cols-2 gap-2 bg-slate-900/50 dark:bg-slate-900/80 p-1 rounded-lg border">
+                    <div className="grid grid-cols-2 gap-2 bg-muted p-1 rounded-lg border">
                       <button
                         type="button"
                         onClick={() => setGlAccountMode('create')}
                         className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                           glAccountMode === 'create'
-                            ? 'bg-blue-600 text-white shadow-sm'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-primary text-white shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         {t('ruleBuilder.createNewAuto')}
@@ -1242,8 +1242,8 @@ function StandaloneRuleBuilder({
                         onClick={() => setGlAccountMode('link')}
                         className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                           glAccountMode === 'link'
-                            ? 'bg-blue-600 text-white shadow-sm'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-primary text-white shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         {t('ruleBuilder.linkExisting')}
@@ -1253,7 +1253,7 @@ function StandaloneRuleBuilder({
 
                   {/* Sub-account preview when individual mode */}
                   {localSuggestSubAccount && (
-                    <div className="text-xs text-muted-foreground bg-slate-900/20 dark:bg-slate-900/40 p-3 rounded-md border border-slate-700/30 space-y-1">
+                    <div className="text-xs text-muted-foreground bg-muted/50 p-3 rounded-md border border-border space-y-1">
                       <p className="leading-relaxed">
                         {t('ruleBuilder.subAccountHint').replace('{name}', current.canonicalName)}
                       </p>
@@ -1455,9 +1455,9 @@ function StandaloneRuleBuilder({
                 {suggestion.confidence !== undefined && (
                   <div className={`rounded-lg p-3 border ${
                     suggestion.confidence >= 0.8
-                      ? 'bg-green-500/5 border-green-500/20'
+                      ? 'bg-success/5 border-success/20'
                       : suggestion.confidence >= 0.5
-                        ? 'bg-amber-500/5 border-amber-500/20'
+                        ? 'bg-warning/5 border-warning/20'
                         : 'bg-red-500/5 border-red-500/20'
                   }`}>
                     <div className="flex items-center gap-2">
@@ -1514,14 +1514,14 @@ function StandaloneRuleBuilder({
                 {/* Agrupar / Individual toggle */}
                 <div className="space-y-1">
                   <label className="text-xs font-medium">{t('ruleBuilder.groupingLabel')}</label>
-                  <div className="grid grid-cols-2 gap-2 bg-slate-900/50 dark:bg-slate-900/80 p-1 rounded-lg border">
+                  <div className="grid grid-cols-2 gap-2 bg-muted p-1 rounded-lg border">
                     <button
                       type="button"
                       onClick={() => handleToggleGrouping(false)}
                       className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                         !localSuggestSubAccount
-                          ? 'bg-blue-600 text-white shadow-sm'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-primary text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {t('ruleBuilder.groupUnder', { code: suggestion.account.code })}
@@ -1531,8 +1531,8 @@ function StandaloneRuleBuilder({
                       onClick={() => handleToggleGrouping(true)}
                       className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                         localSuggestSubAccount
-                          ? 'bg-blue-600 text-white shadow-sm'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-primary text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {t('ruleBuilder.groupIndividual')}
@@ -1545,14 +1545,14 @@ function StandaloneRuleBuilder({
                   <label className="text-xs font-medium">
                     {t('ruleBuilder.chartOfAccountsLabel')}
                   </label>
-                  <div className="grid grid-cols-2 gap-2 bg-slate-900/50 dark:bg-slate-900/80 p-1 rounded-lg border">
+                  <div className="grid grid-cols-2 gap-2 bg-muted p-1 rounded-lg border">
                     <button
                       type="button"
                       onClick={() => setGlAccountMode('create')}
                       className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                         glAccountMode === 'create'
-                          ? 'bg-blue-600 text-white shadow-sm'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-primary text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {t('ruleBuilder.createNewAuto')}
@@ -1562,8 +1562,8 @@ function StandaloneRuleBuilder({
                       onClick={() => setGlAccountMode('link')}
                       className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                         glAccountMode === 'link'
-                          ? 'bg-blue-600 text-white shadow-sm'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-primary text-white shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {t('ruleBuilder.linkExisting')}
@@ -1573,7 +1573,7 @@ function StandaloneRuleBuilder({
 
                 {glAccountMode === 'create' ? (
                   localSuggestSubAccount ? (
-                    <div className="text-xs text-muted-foreground bg-slate-900/20 dark:bg-slate-900/40 p-3 rounded-md border border-slate-700/30 space-y-1">
+                    <div className="text-xs text-muted-foreground bg-muted/50 p-3 rounded-md border border-border space-y-1">
                       <p className="leading-relaxed">
                         ➔ <strong>Se creará automáticamente</strong> una subcuenta para{' '}
                         <span className="text-primary font-semibold">
@@ -1847,7 +1847,7 @@ function StandaloneRuleBuilder({
                                           </div>
                                         </div>
                                         <span
-                                          className={`font-mono font-semibold ${sample.amount < 0 ? 'text-red-500' : 'text-green-500'}`}
+                                          className={`font-mono font-semibold ${sample.amount < 0 ? 'text-red-500' : 'text-success-text'}`}
                                         >
                                           {sample.amount < 0 ? '-' : ''}$
                                           {Math.abs(sample.amount).toFixed(2)}
@@ -1923,14 +1923,14 @@ function StandaloneRuleBuilder({
             {/* Toggle Crear / Vincular */}
             <div className="space-y-1.5">
               <label className="text-sm font-medium">{t('ruleBuilder.chartOfAccountsLabel')}</label>
-              <div className="grid grid-cols-2 gap-2 bg-slate-900/50 dark:bg-slate-900/80 p-1 rounded-lg border">
+              <div className="grid grid-cols-2 gap-2 bg-muted p-1 rounded-lg border">
                 <button
                   type="button"
                   onClick={() => setGlAccountMode('create')}
                   className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                     glAccountMode === 'create'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {t('ruleBuilder.createNewAuto')}
@@ -1940,8 +1940,8 @@ function StandaloneRuleBuilder({
                   onClick={() => setGlAccountMode('link')}
                   className={`py-1.5 text-xs font-semibold rounded-md transition-all ${
                     glAccountMode === 'link'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {t('ruleBuilder.linkExisting')}
@@ -1972,35 +1972,35 @@ function StandaloneRuleBuilder({
                     onChange={(e) => setGlAccountNameInput(e.target.value)}
                   />
                 </div>
-                <div className="rounded-lg bg-blue-500/10 border border-blue-500/20 p-3 text-xs leading-relaxed text-blue-300 space-y-2">
-                  <p className="font-semibold text-blue-400">{t('ruleBuilder.autoConfigTitle')}</p>
+                <div className="rounded-lg bg-primary/15 border border-primary/20 p-3 text-xs leading-relaxed text-primary-text space-y-2">
+                  <p className="font-semibold text-primary-text">{t('ruleBuilder.autoConfigTitle')}</p>
                   {localSuggestSubAccount ? (
                     <>
                       <p>{t('ruleBuilder.hierarchicalAccountsInfo')}</p>
-                      <div className="mt-1 bg-slate-950/80 p-2.5 rounded border border-white/5 font-mono text-[11px] text-white space-y-1.5">
+                      <div className="mt-1 bg-inverse p-2.5 rounded border border-white/5 font-mono text-[11px] text-inverse-foreground space-y-1.5">
                         <div className="flex items-center gap-1">
-                          <span className="text-slate-400">{t('ruleBuilder.glCodeLabel')}</span>{' '}
-                          <span className="text-blue-400 font-bold">
+                          <span className="text-inverse-muted-foreground">{t('ruleBuilder.glCodeLabel')}</span>{' '}
+                          <span className="text-primary-text font-bold">
                             {glAccountCodeInput || '---'}
                           </span>
                           <span className="text-xs text-muted-foreground">—</span>
-                          <span className="text-emerald-400 font-bold">
+                          <span className="text-success-text font-bold">
                             {glAccountNameInput || '---'}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1 pl-4 border-l-2 border-indigo-500/30">
-                          <ChevronRight className="h-3 w-3 text-indigo-400 shrink-0" />
-                          <span className="text-blue-400 font-bold">
+                        <div className="flex items-center gap-1 pl-4 border-l-2 border-primary/30">
+                          <ChevronRight className="h-3 w-3 text-primary-text shrink-0" />
+                          <span className="text-primary-text font-bold">
                             {getNextSubAccountCode(glAccountCodeInput, allGlAccounts)}
                           </span>
                           <span className="text-xs text-muted-foreground">—</span>
-                          <span className="text-emerald-400 font-bold">
+                          <span className="text-success-text font-bold">
                             {suggestion?.subAccountName || glAccountNameInput}
                           </span>
                         </div>
                         <div>
-                          <span className="text-slate-400">{t('ruleBuilder.bothTypesLabel')}</span>{' '}
-                          <span className="text-amber-400 font-bold">
+                          <span className="text-inverse-muted-foreground">{t('ruleBuilder.bothTypesLabel')}</span>{' '}
+                          <span className="text-warning font-bold">
                             {accountTypeLabel(suggestion?.account.accountType, t)}
                           </span>
                         </div>
@@ -2009,22 +2009,22 @@ function StandaloneRuleBuilder({
                   ) : (
                     <>
                       <p>{t('ruleBuilder.standaloneAccountInfo')}</p>
-                      <div className="mt-1 bg-slate-950/80 p-2.5 rounded border border-white/5 font-mono text-[11px] text-white space-y-1">
+                      <div className="mt-1 bg-inverse p-2.5 rounded border border-white/5 font-mono text-[11px] text-inverse-foreground space-y-1">
                         <div>
-                          <span className="text-slate-400">{t('ruleBuilder.glCodeLabel')}</span>{' '}
-                          <span className="text-blue-400 font-bold">
+                          <span className="text-inverse-muted-foreground">{t('ruleBuilder.glCodeLabel')}</span>{' '}
+                          <span className="text-primary-text font-bold">
                             {glAccountCodeInput || '---'}
                           </span>
                         </div>
                         <div>
-                          <span className="text-slate-400">{t('ruleBuilder.glNameLabel')}</span>{' '}
-                          <span className="text-emerald-400 font-bold">
+                          <span className="text-inverse-muted-foreground">{t('ruleBuilder.glNameLabel')}</span>{' '}
+                          <span className="text-success-text font-bold">
                             {glAccountNameInput || '---'}
                           </span>
                         </div>
                         <div>
-                          <span className="text-slate-400">{t('ruleBuilder.typeLabel')}</span>{' '}
-                          <span className="text-amber-400 font-bold">
+                          <span className="text-inverse-muted-foreground">{t('ruleBuilder.typeLabel')}</span>{' '}
+                          <span className="text-warning font-bold">
                             {accountTypeLabel(suggestion?.account.accountType, t)}
                           </span>
                         </div>

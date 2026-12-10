@@ -90,11 +90,11 @@ function BankAccountDetail({
       <div className="rounded-lg border bg-card p-6">
         <div className="flex items-start justify-between mb-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-900/30">
-              <Landmark className="size-6 text-blue-600 dark:text-blue-400" />
+            <div className="p-2.5 rounded-xl bg-primary/15">
+              <Landmark className="size-6 text-primary-text" />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-gray-900 dark:text-gray-100">
+              <h2 className="text-xl font-bold text-foreground">
                 {account.accountName}
               </h2>
               <p className="text-sm text-muted-foreground">
@@ -110,14 +110,14 @@ function BankAccountDetail({
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-4">
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">{t('banks.currentBalance')}</p>
-            <p className={`text-lg font-bold font-mono ${account.balance >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+            <p className={`text-lg font-bold font-mono ${account.balance >= 0 ? 'text-success-text' : 'text-red-600'}`}>
               {fmtCurrency(account.balance)}
             </p>
           </div>
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">{t('banks.linkedAccount')}</p>
             <p className="text-sm font-medium">
-              <span className="font-mono text-xs text-teal-600 dark:text-teal-400 mr-1">
+              <span className="font-mono text-xs text-primary-text mr-1">
                 {account.glAccount.code}
               </span>
               {account.glAccount.name}
@@ -171,12 +171,12 @@ function BankAccountDetail({
                       )}
                     </div>
                   </TableCell>
-                  <TableCell className={`text-right font-mono text-sm font-medium ${tx.amount < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                  <TableCell className={`text-right font-mono text-sm font-medium ${tx.amount < 0 ? 'text-red-600' : 'text-success-text'}`}>
                     {fmtCurrency(tx.amount)}
                   </TableCell>
                   <TableCell className="text-center">
                     {tx.isReconciled ? (
-                      <CheckCircle2 className="size-4 text-emerald-500 mx-auto" />
+                      <CheckCircle2 className="size-4 text-success-text mx-auto" />
                     ) : (
                       <XCircle className="size-4 text-muted-foreground/50 mx-auto" />
                     )}

@@ -7,7 +7,7 @@ export function SuggestionConfidence({ score, className = '' }: { score: number 
   const language = useLanguageStore(state => state.language);
   const high = score !== null && score >= 0.7;
   return (
-    <span className={`text-xs ${className} ${high ? 'text-green-600' : 'text-yellow-600'}`}>
+    <span className={`text-xs ${className} ${high ? 'text-success-text' : 'text-yellow-600'}`}>
       {score === null
         ? language === 'es'
           ? 'Confianza no disponible. Revisá la sugerencia manualmente.'

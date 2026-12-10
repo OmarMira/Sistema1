@@ -662,7 +662,7 @@ export function AIAssistantModal() {
                     className={cn(
                       'flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
                       mode === 'chat'
-                        ? 'bg-blue-600 text-white shadow-sm'
+                        ? 'bg-primary text-white shadow-sm'
                         : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                     )}
                   >
@@ -688,7 +688,7 @@ export function AIAssistantModal() {
                     className={cn(
                       'flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
                       mode === 'create-rule'
-                        ? 'bg-blue-600 text-white shadow-sm'
+                        ? 'bg-primary text-white shadow-sm'
                         : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                     )}
                   >
@@ -734,11 +734,11 @@ export function AIAssistantModal() {
                     <p className="font-semibold">{t('aiAssistant.memoryProposal')}</p>
                     <p className="break-words font-medium">{memoryProposal.proposal.title}</p>
                     <p className="whitespace-pre-wrap break-words">{memoryProposal.proposal.content}</p>
-                    <p className="break-words text-slate-300">{t('aiAssistant.memoryType')}: {memoryProposal.proposal.type}</p>
-                    <p className="break-words text-slate-300">{t('aiAssistant.memoryKeywords')}: {memoryProposal.proposal.keywords.join(', ')}</p>
+                    <p className="break-words text-inverse-muted-foreground">{t('aiAssistant.memoryType')}: {memoryProposal.proposal.type}</p>
+                    <p className="break-words text-inverse-muted-foreground">{t('aiAssistant.memoryKeywords')}: {memoryProposal.proposal.keywords.join(', ')}</p>
                     <div className="flex flex-wrap gap-2">
                       <button type="button" className="min-h-10 rounded-md border border-white/30 px-4" disabled={isLoading} onClick={() => setMemoryProposal(null)}>{t('aiAssistant.memoryDiscard')}</button>
-                      <button type="button" className="min-h-10 rounded-md bg-blue-600 px-4 font-medium text-white disabled:opacity-50" disabled={isLoading} onClick={() => { void handleConfirmMemory(); }}>{t('aiAssistant.memorySave')}</button>
+                      <button type="button" className="min-h-10 rounded-md bg-primary px-4 font-medium text-white disabled:opacity-50" disabled={isLoading} onClick={() => { void handleConfirmMemory(); }}>{t('aiAssistant.memorySave')}</button>
                     </div>
                   </section>
                 )}

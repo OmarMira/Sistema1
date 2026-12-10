@@ -752,9 +752,9 @@ function CompanyImportPage({ activeCompany }: { activeCompany: Company | null })
                             className={cn(
                               'text-xs font-medium',
                               stmt.autoCategorizedPercent >= 70
-                                ? 'text-emerald-600 dark:text-emerald-400'
+                                ? 'text-success-text'
                                 : stmt.autoCategorizedPercent >= 40
-                                  ? 'text-amber-600 dark:text-amber-400'
+                                  ? 'text-warning'
                                   : 'text-muted-foreground',
                             )}
                           >
@@ -863,7 +863,7 @@ function CompanyImportPage({ activeCompany }: { activeCompany: Company | null })
             {/* GL Account Option Selection */}
             <div className="space-y-1.5">
               <label className="text-sm font-medium">{t('importPage.glAccountLabel')}</label>
-              <div className="grid grid-cols-2 gap-2 bg-slate-900/50 dark:bg-slate-900/80 p-1 rounded-lg border">
+              <div className="grid grid-cols-2 gap-2 bg-inverse/50 dark:bg-inverse/80 p-1 rounded-lg border">
                 <button
                   type="button"
                   onClick={() => setFormGlOption('create')}
@@ -871,8 +871,8 @@ function CompanyImportPage({ activeCompany }: { activeCompany: Company | null })
                   className={cn(
                     'py-1.5 text-xs font-semibold rounded-md transition-all',
                     formGlOption === 'create'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200',
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                   )}
                 >
                   {t('importPage.createNewAuto')}
@@ -884,8 +884,8 @@ function CompanyImportPage({ activeCompany }: { activeCompany: Company | null })
                   className={cn(
                     'py-1.5 text-xs font-semibold rounded-md transition-all',
                     formGlOption === 'link'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200',
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                   )}
                 >
                   {t('importPage.linkExisting')}
@@ -894,14 +894,14 @@ function CompanyImportPage({ activeCompany }: { activeCompany: Company | null })
             </div>
 
             {formGlOption === 'create' ? (
-              <div className="rounded-lg bg-blue-500/10 border border-blue-500/20 p-3 text-xs leading-relaxed text-blue-300 space-y-2">
-                <p className="font-semibold text-blue-400">✨ {t('importPage.autoConfigTitle')}</p>
+              <div className="rounded-lg bg-primary/15 border border-primary/20 p-3 text-xs leading-relaxed text-primary-text space-y-2">
+                <p className="font-semibold text-primary-text">✨ {t('importPage.autoConfigTitle')}</p>
                 <p>{t(createdGl ? 'importPage.bankRetryUsesCreatedGl' : 'importPage.autoConfigDesc')}</p>
-                <div className="mt-1 bg-slate-950/80 p-2.5 rounded border border-white/5 font-mono text-[11px] text-white space-y-1">
+                <div className="mt-1 bg-inverse/80 p-2.5 rounded border border-white/5 font-mono text-[11px] text-white space-y-1">
                   <div>
-                    <span className="text-slate-400">{t('importPage.glCodeLabel')}</span>{' '}
+                    <span className="text-inverse-muted-foreground">{t('importPage.glCodeLabel')}</span>{' '}
                     {createdGl || suggestedGl ? (
-                      <span className="text-blue-400 font-bold">{createdGl?.code ?? suggestedGl?.code}</span>
+                      <span className="text-primary-text font-bold">{createdGl?.code ?? suggestedGl?.code}</span>
                     ) : currentSuggestion && 'error' in currentSuggestion ? (
                       <span role="alert">{t(currentSuggestion.error)}</span>
                     ) : (
@@ -909,15 +909,15 @@ function CompanyImportPage({ activeCompany }: { activeCompany: Company | null })
                     )}
                   </div>
                   <div>
-                    <span className="text-slate-400">{t('importPage.glNameLabel')}</span>{' '}
-                    <span className="text-emerald-400 font-bold">
+                    <span className="text-inverse-muted-foreground">{t('importPage.glNameLabel')}</span>{' '}
+                    <span className="text-success-text font-bold">
                       {createdGl?.name ?? (formBankName
                         ? `${formBankName} - ${formAccountName || t('importPage.defaultAccountName')}`
                         : t('importPage.defaultBankAccountName'))}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-400">{t('importPage.parentAccountLabel')}</span>{' '}
+                    <span className="text-inverse-muted-foreground">{t('importPage.parentAccountLabel')}</span>{' '}
                     {BANK_GL_PARENT_CODE} - Cash & Cash Equivalents
                   </div>
                 </div>

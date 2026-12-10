@@ -289,7 +289,7 @@ export async function safeFetch(
   urlStr: string,
   options: SafeFetchOptions = {},
 ): Promise<Response> {
-  const timeoutMs = options.timeoutMs ?? 10000;
+  const timeoutMs = options.timeoutMs ?? 30000;
   const maxRedirects = options.maxRedirects ?? 5;
 
   let currentUrl = urlStr;

@@ -180,6 +180,11 @@ export async function proxy(request: NextRequest) {
     '/api/auth/register',
     '/api/auth/verify',
     '/api/auth/resend-verification',
+    '/api/auth/forgot-password',
+    '/api/auth/reset-password',
+    '/api/auth/reset-password/validate',
+    '/api/auth/recovery',
+    '/api/auth/recovery/validate',
     '/api/health',
     '/api/bootstrap/check',
     '/api/bootstrap/restore',
@@ -266,9 +271,21 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // Cache optimization for Next.js static assets
+  // Retire chunks cached by the previous development policy without clearing
+  // authentication cookies or persisted application state. Production is unchanged.
+  if (isDevMode() && (
+    pathname === '/company-knowledge/conflicts' ||
+    pathname === '/company-knowledge/structural-candidates'
+  )) {
+    response.headers.set('Clear-Site-Data', '"cache"');
+  }
+
+  // Development chunk URLs can be reused after edits; immutable caching mixes
+  // old client modules with fresh server HTML and breaks hydration/navigation.
   if (pathname.startsWith('/_next/static')) {
-    response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    response.headers.set('Cache-Control', isDevMode()
+      ? 'no-store, max-age=0'
+      : 'public, max-age=31536000, immutable');
   }
 
   return response;

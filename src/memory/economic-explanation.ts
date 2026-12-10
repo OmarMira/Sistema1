@@ -51,12 +51,19 @@ export async function confirmEconomicExplanation(input: z.input<typeof historica
          AND a."companyId" = ${companyId} AND s."companyId" = ${companyId}
          AND (t."companyId" IS NULL OR t."companyId" = ${companyId}) ORDER BY t.id`;
     if (rows.length !== transactionIds.length) throw new Error('Invalid movement selection for this account');
-    const evidence = rows.map(row => ({ transactionId: row.id, statementId: row.statementId,
-      description: row.description, date: row.date.toISOString(), amount: row.amount,
-      direction: row.direction }));
-    const content = historySchema.parse({ format: 1, bankAccountId, currency: rows[0].currency, explanation, evidence });
-    return new MemoryAdapter(tx, fn => fn(tx)).record({ companyId, type: HISTORY, content: JSON.stringify(content), sourceAuthor: userId, sourceName: historySource });
+    return recordEconomicEvidence(tx, companyId, userId, bankAccountId, explanation, rows);
   }, { isolationLevel: 'Serializable' });
+}
+
+/** Internal transaction-bound writer; callers validate scope and load evidence from the database. */
+export type EconomicEvidenceRow = { id: string; statementId: string; amount: string; date: Date; description: string; currency: string; direction: string };
+export function recordEconomicEvidence(tx: ConstructorParameters<typeof MemoryAdapter>[0], companyId: string,
+  userId: string, bankAccountId: string, explanation: string, rows: EconomicEvidenceRow[]) {
+  const evidence = rows.map(row => ({ transactionId: row.id, statementId: row.statementId,
+    description: row.description, date: row.date.toISOString(), amount: row.amount,
+    direction: row.direction }));
+  const content = historySchema.parse({ format: 1, bankAccountId, currency: rows[0].currency, explanation, evidence });
+  return new MemoryAdapter(tx, fn => fn(tx)).record({ companyId, type: HISTORY, content: JSON.stringify(content), sourceAuthor: userId, sourceName: historySource });
 }
 
 /** Explicit consent for an exact observed description and direction on the original account. */

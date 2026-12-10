@@ -56,6 +56,8 @@ export interface EntityCandidate {
     debitPct: number;
   };
   sampleDescriptions: string[];
+  /** Exact transaction IDs belonging to this cluster (populated only on demand). */
+  matchedTransactionIds?: string[];
   totalAmount?: number;
   hasContext?: boolean;
   contextRole?: string;
@@ -217,6 +219,7 @@ export interface ClusterOptions {
   smartFrequency?: boolean;
   extraNumberStrip?: boolean;
   requireRole?: boolean;
+  includeMatchedTransactionIds?: boolean;
 }
 
 // ========== CLUSTERING PRINCIPAL: DISPATCH BY MODE ==========
@@ -267,6 +270,7 @@ function clusterExact(
       creditSamples: Set<string>;
       debitSamples: Set<string>;
       totalAmount: number;
+      matchedTransactionIds?: string[];
     }
   >();
 
@@ -301,6 +305,10 @@ function clusterExact(
       cluster.names.push(name);
       cluster.count++;
       cluster.totalAmount += absAmount;
+      if (options?.includeMatchedTransactionIds && tx.id) {
+        cluster.matchedTransactionIds ??= [];
+        cluster.matchedTransactionIds.push(tx.id);
+      }
       if (isCredit) {
         cluster.credits++;
         if (cluster.creditSamples.size < MAX_SAMPLES_PER_DIRECTION) cluster.creditSamples.add(tx.description);
@@ -317,6 +325,7 @@ function clusterExact(
         creditSamples: isCredit ? new Set([tx.description]) : new Set(),
         debitSamples: isCredit ? new Set() : new Set([tx.description]),
         totalAmount: absAmount,
+        ...(options?.includeMatchedTransactionIds && tx.id ? { matchedTransactionIds: [tx.id] } : {}),
       });
     }
   }
@@ -434,7 +443,7 @@ function buildRepresentativeSamples(
 
 // ========== CONSTRUIR RESULTADOS DESDE MAPA DE CLUSTERS (COMPARTIDO) ==========
 function buildCandidatesFromMap(
-  candidatesMap: Map<string, { names: string[]; count: number; credits: number; debits: number; creditSamples: Set<string>; debitSamples: Set<string>; totalAmount?: number }>,
+  candidatesMap: Map<string, { names: string[]; count: number; credits: number; debits: number; creditSamples: Set<string>; debitSamples: Set<string>; totalAmount?: number; matchedTransactionIds?: string[] }>,
   minOccurrences: number,
 ): EntityCandidate[] {
   const result: EntityCandidate[] = [];
@@ -466,6 +475,7 @@ function buildCandidatesFromMap(
         cluster.debitSamples,
         MAX_TOTAL_SAMPLES,
       ),
+      ...(cluster.matchedTransactionIds ? { matchedTransactionIds: cluster.matchedTransactionIds } : {}),
       totalAmount: cluster.totalAmount,
     });
   }

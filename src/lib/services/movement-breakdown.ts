@@ -7,7 +7,12 @@ import { appendEntryToJournalChain } from '@/lib/journal-chain';
 import { recordFinalDecisionTrace } from '@/lib/final-decision-trace';
 import { fromCents, sumCents, toCents } from '@/lib/money';
 import { JournalEntryService } from '@/lib/services/journal-entry.service';
-import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
+import {
+  eligibleForClassificationWhere,
+  IMPORT_AUTHORITY_CONFLICT_ACTION,
+  lockBankTransactionsForDecision,
+  PENDING_HUMAN_DECISION_ACTIONS,
+} from '@/lib/services/transaction-invariants';
 import { isUnclassifiedMovement, requiresMovementBreakdown } from './movement-breakdown-policy';
 export { requiresMovementBreakdown } from './movement-breakdown-policy';
 
@@ -45,6 +50,8 @@ export async function submitMovementBreakdown(companyId: string, transactionId: 
     // The extended client normalizes Decimal results; existing ledger primitives
     // accept the generated Prisma transaction interface (same runtime client).
     const tx = rawTx as unknown as Prisma.TransactionClient;
+    await lockBankTransactionsForDecision(tx, companyId, [transactionId]);
+
     const transaction = await tx.bankTransaction.findFirst({
       where: { id: transactionId, statement: { bankAccount: { companyId } } },
       include: { statement: { include: { bankAccount: true } } },
@@ -53,12 +60,28 @@ export async function submitMovementBreakdown(companyId: string, transactionId: 
     if (!isUnclassifiedMovement(transaction)) {
       throw new ConflictError('This movement has already been classified, reviewed or ignored');
     }
-    if (transaction.importHash) {
-      const pendingDecision = await tx.pendingApproval.findFirst({
-        where: { companyId, action: 'ai_classification_proposal', status: 'pending',
-          payload: { path: ['transactionId'], equals: transaction.importHash } },
-      });
-      if (pendingDecision) throw new ConflictError('Resolve the pending AI proposal through its review flow first');
+    const pendingDecision = await tx.pendingApproval.findFirst({
+      where: {
+        companyId,
+        action: { in: [...PENDING_HUMAN_DECISION_ACTIONS] },
+        status: 'pending',
+        OR: [
+          { payload: { path: ['transactionId'], equals: transaction.id } },
+          ...(transaction.importHash
+            ? [
+                { payload: { path: ['transactionId'], equals: transaction.importHash } },
+                { payload: { path: ['importHash'], equals: transaction.importHash } },
+              ]
+            : []),
+        ],
+      },
+    });
+    if (pendingDecision) {
+      throw new ConflictError(
+        pendingDecision.action === IMPORT_AUTHORITY_CONFLICT_ACTION
+          ? 'Resolve the pending authority conflict through its review flow first'
+          : 'Resolve the pending AI proposal through its review flow first',
+      );
     }
     if (!requiresMovementBreakdown(transaction.description)) {
       throw new ValidationError('This movement does not require a loan breakdown');

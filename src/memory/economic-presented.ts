@@ -24,6 +24,35 @@ export const presentationSchema = inputSchema.extend({
 
 type Scope = Awaited<ReturnType<typeof authorizedScope>>;
 
+type Delivery = Awaited<ReturnType<typeof lockVerifiedEconomicDelivery>>;
+function verifyPresentation(row: AuditLog, id: string, emissionId: string, activeScope: Scope,
+  source: Omit<Delivery, 'candidateIds'>, allowed: Set<string>, candidateIds?: string[]) {
+  const conflict = () => new ConflictError('Economic suggestion presentation does not match a verified receipt');
+  if (row.id !== id || row.entity !== ENTITY || row.action !== ACTION || row.entityId !== emissionId ||
+      row.companyId !== activeScope.companyId || row.userId !== activeScope.actorId || !hasSeal(row)) throw conflict();
+  const parsed = presentationSchema.safeParse(json(row.details));
+  if (!parsed.success) throw conflict();
+  const { format: _format, preparedHash, deliveredHash, ...receipt } = parsed.data;
+  if (receipt.emissionId !== emissionId || receipt.deliveryId !== source.deliveryId ||
+      preparedHash !== source.preparedHash || deliveredHash !== source.deliveredHash ||
+      receipt.companyId !== activeScope.companyId || receipt.actorId !== activeScope.actorId ||
+      receipt.recipientId !== activeScope.recipientId || receipt.presentedAt !== row.createdAt.toISOString() ||
+      !receipt.candidateIds.every((v, i, ids) => allowed.has(v) && (!i || ids[i - 1] < v)) ||
+      (candidateIds !== undefined && (receipt.candidateIds.length !== candidateIds.length ||
+      !receipt.candidateIds.every((value, i) => value === candidateIds[i])))) throw conflict();
+  return { ...receipt, id, status: ACTION };
+}
+
+/** Locks and verifies existing receipts only; a missing presentation is not an acknowledgement. */
+export async function readVerifiedEconomicPresentation(tx: Pick<Prisma.TransactionClient, '$queryRaw'>, emissionId: string) {
+  const scope = await authorizedScope();
+  if (!inputSchema.shape.emissionId.safeParse(emissionId).success) throw new ValidationError('Invalid economic emission ID');
+  const source = await lockVerifiedEconomicDelivery(tx, emissionId, scope);
+  const id = `${NAMESPACE}:${hashParts([NAMESPACE, emissionId])}`;
+  const [existing] = await tx.$queryRaw<AuditLog[]>`SELECT * FROM "AuditLog" WHERE id = ${id} FOR SHARE`;
+  return existing ? verifyPresentation(existing, id, emissionId, scope, source, new Set(source.candidateIds)) : null;
+}
+
 /** A sealed record of what was shown, not what the recipient read or accepted. */
 export async function presentEconomicSuggestion(input: z.input<typeof inputSchema>) {
   const scope = await authorizedScope();
@@ -43,21 +72,7 @@ export async function presentEconomicSuggestion(input: z.input<typeof inputSchem
       throw new ValidationError('Candidate IDs were not delivered for this emission');
     }
 
-    const verify = (row: AuditLog) => {
-      const conflict = () => new ConflictError('Economic suggestion presentation does not match a verified receipt');
-      if (row.id !== id || row.entity !== ENTITY || row.action !== ACTION || row.entityId !== emissionId ||
-          row.companyId !== activeScope.companyId || row.userId !== activeScope.actorId || !hasSeal(row)) throw conflict();
-      const parsed = presentationSchema.safeParse(json(row.details));
-      if (!parsed.success) throw conflict();
-      const { format: _format, preparedHash, deliveredHash, ...receipt } = parsed.data;
-      if (receipt.emissionId !== emissionId || receipt.deliveryId !== source.deliveryId ||
-          preparedHash !== source.preparedHash || deliveredHash !== source.deliveredHash ||
-          receipt.companyId !== activeScope.companyId || receipt.actorId !== activeScope.actorId ||
-          receipt.recipientId !== activeScope.recipientId || receipt.presentedAt !== row.createdAt.toISOString() ||
-          receipt.candidateIds.length !== candidateIds.length ||
-          !receipt.candidateIds.every((value, i) => value === candidateIds[i])) throw conflict();
-      return { ...receipt, id, status: ACTION };
-    };
+    const verify = (row: AuditLog) => verifyPresentation(row, id, emissionId, activeScope, source, allowed, candidateIds);
 
     const [existing] = await tx.$queryRaw<AuditLog[]>`SELECT * FROM "AuditLog" WHERE id = ${id} FOR SHARE`;
     if (existing) return verify(existing);

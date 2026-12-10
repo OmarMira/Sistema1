@@ -44,14 +44,12 @@ export async function issueResetToken(
     return null;
   }
   const token = newResetToken();
-  await db.passwordResetToken.deleteMany({ where: { userId: user.id } });
-  await db.passwordResetToken.create({
-    data: {
-      id: crypto.randomUUID(),
-      userId: user.id,
-      tokenHash: resetTokenDigest(token),
-      expiresAt: new Date(Date.now() + PASSWORD_RESET_TTL_MS),
-    },
+  const tokenHash = resetTokenDigest(token);
+  const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
+  await db.passwordResetToken.upsert({
+    where: { userId: user.id },
+    create: { id: crypto.randomUUID(), userId: user.id, tokenHash, expiresAt },
+    update: { tokenHash, expiresAt, usedAt: null },
   });
   return { token, userId: user.id };
 }
@@ -67,8 +65,8 @@ export async function findUsableResetToken(token: unknown): Promise<{ userId: st
 }
 
 /** Drop a token that could not be delivered, so it never becomes usable. */
-export async function discardResetToken(userId: string): Promise<void> {
-  await db.passwordResetToken.deleteMany({ where: { userId } });
+export async function discardResetToken(userId: string, token: string): Promise<void> {
+  await db.passwordResetToken.deleteMany({ where: { userId, tokenHash: resetTokenDigest(token) } });
 }
 
 /**
@@ -89,14 +87,29 @@ export async function consumeResetToken(
     });
     if (!row) return null;
     const claimed = await tx.passwordResetToken.updateMany({
-      where: { id: row.id, usedAt: null },
+      where: { id: row.id, usedAt: null, expiresAt: { gt: new Date() } },
       data: { usedAt: new Date() },
     });
     if (claimed.count !== 1) return null;
-    await tx.user.update({ where: { id: row.userId }, data: { passwordHash } });
+    const updated = await tx.user.updateMany({
+      where: { id: row.userId, isActive: true, platformRole: 'super_admin', emailVerifiedAt: { not: null } },
+      data: { passwordHash },
+    });
+    if (updated.count !== 1) return null;
     // A stolen session must not survive the reset.
     await deleteAllUserSessions(row.userId, tx);
     return row.userId;
+  });
+}
+
+/** Record the affected account without attributing an anonymous reset to a session. */
+export async function auditPasswordResetCompleted(userId: string): Promise<void> {
+  await createAuditLogWithRetry({
+    userId: null,
+    action: 'PASSWORD_RESET_COMPLETED',
+    entity: 'User',
+    entityId: userId,
+    details: JSON.stringify({}),
   });
 }
 

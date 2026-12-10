@@ -2,7 +2,12 @@ import crypto from 'crypto';
 import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { createAuditLogWithRetry } from '@/lib/audit';
-import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
+import {
+  eligibleForClassificationWhere,
+  loadPendingHumanDecisionRefs,
+  lockBankTransactionsForDecision,
+  withoutPendingHumanDecision,
+} from '@/lib/services/transaction-invariants';
 
 // ─── Pending human-decision guard (E2E Decision-Learning Loop §6) ──────
 //
@@ -15,55 +20,12 @@ import { eligibleForClassificationWhere } from '@/lib/services/transaction-invar
 // Resolved approvals (accepted/corrected/rejected/...) never exclude — only
 // the still-pending decision does.
 
-const PENDING_HUMAN_DECISION_ACTION = 'ai_classification_proposal';
-const PENDING_HUMAN_DECISION_STATUS = 'pending';
-
-async function loadPendingHumanDecisionImportHashes(
-  executor: Pick<typeof db, 'pendingApproval'>,
-  companyId: string,
-): Promise<string[]> {
-  const rows = await executor.pendingApproval.findMany({
-    where: {
-      companyId,
-      action: PENDING_HUMAN_DECISION_ACTION,
-      status: PENDING_HUMAN_DECISION_STATUS,
-    },
-    select: { payload: true },
-  });
-
-  const hashes: string[] = [];
-  for (const row of rows) {
-    const txId = (row.payload as { transactionId?: unknown } | null)?.transactionId;
-    if (typeof txId === 'string' && txId.length > 0) {
-      hashes.push(txId);
-    }
-  }
-  return hashes;
-}
-
-function withoutPendingHumanDecision(
-  pendingImportHashes: string[],
-): Prisma.BankTransactionWhereInput {
-  if (pendingImportHashes.length === 0) return {};
-  // importHash is nullable (NULL for non-imported rows) — those rows keep
-  // flowing, so the NULL case is matched explicitly alongside notIn.
-  return {
-    OR: [{ importHash: null }, { importHash: { notIn: pendingImportHashes } }],
-  };
-}
-
-/**
- * Match-time exclusion for the POST /api/bank-rules/[id] action=apply load:
- * a WhereInput fragment that keeps only transactions NOT governed by an
- * ACTIVE pending human decision (or by no decision at all). The pending
- * decision lookup itself is tenant-scoped (§GAP8-2D).
- */
 export async function excludePendingHumanDecisions(
   executor: Pick<typeof db, 'pendingApproval'>,
   companyId: string,
 ): Promise<Prisma.BankTransactionWhereInput> {
   return withoutPendingHumanDecision(
-    await loadPendingHumanDecisionImportHashes(executor, companyId),
+    await loadPendingHumanDecisionRefs(executor, companyId),
   );
 }
 
@@ -104,11 +66,14 @@ export async function executeSingleRuleClassificationApply(
   let actualMatched = 0;
   const acquiredIds: string[] = [];
 
+  // Level 1 + Level 2 lock before reading PendingApproval and claiming rows:
+  // prevents TOCTOU races with concurrent conflict creation or resolution.
+  await lockBankTransactionsForDecision(tx, companyId, [...debitIds, ...creditIds]);
+
   // Write-time guard (§6): re-read ACTIVE human decisions inside THIS same
-  // transaction before any write — a PendingApproval may have appeared after
-  // the route's match-time load, so the candidate IDs can be stale.
+  // locked transaction before any write.
   const pendingHumanDecision = withoutPendingHumanDecision(
-    await loadPendingHumanDecisionImportHashes(tx, companyId),
+    await loadPendingHumanDecisionRefs(tx, companyId),
   );
 
   if (debitIds.length > 0) {

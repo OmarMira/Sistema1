@@ -24,6 +24,10 @@ import {
   recordFinalDecisionTrace,
   type DecisionSource,
 } from '@/lib/final-decision-trace';
+import {
+  IMPORT_AUTHORITY_CONFLICT_ACTION,
+  lockBankTransactionsForDecision,
+} from '@/lib/services/transaction-invariants';
 
 // ─── S10 1B.2A — transaction reclassification authority ──────────
 // Single server authority for: tenant-scoped lookup → GL validation →
@@ -64,9 +68,245 @@ export type ReclassifyTransactionInput = {
    * omitted it is derived from `source` (user_correction → USER_CORRECTION,
    * import_correction → IMPORT_CORRECTION).
    */
-  decisionSource?: 'AI_HUMAN_APPROVED';
+  decisionSource?: 'AI_HUMAN_APPROVED' | 'RULE' | 'KNOWLEDGE';
   approvalId?: string;
+  userId?: string | null;
+  matchedRuleId?: string | null;
+  authorityConflictResolution?: {
+    approvalId: string;
+    userId: string;
+    decision: 'APPLY_RULE' | 'APPLY_PATTERN' | 'MANUAL_GL';
+  };
+  /**
+   * BR-04 part 3 — implicit learning separation.
+   *
+   * Correcting ONE transaction must not authorize teaching a reusable
+   * treatment for the whole entity. This field carries the caller's DECLARED
+   * intent (derived at the HTTP boundary from an explicit
+   * `confirmTreatmentForEntity` value, never from `source`) and is NOT
+   * permission on its own: the only accepted authorization is a human decision
+   * validated by the server, and that channel does not exist yet (deferred
+   * confirm-meaning; no actor column, no new endpoint).
+   *
+   * Omitted → the post-commit Knowledge Engine phase is skipped (deny by
+   * default). The individual accounting correction — GL account, journal
+   * void/repost, FINAL_DECISION_SOURCE trace — is applied either way.
+   */
+  learnTreatment?: boolean;
 };
+
+/**
+ * BR-04 part 3 — the explicit, non-silent refusal used by the HTTP boundary
+ * when a request declares a learning intent that the server cannot validate.
+ */
+export const TREATMENT_LEARNING_REQUIRES_SERVER_AUTHORIZATION =
+  'Reusable entity knowledge requires a server-validated human authorization';
+
+export type ConflictResolutionDecisionType =
+  | 'APPLY_RULE'
+  | 'APPLY_PATTERN'
+  | 'MANUAL_GL';
+
+export type AuthorityConflictResolutionBinding = {
+  approvalId: string;
+  companyId: string;
+  transactionId: string;
+  userId: string;
+  decision: ConflictResolutionDecisionType;
+  glAccountId: string;
+  matchedRuleId?: string | null;
+};
+
+type BoundGrantRecord = AuthorityConflictResolutionBinding & { consumed: boolean };
+const boundConflictResolutionGrants = new WeakMap<object, Map<string, BoundGrantRecord>>();
+
+function conflictGrantKey(companyId: string, transactionId: string, approvalId: string): string {
+  return `${companyId}::${transactionId}::${approvalId}`;
+}
+
+export function bindAuthorityConflictResolutionGrant(
+  tx: Prisma.TransactionClient,
+  binding: AuthorityConflictResolutionBinding,
+): void {
+  if (
+    !binding.approvalId ||
+    !binding.companyId ||
+    !binding.transactionId ||
+    !binding.userId ||
+    binding.userId === 'anonymous'
+  ) {
+    throw new AppError(403, 'Invalid authority conflict resolution binding', 'FORBIDDEN');
+  }
+  let map = boundConflictResolutionGrants.get(tx as unknown as object);
+  if (!map) {
+    map = new Map<string, BoundGrantRecord>();
+    boundConflictResolutionGrants.set(tx as unknown as object, map);
+  }
+  map.set(conflictGrantKey(binding.companyId, binding.transactionId, binding.approvalId), {
+    ...binding,
+    consumed: false,
+  });
+}
+
+async function assertNoPendingAuthorityConflict(
+  tx: Prisma.TransactionClient,
+  companyId: string,
+  transactionId: string,
+  importHash: string | null | undefined,
+): Promise<void> {
+  const pendingClient = (tx as unknown as {
+    pendingApproval?: {
+      findFirst?: (args: Record<string, unknown>) => Promise<unknown>;
+      findMany?: (args: Record<string, unknown>) => Promise<Array<{ payload: unknown }>>;
+    };
+  }).pendingApproval;
+  if (!pendingClient) return;
+
+  if (typeof pendingClient.findFirst === 'function') {
+    const conflict = await pendingClient.findFirst({
+      where: {
+        companyId,
+        action: IMPORT_AUTHORITY_CONFLICT_ACTION,
+        status: 'pending',
+        OR: [
+          { payload: { path: ['transactionId'], equals: transactionId } },
+          ...(importHash
+            ? [
+                { payload: { path: ['importHash'], equals: importHash } },
+                { payload: { path: ['transactionId'], equals: importHash } },
+              ]
+            : []),
+        ],
+      },
+      select: { id: true },
+    });
+    if (conflict) {
+      throw new AppError(
+        409,
+        'Resolve the pending authority conflict through its review flow first',
+        'AUTHORITY_CONFLICT_PENDING',
+      );
+    }
+    return;
+  }
+
+  if (typeof pendingClient.findMany === 'function') {
+    const rows = await pendingClient.findMany({
+      where: {
+        companyId,
+        action: IMPORT_AUTHORITY_CONFLICT_ACTION,
+        status: 'pending',
+      },
+      select: { payload: true },
+    });
+    const matched = rows.some((row) => {
+      const p = row.payload as { transactionId?: unknown; importHash?: unknown } | null;
+      return (
+        p?.transactionId === transactionId ||
+        (Boolean(importHash) && (p?.importHash === importHash || p?.transactionId === importHash))
+      );
+    });
+    if (matched) {
+      throw new AppError(
+        409,
+        'Resolve the pending authority conflict through its review flow first',
+        'AUTHORITY_CONFLICT_PENDING',
+      );
+    }
+  }
+}
+
+async function verifyAndConsumeConflictResolutionGrant(
+  tx: Prisma.TransactionClient,
+  ctx: AccountingPhaseContext,
+): Promise<void> {
+  const res = ctx.authorityConflictResolution;
+  if (!res) return;
+
+  const map = boundConflictResolutionGrants.get(tx as unknown as object);
+  const key = conflictGrantKey(ctx.companyId, ctx.transactionId, res.approvalId);
+  const grant = map?.get(key);
+  if (
+    !grant ||
+    grant.consumed ||
+    grant.userId !== res.userId ||
+    grant.decision !== res.decision ||
+    grant.glAccountId !== ctx.glAccountId ||
+    (grant.matchedRuleId ?? null) !== (ctx.matchedRuleId ?? null)
+  ) {
+    throw new AppError(
+      403,
+      'Missing or mismatched authority conflict resolution grant',
+      'AUTHORITY_CONFLICT_RESOLUTION_REQUIRED',
+    );
+  }
+  grant.consumed = true;
+
+  const approval = await tx.pendingApproval.findFirst({
+    where: {
+      id: res.approvalId,
+      companyId: ctx.companyId,
+      action: IMPORT_AUTHORITY_CONFLICT_ACTION,
+    },
+    select: { status: true, payload: true },
+  });
+  if (!approval || approval.status !== 'resolved') {
+    throw new AppError(
+      409,
+      'Authority conflict approval must be resolved atomically inside the same transaction',
+      'AUTHORITY_CONFLICT_RESOLUTION_REQUIRED',
+    );
+  }
+
+  const payload = approval.payload as {
+    companyId?: unknown;
+    transactionId?: unknown;
+    ruleCandidate?: { matchedRuleId?: unknown; glAccountId?: unknown };
+    knowledgeCandidate?: { glAccountId?: unknown };
+  } | null;
+
+  if (
+    !payload ||
+    payload.companyId !== ctx.companyId ||
+    payload.transactionId !== ctx.transactionId
+  ) {
+    throw new AppError(403, 'Authority conflict payload mismatch', 'FORBIDDEN');
+  }
+
+  if (res.decision === 'APPLY_RULE') {
+    if (
+      payload.ruleCandidate?.glAccountId !== ctx.glAccountId ||
+      payload.ruleCandidate?.matchedRuleId !== ctx.matchedRuleId
+    ) {
+      throw new AppError(409, 'APPLY_RULE target does not match conflict payload', 'CONFLICT_STALE');
+    }
+  } else if (res.decision === 'APPLY_PATTERN') {
+    if (payload.knowledgeCandidate?.glAccountId !== ctx.glAccountId || ctx.matchedRuleId) {
+      throw new AppError(409, 'APPLY_PATTERN target does not match conflict payload', 'CONFLICT_STALE');
+    }
+  } else if (res.decision === 'MANUAL_GL' && ctx.matchedRuleId) {
+    throw new AppError(400, 'MANUAL_GL cannot assign a matchedRuleId', 'VALIDATION_ERROR');
+  }
+}
+
+/**
+ * Resolve whether this reclassification may write REUSABLE entity knowledge
+ * (treatment creation/replacement plus its confidence promotion).
+ *
+ * Deny by default. A declared intent is never the authorization: reading a
+ * request-body value as permission would recreate exactly the lumping this
+ * intervention removes. The single place a future server-validated human
+ * confirmation may be consulted is here — and only from a server-side
+ * decision, never from a request body or from the correction's `source`.
+ */
+function isTreatmentLearningAuthorized(
+  declared: ReclassifyTransactionInput['learnTreatment'],
+): boolean {
+  if (declared !== true) return false;
+  // `true` is recorded as intent only: no server-validated human authorization
+  // channel exists in this intervention, so it authorizes nothing.
+  return false;
+}
 
 export type ReclassifyTransactionOptions = {
   /**
@@ -227,11 +467,19 @@ type AccountingPhaseContext = {
   companyId: string;
   transactionId: string;
   glAccountId: string;
+  importHash: string | null;
   journalEntryId: string | null;
   bankGlAccountId: string | null;
   // §GAP8-2E — final decision source trace (written in the same tx).
   finalDecisionSource: DecisionSource;
   approvalId?: string;
+  userId?: string | null;
+  matchedRuleId?: string | null;
+  authorityConflictResolution?: {
+    approvalId: string;
+    userId: string;
+    decision: ConflictResolutionDecisionType;
+  };
 };
 
 async function executeAccountingPhase(
@@ -239,6 +487,28 @@ async function executeAccountingPhase(
   ctx: AccountingPhaseContext,
 ) {
   const { companyId, transactionId, glAccountId, journalEntryId, bankGlAccountId } = ctx;
+
+  // Level 1 + Level 2 lock on the target transaction before any conflict check or write.
+  const lockedRows = await lockBankTransactionsForDecision(tx, companyId, [transactionId]);
+  const effectiveImportHash = lockedRows[0]?.importHash ?? ctx.importHash ?? null;
+
+  // Enforce open-conflict guard on BOTH autonomous and external options.tx invocations.
+  await assertNoPendingAuthorityConflict(tx, companyId, transactionId, effectiveImportHash);
+
+  if (ctx.authorityConflictResolution) {
+    const locked = lockedRows[0];
+    if (
+      locked &&
+      (locked.glAccountId !== null ||
+        locked.matchedRuleId !== null ||
+        locked.journalEntryId !== null ||
+        locked.isReconciled ||
+        locked.isIgnored)
+    ) {
+      throw new AppError(409, 'Movement is already classified or reconciled', 'MOVEMENT_ALREADY_CLASSIFIED');
+    }
+    await verifyAndConsumeConflictResolutionGrant(tx, ctx);
+  }
 
   // If transaction already has a journal entry, void it and unlink it first,
   // otherwise the previous posted entry keeps counting toward GL balances
@@ -262,28 +532,34 @@ async function executeAccountingPhase(
     });
   }
 
-  // Update the transaction with the new GL account
+  // Update the transaction with the new GL account (and matchedRuleId when authorized by APPLY_RULE)
   const updated = await tx.bankTransaction.update({
     where: { id: transactionId },
-    data: { glAccountId },
+    data: {
+      glAccountId,
+      ...(ctx.matchedRuleId ? { matchedRuleId: ctx.matchedRuleId } : {}),
+    },
     select: {
       id: true,
       date: true,
       amount: true,
       description: true,
       glAccountId: true,
+      matchedRuleId: true,
       journalEntryId: true,
     },
   });
 
   // §GAP8-2E — final decision source trace (same tx = atomic with the GL
-  // update). USER_CORRECTION / IMPORT_CORRECTION / AI_HUMAN_APPROVED.
+  // update). USER_CORRECTION / IMPORT_CORRECTION / AI_HUMAN_APPROVED / RULE / KNOWLEDGE.
   await recordFinalDecisionTrace(
     {
       companyId,
       transactionId,
       source: ctx.finalDecisionSource,
       approvalId: ctx.approvalId,
+      userId: ctx.userId ?? undefined,
+      matchedRuleId: ctx.matchedRuleId ?? undefined,
     },
     tx,
   );
@@ -323,6 +599,8 @@ type KnowledgeEnginePhaseContext = {
   priorMatchedRuleId?: string | null;
   /** §GAP8-2B — prior GL account before this human correction. */
   priorGlAccountId?: string | null;
+  /** BR-04 part 3 — resolved authorization for reusable entity knowledge. */
+  treatmentLearningAuthorized: boolean;
 };
 
 /**
@@ -367,6 +645,25 @@ export async function reclassifyTransaction(
 ) {
   const { companyId, transactionId, glAccountId, confirmedEntity, source = 'user_correction' } =
     input;
+
+  if (input.authorityConflictResolution) {
+    if (input.learnTreatment === true) {
+      throw new AppError(400, TREATMENT_LEARNING_REQUIRES_SERVER_AUTHORIZATION, 'VALIDATION_ERROR');
+    }
+    if (!options?.tx) {
+      throw new AppError(
+        403,
+        'Authority conflict resolution requires caller-owned locked transaction',
+        'AUTHORITY_CONFLICT_RESOLUTION_REQUIRED',
+      );
+    }
+  } else if (input.matchedRuleId !== undefined && input.matchedRuleId !== null) {
+    throw new AppError(
+      403,
+      'matchedRuleId cannot be assigned outside a bound authority conflict resolution',
+      'FORBIDDEN',
+    );
+  }
 
   // Tenant-scoped reads ride the caller's transaction when provided so
   // validation observes the same snapshot as the accounting phase.
@@ -415,6 +712,7 @@ export async function reclassifyTransaction(
     companyId,
     transactionId,
     glAccountId,
+    importHash: transaction.importHash ?? null,
     journalEntryId: transaction.journalEntryId,
     bankGlAccountId,
     // §GAP8-2E — derive final decision source for the lifecycle trace.
@@ -422,6 +720,9 @@ export async function reclassifyTransaction(
       input.decisionSource ??
       (source === 'import_correction' ? 'IMPORT_CORRECTION' : 'USER_CORRECTION'),
     approvalId: input.approvalId,
+    userId: input.userId,
+    matchedRuleId: input.matchedRuleId,
+    authorityConflictResolution: input.authorityConflictResolution,
   };
 
   // Two modes, ONE accounting sequence:
@@ -455,6 +756,9 @@ export async function reclassifyTransaction(
     // (matchedRuleId) is being replaced by this human decision.
     priorMatchedRuleId: transaction.matchedRuleId,
     priorGlAccountId: transaction.glAccountId,
+    // BR-04 part 3 — resolved ONCE here, from the caller's declared intent
+    // (never from `source`); deny by default.
+    treatmentLearningAuthorized: isTreatmentLearningAuthorized(input.learnTreatment),
   });
 
   if (!options?.tx) {
@@ -471,6 +775,25 @@ async function executeKnowledgeEnginePhase(
 ): Promise<void> {
   const { companyId, transactionId, glAccountId, confirmedEntity, transactionDescription, source } =
     ctx;
+
+  // ─── BR-04 part 3 — implicit learning separation ─────────────────────
+  // A per-transaction correction is not an authorization to teach the entity.
+  // Without a server-validated authorization the WHOLE post-commit phase is
+  // skipped — learn, promote, observation, conflict detection and rule-override
+  // evidence — because every one of those writes durable knowledge. The
+  // accounting correction has already committed at this point and is untouched.
+  if (!ctx.treatmentLearningAuthorized) {
+    logger.info(
+      '[KE] Post-commit learning skipped — no server-validated treatment-learning authorization',
+      {
+        transactionId,
+        companyId,
+        stage: 'treatment_learning_authorization',
+        source,
+      },
+    );
+    return;
+  }
 
   // ─── §GAP8-2B — rule override evidence (advisory, post-commit) ───────
   // The correction flowing through this phase remains the human authority

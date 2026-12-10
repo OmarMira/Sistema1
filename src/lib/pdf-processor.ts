@@ -1,9 +1,10 @@
-import { ParsedPDFResult, parsePDF } from './pdf-parser';
+import { type ParsedPDFResult, type ParseOptions, parsePDF } from './pdf-parser';
 
 export function parsePDFAsync(
   buffer: Buffer,
-  options?: { fileName?: string; companyId?: string; userId?: string },
+  options?: ParseOptions,
 ): Promise<ParsedPDFResult> {
-  // Always run in-thread on the server side to avoid Webpack worker bundling and path issues
+  // PDF/DB/AI orchestration stays in-thread; profile regex matching alone uses
+  // bounded workers with bundled, application-owned JS (no runtime .ts path).
   return parsePDF(buffer, options);
 }

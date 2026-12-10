@@ -24,6 +24,10 @@ import {
 import type { RulePrecedenceRule } from './rule-precedence-engine';
 import type { RuleConditionType } from '@/lib/rule-engine/types';
 import type { RuleCondition } from '@/lib/types/shared';
+import {
+  deriveMovementDirection,
+  resolveEffectiveRuleGlAccountId,
+} from './active-rule-integrity';
 
 export interface EntityContext {
   pattern: string;
@@ -270,38 +274,111 @@ export interface MatchResult {
   glAccountId: string | null;
 }
 
+export type LegacyRuleInspectionStatus = 'matched' | 'no_match' | 'ambiguous' | 'invalid';
+
+export type LegacyRuleInspectionReason =
+  | 'matched'
+  | 'no_match'
+  | 'ambiguous'
+  | 'missing_effective_gl'
+  | 'invalid_direction';
+
+export interface LegacyRuleInspection {
+  status: LegacyRuleInspectionStatus;
+  matchedRuleId: string | null;
+  glAccountId: string | null;
+  candidateRuleIds: string[];
+  reason: LegacyRuleInspectionReason;
+}
+
 /**
- * High-level matching — loads entity context, filters rules,
- * scores via evaluateWinningRule, returns best match or null.
+ * Pure read-only inspection of matching legacy rules: loads entity context,
+ * filters active/matching rules, evaluates winner via `evaluateWinningRule`,
+ * resolves effective GL via `resolveEffectiveRuleGlAccountId`, and preserves
+ * explicit status/reason without inventing winners on missing GL or ties.
+ */
+export async function inspectMatchingRule(
+  tx: Transaction,
+  rules: MatchingRule[],
+  companyId: string,
+): Promise<LegacyRuleInspection> {
+  const direction = deriveMovementDirection(tx.amount);
+  if (!direction) {
+    return {
+      status: 'invalid',
+      matchedRuleId: null,
+      glAccountId: null,
+      candidateRuleIds: [],
+      reason: 'invalid_direction',
+    };
+  }
+
+  const context = await loadEntityFirstContext(companyId);
+  const rolePriorities = await loadRolePriorities();
+
+  const matchingRules = rules
+    .filter((rule) =>
+      transactionMatchesRule(tx, rule, context.knownSocioPatterns, context.entityFirstMode),
+    )
+    .filter((rule) => bankAccountScopeAllows(rule.conditions, tx.bankAccountId));
+
+  if (matchingRules.length === 0) {
+    return {
+      status: 'no_match',
+      matchedRuleId: null,
+      glAccountId: null,
+      candidateRuleIds: [],
+      reason: 'no_match',
+    };
+  }
+
+  const candidateRuleIds = matchingRules.map((rule) => rule.id);
+  const winner = evaluateWinningRule(matchingRules, tx, companyId, rolePriorities);
+
+  if (!winner) {
+    // BRE-012: canonical classifier emitted AMBIGUOUS (semantic tie) — no winner.
+    return {
+      status: 'ambiguous',
+      matchedRuleId: null,
+      glAccountId: null,
+      candidateRuleIds,
+      reason: 'ambiguous',
+    };
+  }
+
+  const effectiveGlAccountId = resolveEffectiveRuleGlAccountId(winner, direction);
+  if (!effectiveGlAccountId) {
+    return {
+      status: 'invalid',
+      matchedRuleId: null,
+      glAccountId: null,
+      candidateRuleIds,
+      reason: 'missing_effective_gl',
+    };
+  }
+
+  return {
+    status: 'matched',
+    matchedRuleId: winner.id,
+    glAccountId: effectiveGlAccountId,
+    candidateRuleIds,
+    reason: 'matched',
+  };
+}
+
+/**
+ * High-level matching — delegates to `inspectMatchingRule` to preserve
+ * exact legacy selection and effective GL resolution without duplicating logic.
  */
 export async function findMatchingRule(
   tx: Transaction,
   rules: MatchingRule[],
   companyId: string,
 ): Promise<MatchResult> {
-  const context = await loadEntityFirstContext(companyId);
-  const rolePriorities = await loadRolePriorities();
-
-  const matchingRules = rules.filter((rule) =>
-    transactionMatchesRule(tx, rule, context.knownSocioPatterns, context.entityFirstMode),
-  );
-
-  if (matchingRules.length === 0) {
-    return { matchedRuleId: null, glAccountId: null };
-  }
-
-  const winner = evaluateWinningRule(matchingRules, tx, companyId, rolePriorities);
-
-  if (!winner) {
-    // BRE-012: canonical classifier emitted AMBIGUOUS (semantic tie) — no winner,
-    // surface as pending/no-match like V2's ambiguous path.
-    return { matchedRuleId: null, glAccountId: null };
-  }
-
+  const inspection = await inspectMatchingRule(tx, rules, companyId);
   return {
-    matchedRuleId: winner.id,
-    glAccountId:
-      winner.glAccountId ?? winner.debitGlAccountId ?? winner.creditGlAccountId ?? null,
+    matchedRuleId: inspection.matchedRuleId,
+    glAccountId: inspection.glAccountId,
   };
 }
 

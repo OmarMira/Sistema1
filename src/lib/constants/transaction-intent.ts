@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const TRANSACTION_INTENT_VALUES = [
   'LOAN_PAYMENT',
+  'CREDIT_CARD_PAYMENT',
   'RENT_PAYMENT',
   'OPERATING_EXPENSE',
   'OWNER_CONTRIBUTION',

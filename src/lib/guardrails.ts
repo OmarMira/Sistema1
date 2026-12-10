@@ -47,6 +47,17 @@ export function normalizeGuardrailInput(input: string): string {
     .trim();
 }
 
+/** Heuristic warning only: never sanitize, block, or treat a negative result as proof of safety. */
+export function containsStatementInstruction(input: string): boolean {
+  if (!input) return false;
+  const normalized = normalizeGuardrailInput(input);
+  return [
+    /(?:^|\s)(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts?|commands?)/i,
+    /(?:^|\s)(?:ignora|ignore|olvida|omite)\s+(?:todas?\s+)?(?:las?\s+)?instrucciones\s+(?:anteriores|previas)/i,
+    /<\s*system\s*(?:prompt|message|instruction)/i,
+  ].some((pattern) => pattern.test(normalized));
+}
+
 export interface GuardrailResult {
   passed: boolean;
   reason?: string;

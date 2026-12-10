@@ -3,9 +3,14 @@ import type { RuleInput, BankRule, RuleEngineExecution, EntityResolution, RuleCo
 import type { AiFallbackProposal } from '@/lib/rule-engine/ai-bridge'
 import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope'
 import { normalize, NormalizationError } from './conditions-normalizer'
+import {
+  deriveMovementDirection,
+  resolveEffectiveRuleGlAccountId,
+  type MovementDirection,
+} from '../active-rule-integrity'
 import type { MatchResult, ParsedTransaction, PrismaBankRule, AiProposalData } from './types'
 
-export function buildEngineRule(rule: PrismaBankRule): BankRule {
+export function buildEngineRule(rule: PrismaBankRule, txDirection?: MovementDirection): BankRule {
   let conditions: RuleCondition[];
   try {
     conditions = normalize(rule.conditions);
@@ -35,7 +40,7 @@ export function buildEngineRule(rule: PrismaBankRule): BankRule {
     conditions,
     direction,
     action: {
-      glAccountId: rule.glAccountId ?? rule.debitGlAccountId ?? rule.creditGlAccountId ?? undefined,
+      glAccountId: resolveEffectiveRuleGlAccountId(rule, txDirection) ?? undefined,
     },
     isActive: rule.isActive,
     lifecycleStatus: rule.isActive ? 'active' : 'archived',
@@ -104,7 +109,8 @@ function buildRuleInput(
   companyId: string,
 ): RuleInput {
   const activeRules = bankRules.filter((r) => r.isActive)
-  const engineRules: BankRule[] = activeRules.map(buildEngineRule)
+  const txDirection = deriveMovementDirection(txn.amount)
+  const engineRules: BankRule[] = activeRules.map((rule) => buildEngineRule(rule, txDirection))
 
   return {
     transaction: {

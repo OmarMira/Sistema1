@@ -9,9 +9,11 @@ import {
   BankProfileTyped,
   BankProfileConfig,
 } from './bank-profile-schema';
-import { getAllActiveProfiles, upsertBankProfile } from './bank-profile-service';
+import { getAllActiveProfiles } from './bank-profile-service';
 import { requestImportProfile } from '@/lib/import-ai-client';
 import { AppError } from '@/lib/api-error';
+import { validateProfileRegexes } from './security/bank-profile-parse';
+export { validateRegex } from './security/bank-profile-regex';
 
 export interface PdfAnalysisData {
   fullText: string;
@@ -30,10 +32,7 @@ function sha256(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex');
 }
 
-/**
- * A learned profile that could not be persisted (no tenant scope). It is used for
- * the current parse only and is never written to the database.
- */
+/** A learned profile is an inactive proposal until explicitly approved. */
 function buildTransientProfile(
   bankId: string,
   bankName: string,
@@ -46,40 +45,12 @@ function buildTransientProfile(
     bankId,
     bankName,
     fingerprints,
-    isActive: true,
+    isActive: false,
     requiresReview: true,
     config,
     createdAt: now,
     updatedAt: now,
   };
-}
-
-/**
- * Validates syntax of a regex and performs a simple ReDoS sanity check.
- */
-export function validateRegex(regexStr: string, fieldName: string): void {
-  try {
-    const regex = new RegExp(regexStr);
-    const testStrings = [
-      'a'.repeat(100),
-      '01/01/26',
-      '$1,234.56',
-      'Account number: 1234567890',
-      'continued on the next page',
-      'Withdrawals and other debits- continued',
-    ];
-    const startTime = Date.now();
-    for (const testStr of testStrings) {
-      regex.test(testStr);
-      if (Date.now() - startTime > 100) {
-        throw new Error(`Regex for ${fieldName} timed out (possible ReDoS vulnerability)`);
-      }
-    }
-  } catch (err) {
-    throw new Error(
-      `Invalid regex for ${fieldName} ("${regexStr}"): ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
 }
 
 /**
@@ -417,85 +388,17 @@ Do NOT invent or fabricate data. Only use patterns clearly identifiable in the s
 
     const validatedConfig = BankProfileConfigSchema.parse(parsed.config);
 
-    // Validate all generated regexes
-    validateRegex(validatedConfig.rules.anchor.regex, 'anchor');
-    for (const rule of validatedConfig.rules.metadata.accountNumber) {
-      validateRegex(rule.regex, 'metadata.accountNumber');
-    }
-    for (const rule of validatedConfig.rules.metadata.initialBalance) {
-      validateRegex(rule.regex, 'metadata.initialBalance');
-    }
-    for (const rule of validatedConfig.rules.metadata.finalBalance) {
-      validateRegex(rule.regex, 'metadata.finalBalance');
-    }
-    if (validatedConfig.rules.stopSectionRegex) {
-      validateRegex(validatedConfig.rules.stopSectionRegex, 'stopSectionRegex');
-    }
-    if (validatedConfig.rules.sectionContinuationRegex) {
-      validateRegex(validatedConfig.rules.sectionContinuationRegex, 'sectionContinuationRegex');
-    }
-    if (validatedConfig.rules.totalLinePatterns) {
-      for (const pattern of validatedConfig.rules.totalLinePatterns) {
-        validateRegex(pattern, 'totalLinePatterns');
-      }
-    }
+    // Includes continuation markers; probes never execute on the caller thread.
+    await validateProfileRegexes(validatedConfig);
 
     const bankName = parsed.bankName || 'Inferred Bank Profile';
     const fingerprints = parsed.fingerprints;
 
-    // S1 (Wave 5): learned profiles are ALWAYS company-scoped. A tenant's uploaded
-    // PDF can never create or overwrite a global seed (companyId NULL) or another
-    // tenant's profile. Without a tenant scope the learned profile stays transient:
-    // it is used for this parse only and never persisted.
-    const scopeCompanyId =
-      typeof companyId === 'string' && companyId.trim() !== '' ? companyId : null;
-
-    // Find if an existing profile is Jaccard matched (>= 0.6)
-    const existingProfile = await findExistingProfile(fingerprints, scopeCompanyId);
-
-    if (existingProfile) {
-      logger.info('Updating existing profile with new config', {
-        bankId: existingProfile.bankId,
-        companyId: scopeCompanyId,
-      });
-      if (!scopeCompanyId) {
-        logger.warn('Bank profile learning is not persisted without a company scope', {
-          bankId: existingProfile.bankId,
-        });
-        return buildTransientProfile(
-          existingProfile.bankId,
-          existingProfile.bankName,
-          fingerprints,
-          validatedConfig,
-        );
-      }
-      const profile = await upsertBankProfile(
-        existingProfile.bankId,
-        existingProfile.bankName,
-        fingerprints,
-        validatedConfig,
-        true,
-        scopeCompanyId,
-      );
-      return profile;
-    } else {
-      const sortedFp = [...fingerprints].sort().join('|');
-      const bankId = `auto-${sha256(sortedFp).slice(0, 12)}`;
-      if (!scopeCompanyId) {
-        logger.warn('Bank profile learning is not persisted without a company scope', { bankId });
-        return buildTransientProfile(bankId, bankName, fingerprints, validatedConfig);
-      }
-      logger.info('Creating new company-scoped profile', { bankId, companyId: scopeCompanyId });
-      const profile = await upsertBankProfile(
-        bankId,
-        bankName,
-        fingerprints,
-        validatedConfig,
-        true,
-        scopeCompanyId,
-      );
-      return profile;
-    }
+    // Inference cannot create or overwrite a stored profile. A matching profile
+    // supplies the target identity only; approval is a separate action.
+    const existingProfile = await findExistingProfile(fingerprints, companyId);
+    const bankId = existingProfile?.bankId ?? `auto-${sha256([...fingerprints].sort().join('|')).slice(0, 12)}`;
+    return buildTransientProfile(bankId, existingProfile?.bankName ?? bankName, fingerprints, validatedConfig);
   } catch (err) {
     // Actionable AI failures keep their code and status for the caller (the
     // per-file import pipeline reports them); never re-wrap them as opaque text.

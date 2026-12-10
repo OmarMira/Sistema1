@@ -2,7 +2,7 @@
 
 import { useRef, useEffect, useCallback, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Bot, Sparkles, Loader2, Send, AlertCircle, FilePlus2, Save, CheckCircle, X, Settings } from 'lucide-react';
+import { Bot, Sparkles, Loader2, Send, AlertCircle, FilePlus2, Save, CheckCircle, X, Settings, Eye, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -35,6 +35,27 @@ interface RuleViewProps {
   ruleMessages: ChatMessage[];
   ruleIsComplete: boolean;
   handleSaveRule: () => void;
+  createdRuleId: string | null;
+  reviewPreview: {
+    totalCount: number;
+    totalAmount: number;
+    remaining: number;
+    matchedRules: Array<{ id: string; name: string; txIds: string[] }>;
+    movements: Array<{ id: string; date: string; description: string; amount: number }>;
+    period: string | null;
+  } | null;
+  reviewActivated: boolean;
+  reviewApplied: boolean;
+  reviewLoading: boolean;
+  reviewError: string;
+  /** Fase 3c — the period the user picked for the review ('YYYY-MM'), null = all. */
+  reviewPeriod: string | null;
+  /** Fase 3c — months offered by the picker, expanded from the previews seen. */
+  reviewPeriodOptions: string[];
+  onReviewPeriodChange: (period: string | null) => void;
+  onReviewPreview: () => void;
+  onReviewActivate: () => void;
+  onReviewApply: () => void;
 }
 
 export function RuleView({
@@ -51,9 +72,31 @@ export function RuleView({
   ruleMessages,
   ruleIsComplete,
   handleSaveRule,
+  createdRuleId,
+  reviewPreview,
+  reviewActivated,
+  reviewApplied,
+  reviewLoading,
+  reviewError,
+  reviewPeriod,
+  reviewPeriodOptions,
+  onReviewPeriodChange,
+  onReviewPreview,
+  onReviewActivate,
+  onReviewApply,
 }: RuleViewProps) {
   const t = useLanguageStore.getState().t;
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Fase 3c — Spanish month label for a 'YYYY-MM' value in the period picker.
+  const MONTH_NAMES_ES = [
+    'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+    'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+  ] as const;
+  const periodMonthLabel = (month: string): string => {
+    const m = /^(\d{4})-(\d{2})$/.exec(month);
+    return m ? `${MONTH_NAMES_ES[Number(m[2]) - 1]} ${m[1]}` : month;
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -435,6 +478,93 @@ export function RuleView({
           </div>
         )}
       </div>
+
+      {/* Reviewed rule lifecycle */}
+      {createdRuleId && (
+        <AnimatePresence>
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="shrink-0 border-t border-white/10 bg-slate-900/60 px-6 py-4 space-y-3"
+          >
+            <p className="text-sm font-semibold text-emerald-400">Regla creada como borrador</p>
+            {reviewError && (
+              <div className="flex items-center gap-2 rounded-lg bg-red-500/10 border border-red-500/20 px-3 py-2 text-xs text-red-300">
+                <AlertCircle className="size-4 shrink-0" />
+                <span className="flex-1">{reviewError}</span>
+              </div>
+            )}
+            {reviewApplied ? (
+              <p className="text-sm text-emerald-300">✅ Regla aplicada correctamente.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={onReviewPreview} disabled={reviewLoading}>
+                  {reviewLoading ? <Loader2 className="size-4 animate-spin mr-1" /> : <Eye className="size-4 mr-1" />}
+                  Vista previa
+                </Button>
+                <Button size="sm" variant="outline" onClick={onReviewActivate} disabled={reviewLoading || reviewActivated}>
+                  {reviewLoading ? <Loader2 className="size-4 animate-spin mr-1" /> : <Zap className="size-4 mr-1" />}
+                  {reviewActivated ? 'Activada' : 'Activar'}
+                </Button>
+                <Button size="sm" className="bg-emerald-600 hover:bg-emerald-500 text-white" onClick={onReviewApply} disabled={reviewLoading || !reviewActivated || !reviewPreview}>
+                  {reviewLoading ? <Loader2 className="size-4 animate-spin mr-1" /> : <CheckCircle className="size-4 mr-1" />}
+                  Aplicar
+                </Button>
+                {reviewPreview && (
+                  <div className="w-full rounded-lg bg-white/5 border border-white/10 px-3 py-2 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+                      <span>
+                        {reviewPreview.totalCount} movimientos • ${reviewPreview.totalAmount.toLocaleString()}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {reviewPeriodOptions.length > 0 && (
+                          <Select
+                            value={reviewPeriod ?? 'all'}
+                            onValueChange={(val) => onReviewPeriodChange(val === 'all' ? null : val)}
+                            disabled={reviewLoading}
+                          >
+                            <SelectTrigger className="h-7 w-auto gap-1 bg-slate-900/40 border-white/10 text-white text-xs">
+                              <SelectValue placeholder="Período" />
+                            </SelectTrigger>
+                            <SelectContent className="bg-slate-900 border-white/10 text-white text-xs max-h-60 overflow-y-auto">
+                              <SelectItem value="all">Todos los períodos</SelectItem>
+                              {reviewPeriodOptions.map((month) => (
+                                <SelectItem key={month} value={month}>
+                                  {periodMonthLabel(month)}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
+                        {reviewPreview.period && (
+                          <span className="font-mono text-slate-400">Periodo: {reviewPreview.period}</span>
+                        )}
+                      </div>
+                    </div>
+                    {(reviewPreview.movements?.length ?? 0) > 0 && (
+                      <ul className="max-h-32 space-y-1 overflow-y-auto text-xs">
+                        {reviewPreview.movements
+                          // Fase 3c — render guard: when a period is picked only
+                          // in-range movements ever render (the server already
+                          // scoped the preview to the same period).
+                          .filter((m) => !reviewPeriod || m.date.slice(0, 7) === reviewPeriod)
+                          .map((m) => (
+                          <li key={m.id} className="flex items-center gap-2 text-slate-300">
+                            <span className="font-mono text-slate-500 shrink-0">{m.date}</span>
+                            <span className="flex-1 truncate">{m.description}</span>
+                            <span className="font-mono shrink-0">{m.amount.toLocaleString()}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </motion.div>
+        </AnimatePresence>
+      )}
 
       {/* Error Banner */}
       <AnimatePresence>

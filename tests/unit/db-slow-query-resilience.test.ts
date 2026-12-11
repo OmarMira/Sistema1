@@ -156,6 +156,25 @@ describe('db.ts slow-query event handler resilience', () => {
     }
   });
 
+  it('suppresses re-entry while the sink runs, so a re-entrant sink cannot recurse', async () => {
+    // A wrapped or instrumented stderr can synchronously drive the handler back
+    // into the diagnostic path. The suppression flag must already be set when
+    // the sink runs, otherwise the re-entry recurses without bound.
+    const slowQuery = vi.fn(() => {
+      throw new Error('observability exploded');
+    });
+    let handlerRef: (event: unknown) => void = () => {};
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {
+      handlerRef(SLOW_EVENT);
+    });
+    const handler = await loadQueryHandler({ ...healthyLogger(), slowQuery });
+    handlerRef = handler;
+
+    expect(() => handler(SLOW_EVENT)).not.toThrow();
+    expect(slowQuery).toHaveBeenCalledTimes(2); // once, plus the re-entry
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('turns a throwing diagnostic sink into no unhandled rejection on the alert path', async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {

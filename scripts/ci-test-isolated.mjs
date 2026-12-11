@@ -45,22 +45,45 @@ export async function cleanupOwned(inspect, remove, id, owner) {
   proveOwned(await inspect(), id, owner);
   await remove(id);
 }
-function exec(command, args, env, capture = false) {
+const defaultStageTimeoutMs = 900_000;
+// Node's setTimeout only honours 32-bit signed delays: a larger one overflows to
+// about 1 ms and would kill every stage immediately, so such a value is rejected
+// instead of silently truncated to something the operator never asked for.
+const maxStageTimeoutMs = 2_147_483_647;
+// A stage killed by the timeout used to look exactly like a failing test, which
+// produced false alarms on workstations slower than the fixed 15 min budget.
+// The budget is therefore configurable, and a timeout is reported as such.
+function resolveStageTimeout(value = process.env.CI_STAGE_TIMEOUT_MS) {
+  if (value === undefined || value === '') return defaultStageTimeoutMs;
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
+    throw new Error(`CI_STAGE_TIMEOUT_MS must be a positive integer number of milliseconds, got "${value}"`);
+  }
+  if (Number(value) > maxStageTimeoutMs) {
+    throw new Error(`CI_STAGE_TIMEOUT_MS must be a positive integer number of milliseconds no greater than ${maxStageTimeoutMs}, got "${value}"`);
+  }
+  return Number(value);
+}
+function exec(command, args, env, capture = false, timeoutMs = capture ? 30_000 : defaultStageTimeoutMs) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: root, env, windowsHide: true,
-      timeout: capture ? 30_000 : 900_000,
       stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit' });
     let stdout = '';
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
     if (capture) {
       child.stdout.on('data', chunk => { stdout += chunk; });
       // Docker inspection/credential errors must not print environment values.
       child.stderr.resume();
     }
-    child.on('error', () => reject(new Error(`Could not start ${path.basename(command)}`)));
-    child.on('exit', (code, signal) => resolve({ code: signal ? 1 : code ?? 1, stdout }));
+    child.on('error', () => { clearTimeout(timer); reject(new Error(`Could not start ${path.basename(command)}`)); });
+    child.on('exit', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code: signal || timedOut ? 1 : code ?? 1, stdout, timedOut });
+    });
   });
 }
 async function run(args) {
+  const stageTimeoutMs = resolveStageTimeout(); // Fail fast before any Docker invocation.
   const host = localDockerHost(); // Refuse remote contexts before any Docker invocation.
   const owner = `proof-${randomBytes(16).toString('hex')}`;
   const name = `sistema1-ci-${randomBytes(12).toString('hex')}`;
@@ -72,7 +95,7 @@ async function run(args) {
     if (result.code !== 0) throw new Error(`Docker ${params[0]} failed (exit ${result.code})`);
     return result.stdout.trim();
   };
-  const tool = async (file, params, stageEnv = env) => exec(process.execPath, [path.join(root, 'node_modules', file), ...params], stageEnv);
+  const tool = async (file, params, stageEnv = env) => exec(process.execPath, [path.join(root, 'node_modules', file), ...params], stageEnv, false, stageTimeoutMs);
   const vitest = (config, stageEnv, files = []) => tool('vitest/vitest.mjs', ['run', '--config', config, ...files], stageEnv);
   const backupDir = os.tmpdir();
   const dataDir = fs.mkdtempSync(path.join(backupDir, 'sistema1-ci-data-'));
@@ -135,7 +158,7 @@ async function run(args) {
       // The installer node:test suites assert Windows-only behaviour (ACL,
       // drive paths, packaging); they never executed in CI before and cannot
       // pass on a Linux runner. They run in full on the authoring platform.
-      ...(process.platform === 'win32' ? [['Node installer tests', () => exec(process.execPath, ['--test', ...fs.readdirSync(path.join(root, 'tests', 'installer')).filter(file => file.endsWith('.test.cjs')).map(file => path.join('tests', 'installer', file))], mainEnv)]] : []),
+      ...(process.platform === 'win32' ? [['Node installer tests', () => exec(process.execPath, ['--test', ...fs.readdirSync(path.join(root, 'tests', 'installer')).filter(file => file.endsWith('.test.cjs')).map(file => path.join('tests', 'installer', file))], mainEnv, false, stageTimeoutMs)]] : []),
       ['identity contracts/concurrency', () => vitest('vitest.identity-integration.config.ts', { ...common, DATABASE_URL: url('identity_phase_a', 'identity_test') })],
       ['bootstrap security/recovery/memory', async () => {
         const schema = await tool('prisma/build/index.js', ['db', 'push', '--skip-generate'], bootstrapEnv);
@@ -152,7 +175,7 @@ async function run(args) {
         delete portableEnv.ACCOUNTEXPRESS_DATA_DIR;
         delete portableEnv.IDENTITY_TEST_CONTAINER_ID;
         delete portableEnv.IDENTITY_TEST_OWNER_PROOF;
-        return exec(process.execPath, ['tests/portable-recovery-postgres/run.mjs'], portableEnv);
+        return exec(process.execPath, ['tests/portable-recovery-postgres/run.mjs'], portableEnv, false, stageTimeoutMs);
       }],
       // The startup self-migration contract was the other suite nothing invoked.
       // A real boot must find an EMPTY schema and apply every migration itself, so
@@ -185,7 +208,7 @@ async function run(args) {
     for (const [label, action] of stages) {
       console.log(`CHECK: ${label}`);
       const result = await action();
-      console.log(`RESULT: ${label}: exit ${result.code}`);
+      console.log(`RESULT: ${label}: ${result.timedOut ? `timeout after ${stageTimeoutMs} ms` : `exit ${result.code}`}`);
       if (result.code !== 0 && !failure) failure = result.code;
     }
   } catch (error) {

@@ -55,6 +55,10 @@ let slowQueryDiagnosticReported = false;
 
 function reportSlowQueryDiagnostic(error: unknown) {
   if (slowQueryDiagnosticReported) return;
+  // Claimed BEFORE the sink runs, so a sink that synchronously drives the
+  // handler back into this path meets the guard above and returns instead of
+  // recursing.
+  slowQueryDiagnosticReported = true;
   try {
     // Never the logger: the logger is exactly what may have failed.
     console.error(
@@ -66,10 +70,6 @@ function reportSlowQueryDiagnostic(error: unknown) {
     // There is nowhere left to report that, and letting it escape would
     // re-enter the Prisma query emitter (or reject the alert promise) — exactly
     // the failure this guard exists to prevent.
-  } finally {
-    // Recorded only after the attempt: at most one attempt per process, whether
-    // or not the sink survived it.
-    slowQueryDiagnosticReported = true;
   }
 }
 

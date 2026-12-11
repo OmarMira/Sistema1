@@ -48,6 +48,21 @@ if (process.env.NODE_ENV !== 'production') {
 
 const isEdge = process.env.NEXT_RUNTIME === 'edge';
 
+// Slow-query observability failures must be visible once, then stay quiet: a
+// logger broken on every query would otherwise flood stderr. Module-level, so
+// the diagnostic is emitted at most once per process lifetime.
+let slowQueryDiagnosticReported = false;
+
+function reportSlowQueryDiagnostic(error: unknown) {
+  if (slowQueryDiagnosticReported) return;
+  slowQueryDiagnosticReported = true;
+  // Never the logger: the logger is exactly what may have failed.
+  console.error(
+    '[db] slow-query observability failed; further observability errors will not be reported:',
+    error,
+  );
+}
+
 // Register event listeners on the BASE client (they are NOT available on the
 // extended wrapper in Prisma v6).
 if (!globalForPrisma.isListenerRegistered) {
@@ -59,25 +74,27 @@ if (!globalForPrisma.isListenerRegistered) {
         const duration = ev.duration;
         const query = ev.query;
 
-        trackQueryDuration(query, duration);
-
-        // Observability must never break the data path: anything the logger or
-        // the alert dispatcher throws is swallowed here, because an error
-        // escaping this event handler surfaces as an uncaught exception inside
-        // the Prisma query emitter (and breaks the caller's query in production).
+        // Observability must never break the data path: anything metrics, the
+        // logger or the alert dispatcher throws is swallowed here, because an
+        // error escaping this event handler surfaces as an uncaught exception
+        // inside the Prisma query emitter (and breaks the caller's query in
+        // production). A swallowed failure is reported exactly once instead of
+        // disappearing silently.
         try {
+          trackQueryDuration(query, duration);
+
           if (duration > 100) {
             logger.slowQuery(query, duration);
           }
 
           if (duration > 500) {
             import('./alerts')
-              .then(({ alertIfSlowQuery }) => {
-                alertIfSlowQuery(duration, query);
-              })
-              .catch(() => {});
+              .then(({ alertIfSlowQuery }) => alertIfSlowQuery(duration, query))
+              .catch(reportSlowQueryDiagnostic);
           }
-        } catch {}
+        } catch (error) {
+          reportSlowQueryDiagnostic(error);
+        }
       },
     );
   }

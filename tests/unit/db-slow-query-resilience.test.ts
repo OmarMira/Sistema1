@@ -19,6 +19,21 @@ vi.mock('@prisma/client', () => {
 });
 
 const SLOW_EVENT = { duration: 250, query: 'SELECT 1' };
+const ALERT_EVENT = { duration: 800, query: 'SELECT 2' };
+
+/** Flushes pending microtasks (dynamic import + then/catch) without fake timers. */
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** The logger shape production (and passing suites) provide. */
+function healthyLogger() {
+  return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), slowQuery: vi.fn() };
+}
+
+/** Installs a controllable `alertIfSlowQuery` for the >500ms path. */
+function mockAlerts(alertIfSlowQuery: (...args: unknown[]) => unknown) {
+  vi.doMock('@/lib/alerts', () => ({ alertIfSlowQuery }));
+  return alertIfSlowQuery;
+}
 
 /** Resets the module-level caches db.ts keeps on globalThis and re-imports it. */
 async function loadQueryHandler(loggerMock: Record<string, unknown>) {
@@ -38,6 +53,9 @@ afterEach(() => {
   delete cache.prisma;
   delete cache.isListenerRegistered;
   vi.doUnmock('@/lib/logger');
+  vi.doUnmock('@/lib/metrics');
+  vi.doUnmock('@/lib/alerts');
+  vi.restoreAllMocks();
   vi.resetModules();
 });
 
@@ -67,5 +85,58 @@ describe('db.ts slow-query event handler resilience', () => {
 
     expect(slowQuery).toHaveBeenCalledTimes(1);
     expect(slowQuery).toHaveBeenCalledWith('SELECT 1', 250);
+  });
+
+  it('does not throw when trackQueryDuration fails, and reports it once', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.doMock('@/lib/metrics', () => ({
+      trackQueryDuration: vi.fn(() => {
+        throw new Error('metrics exploded');
+      }),
+    }));
+    const handler = await loadQueryHandler(healthyLogger());
+
+    expect(() => handler(SLOW_EVENT)).not.toThrow();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not throw when a broken logger fails above 500ms, and reports it only once', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const slowQuery = vi.fn(() => {
+      throw new Error('observability exploded');
+    });
+    mockAlerts(vi.fn());
+    const handler = await loadQueryHandler({ ...healthyLogger(), slowQuery });
+
+    expect(() => handler(ALERT_EVENT)).not.toThrow();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+
+    expect(() => handler(ALERT_EVENT)).not.toThrow();
+    expect(() => handler(ALERT_EVENT)).not.toThrow();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('contains a rejected alert dispatch above 500ms and reports it once', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const alertIfSlowQuery = mockAlerts(vi.fn(() => Promise.reject(new Error('alert exploded'))));
+    const handler = await loadQueryHandler(healthyLogger());
+
+    expect(() => handler(ALERT_EVENT)).not.toThrow();
+    await flush();
+
+    expect(alertIfSlowQuery).toHaveBeenCalledWith(800, 'SELECT 2');
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches the alert above 500ms with a healthy logger and no diagnostic', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const alertIfSlowQuery = mockAlerts(vi.fn());
+    const handler = await loadQueryHandler(healthyLogger());
+
+    handler(ALERT_EVENT);
+    await flush();
+
+    expect(alertIfSlowQuery).toHaveBeenCalledWith(800, 'SELECT 2');
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 });

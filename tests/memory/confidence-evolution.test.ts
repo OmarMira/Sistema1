@@ -21,6 +21,7 @@ import {
 import type { StructuralGroupKey } from '../../src/memory/classification-knowledge';
 import { MemoryAdapter } from '../../src/memory/adapter';
 import type { MemoryPrismaClient, TransactionRunner } from '../../src/memory/prisma-types';
+import { requestContext } from '@/lib/context-storage';
 
 // ─── Mock Prisma Client (real C11 path through service) ──────────
 
@@ -148,6 +149,20 @@ const COMPANY_B = 'company-b';
 const ENTITY_1 = 'entity-1';
 const GL_A = 'gl-a';
 const GL_B = 'gl-b';
+
+/**
+ * Moving a HUMAN-CONFIRMED treatment is a NEW human decision, and production
+ * accepts it only from the authenticated server request context
+ * (`hasHumanSessionAuthority`), never from `source` alone:
+ * 'if (current.content.source === 'user_correction' && !(source ===
+ * 'user_correction' && hasHumanSessionAuthority(companyId))) { return {
+ * status: 'ERROR', reason: HUMAN_CONFIRMED_TREATMENT_REQUIRES_NEW_DECISION } }'.
+ * These tests enter the context exactly as the HTTP boundary does, so the
+ * divergent-correction (UPDATED) path stays reachable and meaningful.
+ */
+function asHumanSession<T>(companyId: string, fn: () => Promise<T>): Promise<T> {
+  return requestContext.run({ userId: 'test-human-reviewer', companyId }, fn);
+}
 
 /** Authorized pattern shape: [stable 'abc', variable, stable entityId]. */
 async function setupAuthorizedPattern(
@@ -323,7 +338,7 @@ describe('KE-EVOL-002 — Confidence Evolution (C11 reused)', () => {
     await evolveClassificationConfidence(adapter, COMPANY_A, otherLearn.itemId, 'certain', 'human_confirmation');
 
     // The exact treatment evolves to GL-B (the audited divergence case)
-    const learnB = await learnEntityTreatment(adapter, COMPANY_A, ENTITY_1, GL_B, 'any', 'user_correction', 'tx5b');
+    const learnB = await asHumanSession(COMPANY_A, () => learnEntityTreatment(adapter, COMPANY_A, ENTITY_1, GL_B, 'any', 'user_correction', 'tx5b'));
     if (learnB.status !== 'UPDATED') throw new Error(`${learnB.status}`);
 
     const detect = await detectConflictingPattern(adapter, COMPANY_A, ENTITY_1, 'any');
@@ -803,7 +818,7 @@ describe('KE-EVOL-002 — Confidence Evolution (C11 reused)', () => {
     // (first created, then replaced by the divergent correction → UPDATED)
     const learnA = await learnEntityTreatment(adapter, COMPANY_A, ENTITY_1, GL_A, 'any', 'user_correction', 'tx27a');
     if (learnA.status !== 'CREATED') throw new Error(`${learnA.status}`);
-    const learnB = await learnEntityTreatment(adapter, COMPANY_A, ENTITY_1, GL_B, 'any', 'user_correction', 'tx27b');
+    const learnB = await asHumanSession(COMPANY_A, () => learnEntityTreatment(adapter, COMPANY_A, ENTITY_1, GL_B, 'any', 'user_correction', 'tx27b'));
     if (learnB.status !== 'UPDATED') throw new Error(`${learnB.status}`);
 
     const first = await detectConflictingPattern(adapter, COMPANY_A, ENTITY_1, 'any');

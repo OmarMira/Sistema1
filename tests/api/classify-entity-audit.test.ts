@@ -132,6 +132,11 @@ describe('ENTITY-CLASSIFY-AUDIT-001 — audit failure must not mask domain succe
   it('T3: createRule=true with audit failure — rule creation outcome preserved in the response, no revert', async () => {
     // Domain returned a warning ("No rule created") — the response shape must
     // keep reflecting exactly what the domain did, regardless of audit.
+    // Explicit movement direction is mandatory whenever createRule is set:
+    // route: 'if ((!role || autoAssign || createRule === true) && !movementDirection)'
+    // → 400 (src/app/api/learning/classify-entity/route.ts) and
+    // entity-classifier: 'if (automaticOperation && !direction)'
+    // → 'Movement direction must be debit or credit.'
     mockClassify.mockResolvedValue({
       ...CLASSIFY_RESULT,
       warning: 'No rule created: intent or GL account not specified',
@@ -141,7 +146,7 @@ describe('ENTITY-CLASSIFY-AUDIT-001 — audit failure must not mask domain succe
     };
 
     const res = await POST(
-      postRequest({ pattern: 'ACME CORP', role: 'PROVEEDOR', glAccountCode: '1.1.1', createRule: true, intent: 'OPERATING_EXPENSE' }),
+      postRequest({ pattern: 'ACME CORP', role: 'PROVEEDOR', glAccountCode: '1.1.1', createRule: true, intent: 'OPERATING_EXPENSE', transactionDirection: 'debit' }),
       { params: Promise.resolve({}) },
     );
     expect(res.status).toBe(200);
@@ -165,7 +170,7 @@ describe('ENTITY-CLASSIFY-AUDIT-001 — audit failure must not mask domain succe
     };
 
     const res = await POST(
-      postRequest({ pattern: 'ACME CORP', role: 'PROVEEDOR', glAccountCode: '1.1.1', createRule: true, intent: 'OPERATING_EXPENSE' }),
+      postRequest({ pattern: 'ACME CORP', role: 'PROVEEDOR', glAccountCode: '1.1.1', createRule: true, intent: 'OPERATING_EXPENSE', transactionDirection: 'debit' }),
       { params: Promise.resolve({}) },
     );
     expect(res.status).toBe(200);
@@ -179,12 +184,12 @@ describe('ENTITY-CLASSIFY-AUDIT-001 — audit failure must not mask domain succe
     // via upsert semantics — the route does not add any second write.
     mockClassify.mockResolvedValue({ ...CLASSIFY_RESULT });
     const first = await POST(
-      postRequest({ pattern: 'ACME CORP', role: 'PROVEEDOR', glAccountCode: '1.1.1', createRule: true, intent: 'OPERATING_EXPENSE' }),
+      postRequest({ pattern: 'ACME CORP', role: 'PROVEEDOR', glAccountCode: '1.1.1', createRule: true, intent: 'OPERATING_EXPENSE', transactionDirection: 'debit' }),
       { params: Promise.resolve({}) },
     );
     expect(first.status).toBe(200);
     const second = await POST(
-      postRequest({ pattern: 'ACME CORP', role: 'PROVEEDOR', glAccountCode: '1.1.1', createRule: true, intent: 'OPERATING_EXPENSE' }),
+      postRequest({ pattern: 'ACME CORP', role: 'PROVEEDOR', glAccountCode: '1.1.1', createRule: true, intent: 'OPERATING_EXPENSE', transactionDirection: 'debit' }),
       { params: Promise.resolve({}) },
     );
     expect(second.status).toBe(200);

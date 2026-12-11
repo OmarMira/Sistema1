@@ -140,6 +140,8 @@ describe('Role validation — any role string is now accepted', () => {
 
   // ── createRule validation: 400 + VALIDATION_ERROR ─────────────
   it('returns 400 VALIDATION_ERROR when createRule=true and GL account does not exist', async () => {
+    // classify-entity/route.ts:44 — rule creation requires an explicit movement
+    // direction, otherwise the route answers 400 without a typed error code.
     const req = await makeAuthRequest(
       'POST',
       'http://localhost/api/learning/classify-entity',
@@ -148,6 +150,7 @@ describe('Role validation — any role string is now accepted', () => {
         role: 'PROVEEDOR',
         glAccountCode: '9999',
         intent: 'OPERATING_EXPENSE',
+        transactionDirection: 'debit',
         createRule: true,
       },
       token,
@@ -170,6 +173,7 @@ describe('Role validation — any role string is now accepted', () => {
         role: 'PROVEEDOR',
         glAccountCode: '4010',
         intent: 'OPERATING_EXPENSE',
+        transactionDirection: 'debit',
         createRule: true,
       },
       token,
@@ -177,6 +181,16 @@ describe('Role validation — any role string is now accepted', () => {
     );
     const res1 = await postClassify(req1, { params: Promise.resolve({}) });
     expect(res1.status).toBe(200);
+
+    // BR-03: a rule created through classify-entity is inactive by default, and an
+    // INACTIVE match with a different GL account is a `requires-decision` outcome.
+    // The typed conflict below (entity-classifier.ts:158-160) is the ACTIVE-rule
+    // contract, so activation is set up explicitly — activation is a separate
+    // permission and never implied by rule creation.
+    const created = await db.bankRule.findFirstOrThrow({
+      where: { companyId, conditionValue: { contains: 'dup rule test' } },
+    });
+    await db.bankRule.update({ where: { id: created.id }, data: { isActive: true } });
 
     await createTestGlAccount({ companyId, code: '4020', name: 'Otra cuenta', accountType: 'expense' });
     const req2 = await makeAuthRequest(
@@ -187,6 +201,7 @@ describe('Role validation — any role string is now accepted', () => {
         role: 'PROVEEDOR',
         glAccountCode: '4020',
         intent: 'OPERATING_EXPENSE',
+        transactionDirection: 'debit',
         createRule: true,
       },
       token,

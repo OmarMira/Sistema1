@@ -16,13 +16,23 @@ function mockDnsPrivate() {
   vi.spyOn(dns.promises, 'lookup').mockResolvedValue([{ address: '169.254.169.254', family: 4 }]);
 }
 
+/**
+ * The verify route reports success ONLY when the provider returns usable
+ * content: 'const content = data?.choices?.[0]?.message?.content; if (typeof
+ * content !== 'string' || !content.trim()) { return failure(502,
+ * 'AI_EMPTY_RESPONSE', ...) }'. An HTTP 200 therefore has to carry a
+ * chat-completion body — an empty provider response is not a verified key.
+ */
+const CHAT_COMPLETION_BODY = JSON.stringify({ choices: [{ message: { content: 'OK' } }] });
+
 function mockHttpsResponseOnce(
   statusCode: number,
   headers: Record<string, string>,
+  body = '',
 ): ReturnType<typeof vi.spyOn> {
   return vi.spyOn(https, 'request').mockImplementation(
     ((_url: URL, _opts: unknown, cb: (res: unknown) => void) => {
-      const res = Readable.from([]) as unknown as {
+      const res = Readable.from(body ? [Buffer.from(body)] : []) as unknown as {
         statusCode: number;
         statusMessage: string;
         headers: Record<string, string>;
@@ -64,7 +74,7 @@ function createVerifiedUser(data: {
 async function callVerifyWithBody(userId: string, mockHttp: boolean, body: string) {
   if (mockHttp) {
     mockDnsPublic();
-    mockHttpsResponseOnce(200, {});
+    mockHttpsResponseOnce(200, {}, CHAT_COMPLETION_BODY);
   }
   const token = await createSession(userId);
   const req = new NextRequest('http://localhost/api/config/ai/verify', {
@@ -536,7 +546,7 @@ describe('G4-RC1 — SSRF: /api/config/ai/verify provider allowlist', () => {
   it('hits only the canonical endpoint resolved from providerId via safeFetch', async () => {
     const user = await createVerifyAdmin();
     mockDnsPublic();
-    const httpsSpy = mockHttpsResponseOnce(200, {});
+    const httpsSpy = mockHttpsResponseOnce(200, {}, CHAT_COMPLETION_BODY);
     const res = await callVerifyWithBody(
       user.id,
       false,

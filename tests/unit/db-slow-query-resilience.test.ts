@@ -128,6 +128,63 @@ describe('db.ts slow-query event handler resilience', () => {
     expect(errorSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('neither throws nor retries when the diagnostic sink itself throws', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      // A wrapped or instrumented stderr can throw from console.error itself.
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {
+        throw new Error('stderr sink exploded');
+      });
+      const handler = await loadQueryHandler({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
+
+      expect(() => handler(SLOW_EVENT)).not.toThrow();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      // The single failed attempt must not be retried on the next failure.
+      expect(() => handler(SLOW_EVENT)).not.toThrow();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      await flush();
+      await flush();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('turns a throwing diagnostic sink into no unhandled rejection on the alert path', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {
+        throw new Error('stderr sink exploded');
+      });
+      const alertIfSlowQuery = mockAlerts(vi.fn(() => Promise.reject(new Error('alert exploded'))));
+      const handler = await loadQueryHandler(healthyLogger());
+
+      expect(() => handler(ALERT_EVENT)).not.toThrow();
+      await flush();
+      expect(alertIfSlowQuery).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      expect(() => handler(ALERT_EVENT)).not.toThrow();
+      await flush();
+      expect(alertIfSlowQuery).toHaveBeenCalledTimes(2);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('dispatches the alert above 500ms with a healthy logger and no diagnostic', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const alertIfSlowQuery = mockAlerts(vi.fn());

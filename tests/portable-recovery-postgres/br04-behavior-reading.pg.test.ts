@@ -332,21 +332,49 @@ describe('BR-04 Phase 3A — Option B semantic reading & behaviorMeaning parity 
     // G: Zero writes on any read
     expect(await snapshotSideEffects()).toEqual(beforeReads);
 
-    // H (real storage conflict): duplicate active behaviorId -> CONFLICT
-    const existingItem = await db.memoryItem.findFirst({
+    // H (real storage conflict): duplicate the very behavior the queried description
+    // resolves to -> CONFLICT. The duplicated row must be the LOAN behavior, not
+    // whatever active row Postgres happens to return first.
+    const activeBehaviorItems = await db.memoryItem.findMany({
       where: { companyId: companyAId, type: ENTITY_BEHAVIOR_MEANING_TYPE, status: 'active' },
+      orderBy: [{ sourceObservedAt: 'desc' }, { id: 'asc' }],
     });
-    expect(existingItem).toBeTruthy();
+    const behaviorUnderTest = activeBehaviorItems.find((item) => {
+      let parsed: {
+        companyId?: string;
+        entityId?: string;
+        direction?: string;
+        intent?: string;
+        scope?: { level?: string; bankAccountId?: string | null };
+      };
+      try {
+        parsed = JSON.parse(item.content);
+      } catch {
+        return false;
+      }
+      return (
+        parsed.companyId === companyAId &&
+        parsed.entityId === toyotaConfirmed.id &&
+        parsed.direction === 'debit' &&
+        parsed.intent === 'LOAN_PAYMENT' &&
+        parsed.scope?.level === 'bank_account' &&
+        parsed.scope?.bankAccountId === bankAccountAId
+      );
+    });
+    expect(
+      behaviorUnderTest,
+      'expected an active LOAN_PAYMENT behavior for Toyota scoped to Bank A with direction debit',
+    ).toBeTruthy();
     await db.memoryItem.create({
       data: {
         companyId: companyAId,
         type: ENTITY_BEHAVIOR_MEANING_TYPE,
         status: 'active',
         confidence: 'certain',
-        sourceAuthor: existingItem!.sourceAuthor,
-        sourceName: existingItem!.sourceName,
+        sourceAuthor: behaviorUnderTest!.sourceAuthor,
+        sourceName: behaviorUnderTest!.sourceName,
         sourceObservedAt: new Date(),
-        content: existingItem!.content,
+        content: behaviorUnderTest!.content,
       },
     });
     const conflictRes = await readEntityBehaviorMeaning(companyAId, {

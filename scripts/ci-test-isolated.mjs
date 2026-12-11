@@ -46,6 +46,10 @@ export async function cleanupOwned(inspect, remove, id, owner) {
   await remove(id);
 }
 const defaultStageTimeoutMs = 900_000;
+// Node's setTimeout only honours 32-bit signed delays: a larger one overflows to
+// about 1 ms and would kill every stage immediately, so such a value is rejected
+// instead of silently truncated to something the operator never asked for.
+const maxStageTimeoutMs = 2_147_483_647;
 // A stage killed by the timeout used to look exactly like a failing test, which
 // produced false alarms on workstations slower than the fixed 15 min budget.
 // The budget is therefore configurable, and a timeout is reported as such.
@@ -53,6 +57,9 @@ function resolveStageTimeout(value = process.env.CI_STAGE_TIMEOUT_MS) {
   if (value === undefined || value === '') return defaultStageTimeoutMs;
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
     throw new Error(`CI_STAGE_TIMEOUT_MS must be a positive integer number of milliseconds, got "${value}"`);
+  }
+  if (Number(value) > maxStageTimeoutMs) {
+    throw new Error(`CI_STAGE_TIMEOUT_MS must be a positive integer number of milliseconds no greater than ${maxStageTimeoutMs}, got "${value}"`);
   }
   return Number(value);
 }

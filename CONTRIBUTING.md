@@ -2,13 +2,16 @@
 
 ## The single gate
 
-`npm run verify` must be green before any push. It runs `npm run typecheck` and then the
-isolated harness (`node scripts/ci-test-isolated.mjs --run`), which executes the whole
-application suite plus the identity, bootstrap, portable-recovery, startup-migration,
-registration and clean-identity stages.
+`npm run verify` must be green before any push. It runs an explicit `npm run typecheck`
+and then the isolated harness (`node scripts/ci-test-isolated.mjs --run`), which executes
+the whole application suite plus the identity, bootstrap, portable-recovery,
+startup-migration, registration and clean-identity stages. The explicit typecheck is there
+because `--run` on its own does not typecheck.
 
-`npm run verify:full` is the pull-request gate: the same run plus `--checks`
-(Prisma validate, typecheck, ESLint, `next build`, and the gitleaks secret scan).
+`npm run verify:full` is the pull-request gate: the same harness with `--checks`
+(`node scripts/ci-test-isolated.mjs --run --checks`). Those check stages already include
+Prisma validate, typecheck, ESLint, `next build` and the gitleaks secret scan, so
+`verify:full` runs no separate typecheck step and typechecks exactly once.
 
 A scoped suite plus typecheck is **not** proof that a change works. The tests you happened
 to run say nothing about the stages you did not run, and only the full suite runs them.

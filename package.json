@@ -14,7 +14,7 @@
     "db:reset": "node scripts/db-reset-safe.mjs",
     "bootstrap:super-admin": "node scripts/bootstrap-super-admin.mjs",
     "verify": "npm run typecheck && node scripts/ci-test-isolated.mjs --run",
-    "verify:full": "npm run typecheck && node scripts/ci-test-isolated.mjs --run --checks"
+    "verify:full": "node scripts/ci-test-isolated.mjs --run --checks"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

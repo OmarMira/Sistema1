@@ -19,6 +19,10 @@ function deliver(message: IdentityMessage) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  // SmtpAdapter refuses to build a transport while NODE_ENV is 'test' (tests inherit
+  // the operator's real SMTP credentials), so the delivery paths below run as a
+  // non-test environment. afterEach restores it with the other stubs.
+  vi.stubEnv('NODE_ENV', 'development');
   for (const [key, value] of Object.entries({
     SMTP_HOST: config.host, SMTP_PORT: '587', SMTP_SECURE: 'false',
     SMTP_USER: config.user, SMTP_PASS: config.pass, SMTP_FROM: config.from, SMTP_FROM_NAME: '',

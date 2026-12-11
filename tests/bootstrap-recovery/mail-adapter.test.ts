@@ -29,11 +29,16 @@ function adapter() {
 
 beforeEach(() => {
   for (const key of SMTP_ENV) saved.set(key, process.env[key]);
+  // SmtpAdapter refuses to build a transport while NODE_ENV is 'test' (tests inherit
+  // the operator's real SMTP credentials). These cases assert the real delivery path,
+  // so they run as a non-test environment; afterEach restores the original value.
+  vi.stubEnv('NODE_ENV', 'development');
   sent.length = 0;
   behaviour.mode = 'ok';
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const [key, value] of saved) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;

@@ -63,6 +63,13 @@ export class SmtpAdapter implements IdentitySmtpTransport {
       throw new Error('SMTP delivery rejected');
     }
 
+    // Tests must never reach a real provider: the test run inherits the operator's
+    // SMTP credentials, so any fixture address would leave through the real account.
+    // Reject before any transport exists, keeping the caller's delivery_failed path.
+    if (process.env.NODE_ENV === 'test') {
+      throw new Error('SMTP delivery rejected');
+    }
+
     try {
       const transport = nodemailer.createTransport({
         host,

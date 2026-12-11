@@ -12,7 +12,7 @@
 // U10 successful mutation invalidates the 11C nav query key
 // U11 backend error shows feedback without breaking the UI
 // U12 no pricing UI rendered ($, USD, 0.00, price)
-// U13 Settings registers the modules tab (PASO 2 integration)
+// U13 Settings withdraws the modules tab (PASO 2) and falls back safely
 // U14 dependent module recomputes after its dependency is disabled
 //
 // Real component + real react-query + real 11C hook; only stores, toast,
@@ -23,7 +23,7 @@
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup, waitFor, within } from '@testing-library/react';
+import { render, screen, cleanup, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -73,7 +73,7 @@ vi.mock('framer-motion', () => ({
 }));
 
 vi.mock('@/components/spa/settings/DiagnosticsTab', () => ({ DiagnosticsTab: () => <div /> }));
-vi.mock('@/components/spa/settings/UserProfileTab', () => ({ UserProfileTab: () => <div /> }));
+vi.mock('@/components/spa/settings/UserProfileTab', () => ({ UserProfileTab: () => <div data-testid="user-profile-tab" /> }));
 vi.mock('@/components/spa/settings/CompanyDataTab', () => ({ CompanyDataTab: () => <div /> }));
 vi.mock('@/components/spa/settings/UsersTab', () => ({ UsersTab: () => <div /> }));
 vi.mock('@/components/spa/settings/RolesTab', () => ({ RolesTab: () => <div /> }));
@@ -342,17 +342,26 @@ describe('GAP #11E-B — ModulesTab', () => {
     expect(text.toLowerCase()).not.toContain('price');
   });
 
-  it('U13: Settings registers and opens the modules tab', async () => {
-    const user = userEvent.setup();
-    let utils = renderWithQuery(<SettingsPage />);
-    await user.click(screen.getByText('settings.modulesTab'));
-    expect(mockSetActiveTab).toHaveBeenCalledWith('modules');
-    utils.unmount();
+  it('U13: Settings does not register the modules tab and falls back without exposing toggles', async () => {
+    // PASO 2 registration was withdrawn in SettingsPage.tsx (commit 2469051):
+    //   the navItems entry `{ id: 'modules', labelKey: 'settings.modulesTab', ... }` was removed, and
+    //   `case 'modules': return <UserProfileTab />;` now falls back, with the comment
+    //   "Module selection is temporarily unavailable in settings."
+    const { unmount } = renderWithQuery(<SettingsPage />);
 
+    // No navigation entry advertises the modules tab.
+    expect(screen.queryByText('settings.modulesTab')).toBeNull();
+    unmount();
+
+    // A stale settingsActiveTab from a previous session falls back safely and never
+    // exposes module toggles (the modules list is not reachable from Settings).
     mockActiveTab = 'modules';
-    utils = renderWithQuery(<SettingsPage />);
-    await waitFor(() => expect(screen.getAllByTestId(/^module-card-/)).toHaveLength(5));
-    expect(within(screen.getByTestId('modules-list')).getAllByTestId(/^module-card-/)).toHaveLength(5);
+    renderWithQuery(<SettingsPage />);
+    await waitFor(() => expect(screen.getByTestId('user-profile-tab')).toBeInTheDocument());
+    expect(screen.queryByTestId('modules-list')).toBeNull();
+    expect(screen.queryAllByTestId(/^module-card-/)).toHaveLength(0);
+    expect(screen.queryAllByTestId(/^module-toggle-/)).toHaveLength(0);
+    expect(mockSetActiveTab).not.toHaveBeenCalled();
   });
 
   it('U14: dependent module recomputes after its dependency is disabled', async () => {

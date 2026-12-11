@@ -3,6 +3,7 @@ import { join } from 'path';
 import { loadConfig, extractComponents } from '@/lib/services/entity-detector';
 import { getKnownSocioPatterns } from '@/lib/services/entity-classifier';
 import { db } from '@/lib/db';
+import { bankAccountScopeAllows } from '@/lib/rule-engine/bank-account-scope';
 import { normalizeText } from '@/lib/rule-engine/conditions/normalize';
 import {
   evaluateWildcardCondition,
@@ -23,13 +24,17 @@ import {
 import type { RulePrecedenceRule } from './rule-precedence-engine';
 import type { RuleConditionType } from '@/lib/rule-engine/types';
 import type { RuleCondition } from '@/lib/types/shared';
+import {
+  deriveMovementDirection,
+  resolveEffectiveRuleGlAccountId,
+} from './active-rule-integrity';
 
 export interface EntityContext {
   pattern: string;
   role: string;
 }
 
-export type Transaction = { description: string; amount: number };
+export type Transaction = { description: string; amount: number; bankAccountId?: string };
 
 export type Rule = {
   // V1 fields (optional, kept for backward compatibility)
@@ -52,6 +57,7 @@ function evaluateCondition(tx: Transaction, cond: RuleCondition): boolean {
   const value = cond.value;
 
   if (!field) return false;
+  if (field === 'bankAccountId') return bankAccountScopeAllows([cond], tx.bankAccountId);
 
   const txValue = tx[field as keyof Transaction];
   if (txValue === undefined || txValue === null) return false;
@@ -104,16 +110,20 @@ function evaluateCondition(tx: Transaction, cond: RuleCondition): boolean {
  * Preload entity-first context for a company (known SOCIO patterns + entityFirstMode flag).
  * Call once per request to avoid repeated DB queries on every transaction.
  */
-export async function loadEntityFirstContext(companyId: string): Promise<{
+export async function loadEntityFirstContext(
+  companyId: string,
+  reader?: Pick<typeof db, 'company' | 'entityContext'>,
+): Promise<{
   knownSocioPatterns: string[];
   entityFirstMode: boolean;
 }> {
-  const company = await db.company.findUnique({
+  const company = await (reader ?? db).company.findUnique({
     where: { id: companyId },
     select: { entityFirstMode: true },
   });
   const entityFirstMode = company?.entityFirstMode ?? false;
-  const knownSocioPatterns = entityFirstMode ? await getKnownSocioPatterns(companyId) : [];
+  const knownSocioPatterns = entityFirstMode
+    ? await (reader ? getKnownSocioPatterns(companyId, reader) : getKnownSocioPatterns(companyId)) : [];
   return { knownSocioPatterns, entityFirstMode };
 }
 
@@ -158,6 +168,7 @@ export function transactionMatchesRule(
   knownSocioPatterns: string[] = [],
   entityFirstMode: boolean = false,
 ): boolean {
+  if (!bankAccountScopeAllows(rule.conditions, tx.bankAccountId)) return false;
   // Entity-first pre-filter: skip SOCIO rules when merchant + SOCIO INDN conflict detected
   if (entityFirstMode && knownSocioPatterns?.length) {
     const check = entityFirstCheck(tx, knownSocioPatterns, entityFirstMode);
@@ -263,38 +274,111 @@ export interface MatchResult {
   glAccountId: string | null;
 }
 
+export type LegacyRuleInspectionStatus = 'matched' | 'no_match' | 'ambiguous' | 'invalid';
+
+export type LegacyRuleInspectionReason =
+  | 'matched'
+  | 'no_match'
+  | 'ambiguous'
+  | 'missing_effective_gl'
+  | 'invalid_direction';
+
+export interface LegacyRuleInspection {
+  status: LegacyRuleInspectionStatus;
+  matchedRuleId: string | null;
+  glAccountId: string | null;
+  candidateRuleIds: string[];
+  reason: LegacyRuleInspectionReason;
+}
+
 /**
- * High-level matching — loads entity context, filters rules,
- * scores via evaluateWinningRule, returns best match or null.
+ * Pure read-only inspection of matching legacy rules: loads entity context,
+ * filters active/matching rules, evaluates winner via `evaluateWinningRule`,
+ * resolves effective GL via `resolveEffectiveRuleGlAccountId`, and preserves
+ * explicit status/reason without inventing winners on missing GL or ties.
+ */
+export async function inspectMatchingRule(
+  tx: Transaction,
+  rules: MatchingRule[],
+  companyId: string,
+): Promise<LegacyRuleInspection> {
+  const direction = deriveMovementDirection(tx.amount);
+  if (!direction) {
+    return {
+      status: 'invalid',
+      matchedRuleId: null,
+      glAccountId: null,
+      candidateRuleIds: [],
+      reason: 'invalid_direction',
+    };
+  }
+
+  const context = await loadEntityFirstContext(companyId);
+  const rolePriorities = await loadRolePriorities();
+
+  const matchingRules = rules
+    .filter((rule) =>
+      transactionMatchesRule(tx, rule, context.knownSocioPatterns, context.entityFirstMode),
+    )
+    .filter((rule) => bankAccountScopeAllows(rule.conditions, tx.bankAccountId));
+
+  if (matchingRules.length === 0) {
+    return {
+      status: 'no_match',
+      matchedRuleId: null,
+      glAccountId: null,
+      candidateRuleIds: [],
+      reason: 'no_match',
+    };
+  }
+
+  const candidateRuleIds = matchingRules.map((rule) => rule.id);
+  const winner = evaluateWinningRule(matchingRules, tx, companyId, rolePriorities);
+
+  if (!winner) {
+    // BRE-012: canonical classifier emitted AMBIGUOUS (semantic tie) — no winner.
+    return {
+      status: 'ambiguous',
+      matchedRuleId: null,
+      glAccountId: null,
+      candidateRuleIds,
+      reason: 'ambiguous',
+    };
+  }
+
+  const effectiveGlAccountId = resolveEffectiveRuleGlAccountId(winner, direction);
+  if (!effectiveGlAccountId) {
+    return {
+      status: 'invalid',
+      matchedRuleId: null,
+      glAccountId: null,
+      candidateRuleIds,
+      reason: 'missing_effective_gl',
+    };
+  }
+
+  return {
+    status: 'matched',
+    matchedRuleId: winner.id,
+    glAccountId: effectiveGlAccountId,
+    candidateRuleIds,
+    reason: 'matched',
+  };
+}
+
+/**
+ * High-level matching — delegates to `inspectMatchingRule` to preserve
+ * exact legacy selection and effective GL resolution without duplicating logic.
  */
 export async function findMatchingRule(
   tx: Transaction,
   rules: MatchingRule[],
   companyId: string,
 ): Promise<MatchResult> {
-  const context = await loadEntityFirstContext(companyId);
-  const rolePriorities = await loadRolePriorities();
-
-  const matchingRules = rules.filter((rule) =>
-    transactionMatchesRule(tx, rule, context.knownSocioPatterns, context.entityFirstMode),
-  );
-
-  if (matchingRules.length === 0) {
-    return { matchedRuleId: null, glAccountId: null };
-  }
-
-  const winner = evaluateWinningRule(matchingRules, tx, companyId, rolePriorities);
-
-  if (!winner) {
-    // BRE-012: canonical classifier emitted AMBIGUOUS (semantic tie) — no winner,
-    // surface as pending/no-match like V2's ambiguous path.
-    return { matchedRuleId: null, glAccountId: null };
-  }
-
+  const inspection = await inspectMatchingRule(tx, rules, companyId);
   return {
-    matchedRuleId: winner.id,
-    glAccountId:
-      winner.glAccountId ?? winner.debitGlAccountId ?? winner.creditGlAccountId ?? null,
+    matchedRuleId: inspection.matchedRuleId,
+    glAccountId: inspection.glAccountId,
   };
 }
 
@@ -375,6 +459,7 @@ export function evaluateWinningRule(
   rolePriorities: Record<string, number> = loadRolePrioritiesSync(),
   contexts?: Array<{ pattern: string; role: string }>,
 ): MatchingRule | undefined {
+  matchingRules = matchingRules.filter(rule => bankAccountScopeAllows(rule.conditions, tx.bankAccountId));
   if (matchingRules.length === 0) return undefined;
   if (matchingRules.length === 1) return matchingRules[0]!;
 
@@ -396,7 +481,7 @@ export function evaluateWinningRule(
     date: new Date(),
     description: tx.description,
     amount: tx.amount,
-    bankAccountId: 'dummy-bank',
+    bankAccountId: tx.bankAccountId ?? 'dummy-bank',
     companyId,
   };
 
@@ -425,7 +510,7 @@ export function evaluateWinningRule(
     canonicalCandidates.push({
       ruleId: rule.id,
       specificityScore: computeSpecificity(evaluated),
-      matchQuality: computeMatchQuality(evaluated.map((e) => e.score)),
+      matchQuality: computeMatchQuality(evaluated.filter(e => e.type !== 'bank_account_eq').map((e) => e.score)),
       priority: rule.priority ?? 99,
     });
   }

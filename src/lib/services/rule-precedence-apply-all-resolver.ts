@@ -1,3 +1,4 @@
+import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope';
 import {
   applyAllAdapter,
   type ApplyAllRuleResolution,
@@ -61,11 +62,12 @@ function resolveWithLegacy(
   companyId: string,
   legacyCtx: LegacyRuleContext,
 ): ApplyAllRuleResolution {
-  const tx: Transaction = { description: txData.description, amount: txData.amount };
+  const tx: Transaction = { description: txData.description, amount: txData.amount, bankAccountId: txData.bankAccountId };
 
   const matchingRules: MatchingRule[] = rules
     .filter((rule) => {
       const ruleForMatch: Rule = {
+        conditions: hasBankAccountScope(rule.conditions) ? rule.conditions as Rule['conditions'] : undefined,
         conditionType: rule.conditionType,
         conditionValue: rule.conditionValue,
         transactionDirection: rule.transactionDirection,
@@ -73,6 +75,7 @@ function resolveWithLegacy(
       return transactionMatchesRule(tx, ruleForMatch, legacyCtx.knownSocioPatterns, legacyCtx.entityFirstMode);
     })
     .map((rule): MatchingRule => ({
+      conditions: hasBankAccountScope(rule.conditions) ? rule.conditions as Rule['conditions'] : undefined,
       id: rule.id,
       name: rule.name,
       priority: rule.priority,

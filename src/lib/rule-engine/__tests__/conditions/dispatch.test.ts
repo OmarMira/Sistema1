@@ -34,22 +34,29 @@ describe('dispatch map', () => {
     expect(() => evaluateCondition(badCondition, tx)).toThrow(UnknownConditionTypeError);
   });
 
-  it('getSupportedTypes returns all 14 types', () => {
+  it('getSupportedTypes returns exactly the 15 supported condition types', () => {
+    // Listed explicitly (not derived from getSupportedTypes) so an added or removed
+    // condition type fails with a readable set diff instead of an opaque count mismatch.
+    const expectedTypes: RuleConditionType[] = [
+      'bank_account_eq',
+      'amount_gt',
+      'amount_gte',
+      'amount_lt',
+      'amount_lte',
+      'amount_eq',
+      'amount_range',
+      'description_eq',
+      'description_contains',
+      'description_starts_with',
+      'description_ends_with',
+      'description_matches',
+      'entity_eq',
+      'date_before',
+      'date_after',
+    ];
+
     const types = getSupportedTypes();
-    expect(types).toContain('amount_gt');
-    expect(types).toContain('amount_gte');
-    expect(types).toContain('amount_lt');
-    expect(types).toContain('amount_lte');
-    expect(types).toContain('amount_eq');
-    expect(types).toContain('amount_range');
-    expect(types).toContain('description_eq');
-    expect(types).toContain('description_contains');
-    expect(types).toContain('description_starts_with');
-    expect(types).toContain('description_ends_with');
-    expect(types).toContain('description_matches');
-    expect(types).toContain('entity_eq');
-    expect(types).toContain('date_before');
-    expect(types).toContain('date_after');
-    expect(types.length).toBe(14);
+
+    expect([...types].sort()).toEqual([...expectedTypes].sort());
   });
 });

@@ -1,5 +1,6 @@
 import type { RuleCondition, Transaction, EvaluatedCondition, EntityResolution } from '../types';
 import type { RuleConditionType } from '../types';
+import { bankAccountScopeAllows } from '../bank-account-scope';
 import { UnknownConditionTypeError } from '../errors';
 import { amountEvaluators } from './amount';
 import { descriptionEvaluators } from './description';
@@ -14,6 +15,10 @@ export type EvaluatorFn = (
 ) => EvaluatedCondition;
 
 const evaluatorMap: Record<RuleConditionType, EvaluatorFn> = {
+  bank_account_eq: (condition, transaction) => {
+    const match = bankAccountScopeAllows([condition], transaction.bankAccountId);
+    return { type: condition.type, match, score: match ? 1 : 0, detail: match ? 'Source bank account matches' : 'Source bank account does not match' };
+  },
   ...amountEvaluators,
   ...descriptionEvaluators,
   ...dateEvaluators,

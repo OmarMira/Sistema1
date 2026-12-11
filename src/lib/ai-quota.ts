@@ -6,12 +6,15 @@
 //   - AI_DAILY_TOKEN_BUDGET is the daily per-company cap;
 //   - when the cap is unset the check fails OPEN (legacy installs keep working)
 //     and warns once per process so the exposure is visible in the logs.
+import { randomUUID } from 'node:crypto';
 import { AppError } from '@/lib/api-error';
 import { db } from '@/lib/db';
 import { logger } from '@/lib/logger';
 
 export const AI_DISABLED_CODE = 'AI_DISABLED';
 export const AI_BUDGET_EXCEEDED_CODE = 'AI_DAILY_BUDGET_EXCEEDED';
+
+export type AiCallReservation = { companyId: string; key: string | null; reserved: number; id: string; now: Date };
 
 /** SystemConfig key prefix; one row per company + day, JSON value `{ tokens }`. */
 const USAGE_KEY_PREFIX = 'ai.tokens';
@@ -56,16 +59,72 @@ export function extractTotalTokens(payload: unknown): number {
 }
 
 /** Tokens already spent today by this company (0 when unknown/unreadable). */
-export async function getDailyTokenUsage(companyId: string, now: Date = new Date()): Promise<number> {
+export async function getDailyTokenUsage(companyId: string, now: Date = new Date(), strict = false): Promise<number> {
   const row = await db.systemConfig.findUnique({ where: { key: aiTokenUsageKey(companyId, now) } });
   if (!row) return 0;
   try {
     const parsed = JSON.parse(row.value) as { tokens?: unknown };
     const tokens = Number(parsed?.tokens);
+    if (strict && (typeof parsed?.tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0)) throw new Error('Invalid usage record');
     return Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
   } catch {
+    if (strict) throw new Error('Invalid usage record');
     logger.warn('[AI QUOTA] Unreadable usage record — treating as zero', { companyId });
     return 0;
+  }
+}
+
+/** Reserve all remaining capacity until a response can be accounted for. */
+export async function reserveAiCall(companyId: string, now: Date = new Date()): Promise<AiCallReservation> {
+  if (!companyId.trim()) throw new AppError(403, 'Company context is required.', 'AI_COMPANY_SCOPE_REQUIRED');
+  if (isAiDisabled()) throw new AppError(503, 'AI features are disabled by the operator (AI_DISABLED).', AI_DISABLED_CODE);
+  const budget = getDailyTokenBudget();
+  if (budget === null) {
+    await assertAiCallAllowed(companyId, now, { failClosedOnStorageError: true });
+    return { companyId, key: null, reserved: 0, id: '', now };
+  }
+  const key = aiTokenUsageKey(companyId, now);
+  const id = randomUUID();
+  try {
+    return await db.$transaction(async (tx) => {
+      const lockKey = `ai-quota:${key}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey},0))`;
+      const row = await tx.systemConfig.findUnique({ where: { key } });
+      const value = row ? JSON.parse(row.value) : { tokens: 0 };
+      if (typeof value?.tokens !== 'number' || !Number.isSafeInteger(value.tokens) || value.tokens < 0) throw new Error('Invalid usage record');
+      if (value.tokens >= budget) throw new AppError(429, 'AI daily token budget exhausted for this company.', AI_BUDGET_EXCEEDED_CODE);
+      const reserved = budget - value.tokens;
+      const serialized = JSON.stringify({ tokens: budget, updatedAt: now.toISOString(), reservation: { id, reserved } });
+      await tx.systemConfig.upsert({ where: { key }, update: { value: serialized }, create: { key, value: serialized } });
+      return { companyId, key, reserved, id, now };
+    });
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(503, 'AI usage could not be verified.', 'AI_QUOTA_UNAVAILABLE');
+  }
+}
+
+/** Settle only a verified reservation; unknown usage deliberately keeps it. */
+export async function settleAiCall(reservation: AiCallReservation, tokens: number): Promise<void> {
+  if (reservation.key === null) return recordAiTokenUsage(reservation.companyId, tokens, reservation.now);
+  if (!Number.isSafeInteger(tokens) || tokens <= 0) return;
+  const key = reservation.key;
+  try {
+    await db.$transaction(async (tx) => {
+      const lockKey = `ai-quota:${key}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey},0))`;
+      const row = await tx.systemConfig.findUnique({ where: { key } });
+      const value = row ? JSON.parse(row.value) : null;
+      if (!value || value.reservation?.id !== reservation.id || value.reservation?.reserved !== reservation.reserved || !Number.isSafeInteger(value.tokens) || value.tokens < reservation.reserved) {
+        throw new Error('Reservation is unavailable or invalid');
+      }
+      const settled = value.tokens - reservation.reserved + tokens;
+      if (!Number.isSafeInteger(settled)) throw new Error('Invalid settled usage');
+      const serialized = JSON.stringify({ tokens: settled, updatedAt: new Date().toISOString() });
+      await tx.systemConfig.upsert({ where: { key }, update: { value: serialized }, create: { key, value: serialized } });
+    });
+  } catch {
+    throw new AppError(503, 'AI usage could not be verified.', 'AI_QUOTA_UNAVAILABLE');
   }
 }
 
@@ -86,18 +145,23 @@ export async function recordAiTokenUsage(
 
   try {
     await db.$transaction(async (tx) => {
+      // Serialize read-modify-write across application instances for this company/day.
+      const lockKey = `ai-quota:${key}`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey},0))`;
       const existing = await tx.systemConfig.findUnique({ where: { key } });
       let current = 0;
+      let reservation: unknown;
       if (existing) {
         try {
-          const parsed = JSON.parse(existing.value) as { tokens?: unknown };
+          const parsed = JSON.parse(existing.value) as { tokens?: unknown; reservation?: unknown };
           const value = Number(parsed?.tokens);
           current = Number.isFinite(value) && value > 0 ? value : 0;
+          reservation = parsed?.reservation;
         } catch {
           current = 0;
         }
       }
-      const value = JSON.stringify({ tokens: current + delta, updatedAt: now.toISOString() });
+      const value = JSON.stringify({ tokens: current + delta, updatedAt: now.toISOString(), ...(reservation !== undefined ? { reservation } : {}) });
       await tx.systemConfig.upsert({
         where: { key },
         update: { value },
@@ -121,7 +185,11 @@ export async function recordAiTokenUsage(
  * one warning per process — when no budget is configured, and also when the
  * usage record cannot be read, so telemetry problems never block accounting.
  */
-export async function assertAiCallAllowed(companyId: string, now: Date = new Date()): Promise<void> {
+export async function assertAiCallAllowed(
+  companyId: string,
+  now: Date = new Date(),
+  options?: { failClosedOnStorageError?: boolean },
+): Promise<void> {
   if (isAiDisabled()) {
     throw new AppError(
       503,
@@ -143,8 +211,11 @@ export async function assertAiCallAllowed(companyId: string, now: Date = new Dat
 
   let used: number;
   try {
-    used = await getDailyTokenUsage(companyId, now);
+    used = await getDailyTokenUsage(companyId, now, options?.failClosedOnStorageError);
   } catch (error) {
+    if (options?.failClosedOnStorageError) {
+      throw new AppError(503, 'AI usage could not be verified.', 'AI_QUOTA_UNAVAILABLE');
+    }
     logger.warn('[AI QUOTA] Usage lookup failed — allowing the AI call (fail-open)', {
       companyId,
       error: error instanceof Error ? error.message : String(error),

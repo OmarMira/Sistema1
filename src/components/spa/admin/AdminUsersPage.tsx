@@ -20,6 +20,8 @@ import {
   Save,
   Phone,
   MapPin,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -120,6 +122,10 @@ export default function AdminUsersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmation, setShowConfirmation] = useState(false);
+  const [passwordMismatch, setPasswordMismatch] = useState(false);
 
   // Delete modal state
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
@@ -170,6 +176,10 @@ export default function AdminUsersPage() {
   }, [loadUsers]);
 
   const handleOpenCreate = () => {
+    setConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmation(false);
+    setPasswordMismatch(false);
     setEditingUser(null);
     setFormData({
       email: '',
@@ -191,6 +201,10 @@ export default function AdminUsersPage() {
   };
 
   const handleOpenEdit = (user: User) => {
+    setConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmation(false);
+    setPasswordMismatch(false);
     setEditingUser(user);
     setFormData({
       email: user.email,
@@ -214,6 +228,10 @@ export default function AdminUsersPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.email || !formData.firstName || !formData.lastName) return;
+    if (formData.password !== confirmPassword) {
+      setPasswordMismatch(true);
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -249,6 +267,13 @@ export default function AdminUsersPage() {
       });
 
       if (res.ok) {
+        if (editingUser && formData.password && editingUser.id === useAuthStore.getState().user?.id) {
+          const auth = useAuthStore.getState();
+          auth.logout();
+          useAuthStore.setState({ passwordChangeNotice: true });
+          auth.setCurrentView('login');
+          return;
+        }
         setModalOpen(false);
         loadUsers();
       } else {
@@ -307,14 +332,14 @@ export default function AdminUsersPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between p-6 bg-card text-card-foreground rounded-2xl border shadow-sm">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight text-foreground flex items-center gap-3">
-            <Users className="size-8 text-indigo-600 animate-pulse" />
+            <Users className="size-8 text-primary-text animate-pulse" />
             {t('adminUsers.title')}
           </h1>
           <p className="text-sm text-muted-foreground mt-1">{t('adminUsers.subtitle')}</p>
         </div>
         <Button
           onClick={handleOpenCreate}
-          className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-lg shadow-indigo-500/20 transition-all gap-2 self-start sm:self-center"
+          className="bg-primary hover:bg-primary/90 text-white font-semibold shadow-lg shadow-indigo-500/20 transition-all gap-2 self-start sm:self-center"
         >
           <UserPlus className="size-5" />
           {t('adminUsers.createBtn')}
@@ -328,14 +353,14 @@ export default function AdminUsersPage() {
           placeholder={t('adminUsers.searchPlaceholder')}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          className="pl-11 rounded-xl bg-card border-input text-foreground placeholder-muted-foreground focus:ring-2 focus:ring-indigo-500"
+          className="pl-11 rounded-xl bg-card border-input text-foreground placeholder-muted-foreground focus:ring-2 focus:ring-ring"
         />
       </div>
 
       {/* Users Grid */}
       {loading ? (
         <div className="flex flex-col items-center justify-center py-20 gap-4">
-          <Loader2 className="size-10 text-indigo-500 animate-spin" />
+          <Loader2 className="size-10 text-primary-text animate-spin" />
           <p className="text-muted-foreground text-sm">{t('adminUsers.loading')}</p>
         </div>
       ) : filteredUsers.length > 0 ? (
@@ -352,12 +377,12 @@ export default function AdminUsersPage() {
                 initial={{ opacity: 0, scale: 0.95 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
-                className="group relative bg-card text-card-foreground rounded-2xl border hover:border-indigo-500/30 hover:shadow-lg shadow-sm transition-all duration-300 overflow-hidden flex flex-col justify-between"
+                className="group relative bg-card text-card-foreground rounded-2xl border hover:border-primary/40 hover:shadow-lg shadow-sm transition-all duration-300 overflow-hidden flex flex-col justify-between"
               >
                 <div className="p-6 space-y-4">
                   <div className="flex items-start justify-between">
                     <div className="flex items-center gap-3">
-                      <div className="size-11 rounded-xl bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400 font-extrabold text-sm border border-indigo-500/10 overflow-hidden shrink-0">
+                      <div className="size-11 rounded-xl bg-primary/10 flex items-center justify-center text-primary-text font-extrabold text-sm border border-primary/10 overflow-hidden shrink-0">
                         {u.avatar ? (
                           <img src={u.avatar} alt="Avatar" className="size-full object-cover" />
                         ) : (
@@ -365,14 +390,14 @@ export default function AdminUsersPage() {
                         )}
                       </div>
                       <div>
-                        <h3 className="font-bold text-lg text-foreground group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors leading-snug">
+                        <h3 className="font-bold text-lg text-foreground group-hover:text-primary-text transition-colors leading-snug">
                           {u.firstName} {u.lastName}
                         </h3>
                         <Badge
                           className={
                             u.role === 'super_admin'
-                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/20 mt-1'
-                              : 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-400 border border-indigo-500/20 mt-1'
+                              ? 'bg-warning/15 text-warning border border-warning/20 mt-1'
+                              : 'bg-primary/15 text-primary-text border border-primary/20 mt-1'
                           }
                         >
                           {u.role === 'super_admin' ? t('adminUsers.roleSuperAdmin') : u.role === 'user' ? t('adminUsers.roleUser') : u.role}
@@ -382,7 +407,7 @@ export default function AdminUsersPage() {
                     <Badge
                       className={
                         u.isActive
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
+                          ? 'bg-success/15 text-success-text border-success/20'
                           : 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/20'
                       }
                     >
@@ -426,7 +451,7 @@ export default function AdminUsersPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-9 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded-lg transition-colors"
+                      className="size-9 text-muted-foreground hover:text-primary-text hover:bg-primary/15 rounded-lg transition-colors"
                       onClick={() => handleOpenEdit(u)}
                       title="Editar"
                     >
@@ -435,7 +460,7 @@ export default function AdminUsersPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="size-9 text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
+                      className="size-9 text-muted-foreground hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
                       onClick={() => {
                         setDeleteFailure(null);
                         setDeleteTarget(u);
@@ -451,32 +476,32 @@ export default function AdminUsersPage() {
           </AnimatePresence>
         </motion.div>
       ) : (
-        <div className="flex flex-col items-center justify-center py-20 bg-slate-900/20 rounded-2xl border border-white/5">
-          <Users className="size-16 text-slate-600 mb-4" />
-          <p className="text-slate-400">{t('adminUsers.noUsers')}</p>
+        <div className="flex flex-col items-center justify-center py-20 bg-muted/40 rounded-2xl border border-white/5">
+          <Users className="size-16 text-muted-foreground mb-4" />
+          <p className="text-muted-foreground">{t('adminUsers.noUsers')}</p>
         </div>
       )}
 
       {/* Creation/Editing Modal */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-        <DialogContent className="bg-slate-900 text-white border border-white/10 rounded-2xl max-w-xl shadow-2xl overflow-y-auto max-h-[90vh]">
+        <DialogContent className="bg-inverse text-inverse-foreground border border-inverse-border rounded-2xl max-w-xl shadow-2xl overflow-y-auto max-h-[90vh]">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-indigo-400">
+            <DialogTitle className="text-xl font-bold flex items-center gap-2 text-inverse-foreground">
               <UserPlus className="size-6" />
               {editingUser ? t('adminUsers.editTitle') : t('adminUsers.newTitle')}
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-4 py-2">
             {/* Avatar upload */}
-            <div className="flex flex-col items-center justify-center gap-2 py-3 border border-dashed border-white/10 rounded-xl bg-slate-950/20">
-              <Label className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            <div className="flex flex-col items-center justify-center gap-2 py-3 border border-dashed border-inverse-border rounded-xl bg-black/20">
+              <Label className="text-xs font-semibold uppercase tracking-wider text-inverse-muted-foreground">
                 Foto de Perfil
               </Label>
-              <div className="relative group size-20 rounded-full overflow-hidden border border-white/10 bg-slate-950 flex items-center justify-center shadow-sm">
+              <div className="relative group size-20 rounded-full overflow-hidden border border-inverse-border bg-inverse flex items-center justify-center shadow-sm">
                 {avatarPreview ? (
                   <img src={avatarPreview} alt="Avatar" className="size-full object-cover" />
                 ) : (
-                  <Users className="size-10 text-slate-600" />
+                  <Users className="size-10 text-inverse-muted-foreground" />
                 )}
                 <label className="absolute inset-0 flex items-center justify-center bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer text-white text-xs font-semibold">
                   Cambiar
@@ -512,12 +537,12 @@ export default function AdminUsersPage() {
                   Eliminar foto
                 </Button>
               )}
-              <p className="text-[10px] text-slate-500">Formatos: PNG, JPG, SVG. Máximo 1MB.</p>
+              <p className="text-[10px] text-inverse-muted-foreground">Formatos: PNG, JPG, SVG. Máximo 1MB.</p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   {t('adminUsers.labelFirstName')}
                 </Label>
                 <Input
@@ -525,11 +550,11 @@ export default function AdminUsersPage() {
                   value={formData.firstName}
                   onChange={(e) => setFormData({ ...formData, firstName: e.target.value })}
                   placeholder={t('adminUsers.placeholderFirstName')}
-                  className="bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                  className="bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   {t('adminUsers.labelLastName')}
                 </Label>
                 <Input
@@ -537,11 +562,11 @@ export default function AdminUsersPage() {
                   value={formData.lastName}
                   onChange={(e) => setFormData({ ...formData, lastName: e.target.value })}
                   placeholder={t('adminUsers.placeholderLastName')}
-                  className="bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                  className="bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring"
                 />
               </div>
               <div className="space-y-1.5 md:col-span-2">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   {t('adminUsers.labelEmail')}
                 </Label>
                 <Input
@@ -550,34 +575,54 @@ export default function AdminUsersPage() {
                   value={formData.email}
                   onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                   placeholder={t('adminUsers.placeholderEmail')}
-                  className="bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                  className="bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
-                  {t('adminUsers.labelPassword')} {editingUser && t('adminUsers.passwordHint')}
+                <Label htmlFor="admin-user-password" className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
+                  {t('adminUsers.labelPassword')}
                 </Label>
                 <div className="relative">
-                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-slate-500" />
+                  <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-inverse-muted-foreground" />
                   <Input
-                    type="password"
+                    id="admin-user-password"
+                    type={showPassword ? 'text' : 'password'}
                     required={!editingUser}
                     value={formData.password}
-                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                    onChange={(e) => { setFormData({ ...formData, password: e.target.value }); setPasswordMismatch(false); }}
                     placeholder={editingUser ? '••••••••' : t('adminUsers.placeholderPassword')}
-                    className="pl-11 bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                    className="pl-11 pr-11 bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring"
                   />
+                  <button type="button" aria-label={t(showPassword ? 'adminUsers.hidePassword' : 'adminUsers.showPassword')} aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)} className="absolute right-1 top-1/2 -translate-y-1/2 flex size-9 items-center justify-center rounded-md text-inverse-muted-foreground hover:text-inverse-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+                    {showPassword ? <EyeOff aria-hidden="true" size={18} /> : <Eye aria-hidden="true" size={18} />}
+                  </button>
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label htmlFor="admin-user-confirm-password" className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
+                  {t('adminUsers.confirmPassword')}
+                </Label>
+                <div className="relative">
+                  <Input id="admin-user-confirm-password" type={showConfirmation ? 'text' : 'password'} value={confirmPassword} onChange={(e) => { setConfirmPassword(e.target.value); setPasswordMismatch(false); }} aria-invalid={passwordMismatch} aria-describedby={passwordMismatch ? 'admin-user-password-error' : undefined} autoComplete="new-password" className="pr-11 bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring" />
+                  <button type="button" aria-label={t(showConfirmation ? 'adminUsers.hideConfirmation' : 'adminUsers.showConfirmation')} aria-pressed={showConfirmation} onClick={() => setShowConfirmation(!showConfirmation)} className="absolute right-1 top-1/2 -translate-y-1/2 flex size-9 items-center justify-center rounded-md text-inverse-muted-foreground hover:text-inverse-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring">
+                    {showConfirmation ? <EyeOff aria-hidden="true" size={18} /> : <Eye aria-hidden="true" size={18} />}
+                  </button>
+                </div>
+                {passwordMismatch && <p id="admin-user-password-error" role="alert" className="text-sm text-rose-400">{t('adminUsers.passwordMismatch')}</p>}
+              </div>
+              {editingUser && <p className="text-xs text-inverse-muted-foreground md:col-span-2">{t('adminUsers.passwordHint')}</p>}
+              {editingUser && editingUser.id === useAuthStore.getState().user?.id && formData.password && (
+                <p role="status" className="rounded-lg border border-warning/40 bg-warning/15 px-3 py-2 text-sm text-warning md:col-span-2">{t('adminUsers.passwordChangeWarning')}</p>
+              )}
+              <div className="space-y-1.5">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   {t('adminUsers.labelRole')}
                 </Label>
                 <select
                   required
                   value={formData.role}
                   onChange={(e) => setFormData({ ...formData, role: e.target.value })}
-                  className="block w-full rounded-xl border border-white/10 bg-slate-950 text-white px-4 py-2 text-sm focus:ring-indigo-500 outline-none h-[38px]"
+                  className="block w-full rounded-xl border border-inverse-border bg-inverse text-inverse-foreground px-4 py-2 text-sm focus:ring-ring outline-none h-[38px]"
                 >
                   <option value="user">{t('adminUsers.roleUser')}</option>
                   <option value="super_admin">{t('adminUsers.roleSuperAdmin')}</option>
@@ -586,20 +631,20 @@ export default function AdminUsersPage() {
 
               {/* Teléfono */}
               <div className="space-y-1.5 md:col-span-2">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   Teléfono
                 </Label>
                 <Input
                   value={formData.phone}
                   onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                   placeholder="+1 555-0199"
-                  className="bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                  className="bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring"
                 />
               </div>
 
               {/* Autocomplete de dirección en EE.UU. */}
               <div className="space-y-1.5 md:col-span-2">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   Dirección (Calle y Número)
                 </Label>
                 <AddressAutocomplete
@@ -632,35 +677,35 @@ export default function AdminUsersPage() {
                 />
               </div>
               <div className="space-y-1.5 md:col-span-2">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   Suite / Oficina / Unidad (Opcional)
                 </Label>
                 <Input
                   value={formData.streetLine2}
                   onChange={(e) => setFormData({ ...formData, streetLine2: e.target.value })}
                   placeholder="Apt 2B"
-                  className="bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                  className="bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   Ciudad / Localidad
                 </Label>
                 <Input
                   value={formData.city}
                   onChange={(e) => setFormData({ ...formData, city: e.target.value })}
                   placeholder="Miami"
-                  className="bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                  className="bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   Estado
                 </Label>
                 <select
                   value={formData.state}
                   onChange={(e) => setFormData({ ...formData, state: e.target.value })}
-                  className="flex h-9 w-full rounded-xl border border-white/10 bg-slate-950 text-white px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                  className="flex h-9 w-full rounded-xl border border-inverse-border bg-inverse text-inverse-foreground px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <option value="">Seleccione Estado</option>
                   {US_STATES.map((st) => (
@@ -671,14 +716,14 @@ export default function AdminUsersPage() {
                 </select>
               </div>
               <div className="space-y-1.5 md:col-span-2">
-                <Label className="text-slate-400 text-xs font-semibold uppercase tracking-wider">
+                <Label className="text-inverse-muted-foreground text-xs font-semibold uppercase tracking-wider">
                   Código Postal (ZIP Code)
                 </Label>
                 <Input
                   value={formData.zipCode}
                   onChange={(e) => setFormData({ ...formData, zipCode: e.target.value })}
                   placeholder="33101"
-                  className="bg-slate-950 border-white/10 text-white rounded-xl focus:ring-indigo-500"
+                  className="bg-inverse border-inverse-border text-inverse-foreground rounded-xl focus:ring-ring"
                 />
               </div>
             </div>
@@ -690,11 +735,11 @@ export default function AdminUsersPage() {
                   id="isActiveUserCheck"
                   checked={formData.isActive}
                   onChange={(e) => setFormData({ ...formData, isActive: e.target.checked })}
-                  className="size-4 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                  className="size-4 rounded border-inverse-border bg-inverse text-primary focus:ring-ring cursor-pointer"
                 />
                 <Label
                   htmlFor="isActiveUserCheck"
-                  className="text-slate-300 text-sm font-semibold select-none cursor-pointer"
+                  className="text-inverse-foreground text-sm font-semibold select-none cursor-pointer"
                 >
                   {t('adminUsers.labelActive')}
                 </Label>
@@ -705,14 +750,14 @@ export default function AdminUsersPage() {
                 type="button"
                 variant="ghost"
                 onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-white rounded-xl"
+                className="text-inverse-muted-foreground hover:text-inverse-foreground rounded-xl"
               >
                 {t('adminUsers.cancelBtn')}
               </Button>
               <Button
                 type="submit"
                 disabled={submitting}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl shadow-lg shadow-indigo-500/20"
+                className="bg-primary hover:bg-primary/90 text-white font-semibold rounded-xl shadow-lg shadow-indigo-500/20"
               >
                 {submitting ? t('adminUsers.savingBtn') : t('adminUsers.saveBtn')}
               </Button>
@@ -723,7 +768,7 @@ export default function AdminUsersPage() {
 
       {/* A refused deletion becomes an informational state, not another confirmation. */}
       <Dialog open={!!deleteTarget} onOpenChange={closeDeleteDialog}>
-        <DialogContent className="bg-slate-900 text-white border border-white/10 rounded-2xl max-w-md shadow-2xl">
+        <DialogContent className="bg-inverse text-inverse-foreground border border-inverse-border rounded-2xl max-w-md shadow-2xl">
           <DialogHeader>
             <DialogTitle className="text-xl font-bold flex items-center gap-2 text-rose-500">
               <ShieldAlert className="size-6 text-rose-500" />
@@ -732,7 +777,7 @@ export default function AdminUsersPage() {
                 : deleteFailure ? 'adminUsers.deleteFailedTitle' : 'adminUsers.deleteTitle')}
             </DialogTitle>
           </DialogHeader>
-          <DialogDescription className="py-2 text-sm text-slate-300">
+          <DialogDescription className="py-2 text-sm text-inverse-foreground">
             {deleteFailure ? (
               <>
                 {t(deleteFailure === 'last-superadmin' ? 'adminUsers.lastSuperAdminMessage' : 'adminUsers.deleteFailedMessage')}
@@ -759,7 +804,7 @@ export default function AdminUsersPage() {
                   variant="ghost"
                   disabled={deleting}
                   onClick={closeDeleteDialog}
-                  className="text-slate-400 hover:text-white rounded-xl"
+                  className="text-inverse-muted-foreground hover:text-inverse-foreground rounded-xl"
                 >
                   {t('adminUsers.cancelBtn')}
                 </Button>

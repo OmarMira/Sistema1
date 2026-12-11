@@ -72,6 +72,11 @@ export class MemoryService {
   }
 
   /** C2 — Retrieve by exact content within a company */
+  async getExactContentByType(companyId: string, type: string, content: string) {
+    assertCompanyId(companyId);
+    return this.repo.findByExactContentByType(companyId, type, content);
+  }
+
   async getExactContent(companyId: string, content: string) {
     assertCompanyId(companyId);
     return this.repo.findByExactContent(companyId, content);

@@ -148,7 +148,7 @@ describe('resolveApplyAllRule', () => {
       expect(mockEvaluateWinningRule.fn).toHaveBeenCalledTimes(1);
       const callArgs = mockEvaluateWinningRule.fn.mock.calls[0];
       expect(callArgs[0]).toHaveLength(2); // both rules matched
-      expect(callArgs[1]).toEqual({ description: TX_DATA.description, amount: TX_DATA.amount });
+      expect(callArgs[1]).toEqual({ description: TX_DATA.description, amount: TX_DATA.amount, bankAccountId: TX_DATA.bankAccountId });
       expect(callArgs[2]).toBe(COMPANY_ID);
       expect(callArgs[3]).toEqual(LEGACY_CTX.rolePriorities);
       expect(callArgs[4]).toEqual(LEGACY_CTX.entityContexts);

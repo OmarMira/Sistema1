@@ -45,8 +45,8 @@ export function ImportResultDialog({
       <DialogContent className="sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 leading-normal">
-            <div className="flex size-8 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/40">
-              <CheckCircle2 className="size-5 text-emerald-600 dark:text-emerald-400" />
+            <div className="flex size-8 items-center justify-center rounded-full bg-success/15">
+              <CheckCircle2 className="size-5 text-success-text" />
             </div>
             {t('banks.importSuccess')}
           </DialogTitle>
@@ -55,10 +55,15 @@ export function ImportResultDialog({
 
         {result && (
           <div className="space-y-4 py-2">
+            {result.suspiciousInstruction && (
+              <div role="alert" className="rounded-lg border border-warning/40 bg-warning/15 p-3 text-sm text-warning">
+                {t('importPage.suspiciousStatementWarning')}
+              </div>
+            )}
             {/* Summary cards */}
             <div className="grid grid-cols-2 gap-3">
               <div className="rounded-lg border p-3 text-center">
-                <p className="text-2xl font-bold font-mono text-teal-600 dark:text-teal-400">
+                <p className="text-2xl font-bold font-mono text-primary-text">
                   {result.transactionCount}
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
@@ -66,7 +71,7 @@ export function ImportResultDialog({
                 </p>
               </div>
               <div className="rounded-lg border p-3 text-center">
-                <p className="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                <p className="text-2xl font-bold font-mono text-success-text">
                   {result.transactionCount > 0
                     ? Math.round(
                         (result.autoCategorizedCount / result.transactionCount) * 100,
@@ -93,25 +98,25 @@ export function ImportResultDialog({
                 </span>
               </div>
               {result.newAccountCreated && (
-                <div className="flex items-center gap-2 rounded-md bg-teal-50 dark:bg-teal-950/30 p-2 text-sm">
-                  <Landmark className="size-4 text-teal-600 dark:text-teal-400" />
-                  <span className="text-teal-700 dark:text-teal-300">
+                <div className="flex items-center gap-2 rounded-md bg-primary/15 p-2 text-sm">
+                  <Landmark className="size-4 text-primary-text" />
+                  <span className="text-primary-text">
                     {t('banks.newAccountCreated')}
                   </span>
                 </div>
               )}
               {result.duplicatesSkipped > 0 && (
-                <div className="flex items-center gap-2 rounded-md bg-amber-50 dark:bg-amber-950/30 p-2 text-sm">
-                  <AlertCircle className="size-4 text-amber-600 dark:text-amber-400" />
-                  <span className="text-amber-700 dark:text-amber-300">
+                <div className="flex items-center gap-2 rounded-md bg-warning/15 p-2 text-sm">
+                  <AlertCircle className="size-4 text-warning" />
+                  <span className="text-warning">
                     {result.duplicatesSkipped} {t('reconciliation.duplicatesSkipped')}
                   </span>
                 </div>
               )}
               {result.skippedNote && (
-                <div className="flex items-center gap-2 rounded-md bg-blue-50 dark:bg-blue-950/30 p-2 text-sm">
-                  <AlertCircle className="size-4 text-blue-600 dark:text-blue-400" />
-                  <span className="text-blue-700 dark:text-blue-300">
+                <div className="flex items-center gap-2 rounded-md bg-primary/15 p-2 text-sm">
+                  <AlertCircle className="size-4 text-primary-text" />
+                  <span className="text-primary-text">
                     {result.skippedNote}
                   </span>
                 </div>
@@ -126,7 +131,7 @@ export function ImportResultDialog({
                 </p>
                 <div className="h-2 rounded-full bg-muted overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                    className="h-full rounded-full bg-success transition-all duration-500"
                     style={{
                       width: `${
                         result.transactionCount > 0
@@ -138,7 +143,7 @@ export function ImportResultDialog({
                 </div>
                 {result.autoCategorizedCount < result.transactionCount && (
                   <div className="space-y-2">
-                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                    <p className="text-xs text-warning">
                       {result.transactionCount - result.autoCategorizedCount}{' '}
                       {t('banks.transactions').toLowerCase()} {t('banks.uncategorizedNote')}
                     </p>

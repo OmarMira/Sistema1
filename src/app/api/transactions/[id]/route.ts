@@ -6,7 +6,10 @@ import { requireCompanyContext } from '@/lib/context-storage';
 import { requireCompanyRole } from '@/lib/rbac';
 import { resolveEntity } from '@/memory/entity-resolution';
 import { EntityTypeValues, type EntityType } from '@/internal/company-knowledge/entity/types';
-import { reclassifyTransaction } from '@/lib/services/transaction-reclassification.service';
+import {
+  reclassifyTransaction,
+  TREATMENT_LEARNING_REQUIRES_SERVER_AUTHORIZATION,
+} from '@/lib/services/transaction-reclassification.service';
 import {
   type CorrectionSource,
 } from '@/memory/classification-knowledge';
@@ -35,13 +38,14 @@ export const PATCH = apiHandler(async (request: NextRequest, context: RouteConte
   const { id } = await context.params;
 
   const body = await request.json();
-  const { glAccountId, confirmedEntity, source } = body as {
+  const { glAccountId, confirmedEntity, source, confirmTreatmentForEntity } = body as {
     glAccountId: string;
     confirmedEntity?: {
       canonicalName: string;
       entityType: EntityType;
     };
     source?: CorrectionSource;
+    confirmTreatmentForEntity?: unknown;
   };
 
   if (!glAccountId) {
@@ -60,6 +64,27 @@ export const PATCH = apiHandler(async (request: NextRequest, context: RouteConte
       { error: `source must be one of: ${CORRECTION_SOURCES.join(', ')}` },
       { status: 400 },
     );
+  }
+
+  // BR-04 part 3 — implicit learning separation. An explicit, DEDICATED
+  // learning authorization is not available in this intervention: nothing yet
+  // validates a human decision server-side (confirm-meaning is deferred). A
+  // request that declares it is therefore REJECTED before any side effect —
+  // never silently ignored, never read as a permission flag. `source` and
+  // `confirmedEntity` are not that authorization either.
+  if (confirmTreatmentForEntity !== undefined) {
+    if (typeof confirmTreatmentForEntity !== 'boolean') {
+      return NextResponse.json(
+        { error: 'confirmTreatmentForEntity must be a boolean' },
+        { status: 400 },
+      );
+    }
+    if (confirmTreatmentForEntity === true) {
+      return NextResponse.json(
+        { error: TREATMENT_LEARNING_REQUIRES_SERVER_AUTHORIZATION },
+        { status: 400 },
+      );
+    }
   }
 
   // Validate confirmedEntity BEFORE any side effect. When present it must be
@@ -86,15 +111,31 @@ export const PATCH = apiHandler(async (request: NextRequest, context: RouteConte
     }
   }
 
+  // G1 (BR-04 risk item 3) — the body's `source` is NOT evidence of human
+  // authority. Authority for a human-confirmed treatment is read at the domain
+  // entry point from the authenticated session context; a request body can
+  // never grant it. This boundary therefore honours only the DOWNGRADE
+  // (`import_correction`) and resolves every other accepted value — including
+  // an explicit 'user_correction' claim — to the same non-authoritative
+  // default the domain already applies when the field is absent. The observable
+  // HTTP contract of every existing caller is unchanged.
+  const declaredSource: CorrectionSource =
+    source === 'import_correction' ? 'import_correction' : 'user_correction';
+
   // Domain operation: single certified authority (accounting + learning).
   // Domain results map 1:1 onto the pre-extraction HTTP contract.
+  //
+  // BR-04 part 3 — `learnTreatment` is DEFAULT FALSE in this integration: this
+  // boundary corrects ONE transaction and never authorizes reusable entity
+  // knowledge. Declaring `true` is refused above, so no request can open the
+  // learning phase through this route.
   const outcome = await reclassifyTransaction({
     companyId,
     transactionId: id,
     glAccountId,
     confirmedEntity,
-    // Absent → omitted here so the authority's own default applies.
-    ...(source !== undefined ? { source } : {}),
+    source: declaredSource,
+    learnTreatment: false,
   });
 
   if (outcome.status === 'TRANSACTION_NOT_FOUND') {

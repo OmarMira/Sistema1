@@ -42,8 +42,8 @@ export default function NewEntityPage() {
     return (
       <div className="p-6 max-w-2xl">
         <h1 className="text-2xl font-bold mb-4">Proposal Created</h1>
-        <p className="text-green-600">Your entity proposal has been submitted for approval.</p>
-        <a href="/company-knowledge" className="mt-4 inline-block text-blue-600 underline">Back to entities</a>
+        <p className="text-success-text">Your entity proposal has been submitted for approval.</p>
+        <a href="/company-knowledge" className="mt-4 inline-block text-primary-text underline">Back to entities</a>
       </div>
     );
   }
@@ -74,7 +74,7 @@ export default function NewEntityPage() {
             {RelationshipValues.map(r => <option key={r} value={r}>{r}</option>)}
           </select>
         </div>
-        <button type="submit" disabled={status === 'loading'} className="px-4 py-2 bg-blue-600 text-white rounded disabled:opacity-50">
+        <button type="submit" disabled={status === 'loading'} className="px-4 py-2 bg-primary hover:bg-primary/90 text-white rounded disabled:opacity-50">
           {status === 'loading' ? 'Sending...' : 'Propose'}
         </button>
       </form>

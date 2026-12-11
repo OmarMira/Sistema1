@@ -22,8 +22,10 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 15000,
     // Never pick up stale compiled copies of tests inside build output,
-    // frozen review candidate views or other internal directories.
+    // frozen review candidate snapshots (`.gentle-verification/`) or other
+    // internal directories.
     exclude: ['**/node_modules/**', '**/.next/**', '**/dist/**', '**/.git/**', '**/.worktrees/**',
+      '**/.gentle-verification/**',
       'tests/installer/*.test.cjs', 'design/**',
       // Dedicated harnesses with their own config: they refuse to run unless the
       // disposable database is named exactly `accountexpress_bootstraptest`, and

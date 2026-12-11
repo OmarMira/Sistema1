@@ -1,118 +1,83 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  AI_CONFIG,
-  AiProviderReconfigurationError,
-  isCanonicalAiBaseUrl,
-  resolveProviderBaseUrl,
-  resolveProviderDefaultModel,
-} from '@/lib/constants/ai-config';
+import { AI_CONFIG, AiProviderReconfigurationError, isCanonicalAiBaseUrl, resolveProviderBaseUrl, resolveProviderDefaultModel } from '@/lib/constants/ai-config';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireCurrentUserId } from '@/lib/context-storage';
 import { requireGlobalAdminRole } from '@/lib/rbac';
 import { safeFetch } from '@/lib/security/safe-fetch';
-import { isMaskedKeyPayload } from '@/lib/ai-config';
+import { getAiConfig, isMaskedKeyPayload } from '@/lib/ai-config';
+import { prepareAiRequestBody } from '@/lib/ai-provider-request';
+
+const failure = (status: number, code: string, error: string) =>
+  NextResponse.json({ success: false, code, error }, { status });
 
 export const POST = apiHandler(
-  async (request: NextRequest, context: RouteContext) => {
+  async (request: NextRequest, _context: RouteContext) => {
     const userId = requireCurrentUserId();
     await requireGlobalAdminRole(userId);
-
     try {
-      const { apiKey, model, baseUrl, providerId } = await request.json();
-      if (!apiKey) {
-        return NextResponse.json({ error: 'La clave no puede estar vacía' }, { status: 400 });
-      }
-
-      // A masked placeholder (what GET /api/config/ai returns for a stored key) is
-      // not a key. Verifying it would produce a false "valid" answer, and a 429
-      // rate-limit response would come back as success-with-warning, authorizing
-      // the client to overwrite the real stored key with the placeholder.
-      if (isMaskedKeyPayload(apiKey)) {
-        return NextResponse.json(
-          {
-            error: 'La clave enviada es el valor enmascarado. Ingresá tu clave de API completa.',
-            code: 'AI_API_KEY_MASKED',
-          },
-          { status: 400 },
-        );
-      }
-
-      // Fail closed: a baseUrl supplied by the client must be canonical.
-      // An arbitrary baseUrl can never become the network destination.
+      const { apiKey, model, baseUrl, providerId, useSavedKey } = await request.json();
       if (typeof baseUrl === 'string' && baseUrl.trim() && !isCanonicalAiBaseUrl(baseUrl.trim())) {
-        return NextResponse.json(
-          {
-            error: 'URL de IA no permitida. El servidor solo acepta los endpoints canónicos de los proveedores soportados.',
-            code: 'AI_PROVIDER_RECONFIGURATION_REQUIRED',
-          },
-          { status: 400 },
-        );
+        return failure(400, 'AI_PROVIDER_RECONFIGURATION_REQUIRED', 'URL de IA no permitida.');
       }
-
-      let baseUrlToUse: string;
-      if (typeof providerId === 'string' && providerId.trim()) {
-        try {
-          baseUrlToUse = resolveProviderBaseUrl(providerId.trim());
-        } catch (err) {
-          if (err instanceof AiProviderReconfigurationError) {
-            return NextResponse.json(
-              { error: 'Proveedor de IA no permitido. Seleccioná uno de los proveedores soportados.', code: err.code },
-              { status: 400 },
-            );
-          }
-          throw err;
+      const selectedProvider = typeof providerId === 'string' ? providerId.trim() : '';
+      const destination = selectedProvider ? resolveProviderBaseUrl(selectedProvider)
+        : (typeof baseUrl === 'string' && baseUrl.trim()) || AI_CONFIG.BASE_URL;
+      let key: string;
+      if (useSavedKey === true) {
+        if (apiKey !== undefined) return failure(400, 'AI_API_KEY_MASKED', 'Verificá la clave guardada sin enviar otra clave.');
+        let saved;
+        try { saved = await getAiConfig(); }
+        catch { return failure(400, 'AI_NOT_CONFIGURED', 'No hay una clave de API guardada para verificar.'); }
+        if (saved.baseUrl !== destination) {
+          return failure(400, 'AI_KEY_REQUIRED_FOR_PROVIDER_CHANGE', 'Ingresá la clave propia del nuevo proveedor.');
         }
-      } else if (typeof baseUrl === 'string' && baseUrl.trim()) {
-        baseUrlToUse = baseUrl.trim();
+        key = saved.apiKey;
       } else {
-        baseUrlToUse = AI_CONFIG.BASE_URL;
+        if (typeof apiKey !== 'string' || !apiKey.trim()) {
+          return failure(400, 'AI_NOT_CONFIGURED', 'Ingresá tu clave de API.');
+        }
+        if (isMaskedKeyPayload(apiKey)) {
+          return failure(400, 'AI_API_KEY_MASKED', 'Ingresá tu clave completa o verificá la clave guardada.');
+        }
+        key = apiKey.trim();
       }
-
-      const modelToVerify =
-        model ||
-        (typeof providerId === 'string' ? resolveProviderDefaultModel(providerId) : undefined) ||
-        AI_CONFIG.DEFAULT_MODEL;
-
-      const res = await safeFetch(`${baseUrlToUse}/chat/completions`, {
+      const selectedModel = typeof model === 'string' && model.trim() ? model.trim()
+        : resolveProviderDefaultModel(selectedProvider) || AI_CONFIG.DEFAULT_MODEL;
+      const response = await safeFetch(destination + '/chat/completions', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
-        },
-        body: JSON.stringify({
-          model: modelToVerify,
-          messages: [{ role: 'user', content: 'Responde solo con la palabra OK.' }],
-        }),
+        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json',
+          'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000' },
+        body: JSON.stringify(prepareAiRequestBody(destination, {
+          model: selectedModel, messages: [{ role: 'user', content: 'Responde solo con la palabra OK.' }], max_tokens: 128,
+        })),
+        signal: AbortSignal.timeout(15000),
       });
-
-      if (res.status === 429) {
-        return NextResponse.json({
-          success: true,
-          warning:
-            'API Key válida, pero el modelo gratuito está temporalmente saturado (Rate Limit). Podés guardar la configuración.',
-          model: modelToVerify,
-        });
+      if (!response.ok) {
+        const errors: Record<number, [number, string, string]> = {
+          400: [400, 'AI_REQUEST_REJECTED', 'El proveedor rechazó la solicitud. Revisá el modelo y sus parámetros.'],
+          401: [401, 'AI_AUTHENTICATION_FAILED', 'El proveedor no aceptó la clave de API.'],
+          402: [402, 'AI_CREDITS_REQUIRED', 'El proveedor requiere saldo o facturación habilitada.'],
+          403: [403, 'AI_PERMISSION_DENIED', 'La cuenta no tiene permisos para usar este modelo.'],
+          404: [404, 'AI_MODEL_NOT_FOUND', 'El modelo no está disponible. Revisá su identificador y acceso.'],
+          429: [429, 'AI_RATE_LIMITED', 'El proveedor alcanzó un límite de solicitudes o cuota. Reintentá más tarde.'],
+        };
+        const [status, code, message]: [number, string, string] = errors[response.status]
+          ?? [502, 'AI_PROVIDER_UNAVAILABLE', 'El proveedor no pudo responder. Reintentá más tarde.'];
+        return failure(status, code, message);
       }
-
-      if (res.ok) {
-        return NextResponse.json({ success: true });
+      const data = await response.json().catch(() => null);
+      const content = data?.choices?.[0]?.message?.content;
+      if (typeof content !== 'string' || !content.trim()) {
+        return failure(502, 'AI_EMPTY_RESPONSE', 'El proveedor no devolvió contenido utilizable. Probá otro modelo.');
       }
-
-      if (res.status === 401 || res.status === 403) {
-        return NextResponse.json({ error: 'API Key inválida o sin permisos.' }, { status: 401 });
-      }
-
-      const errorData = await res.json().catch(() => ({}));
-      return NextResponse.json(
-        { error: errorData.error?.message || 'Clave rechazada por OpenRouter' },
-        { status: 400 },
-      );
+      return NextResponse.json({ success: true, model: selectedModel });
     } catch (error) {
-      return NextResponse.json(
-        { error: 'No se pudo contactar al servidor de IA' },
-        { status: 500 },
-      );
+      if (error instanceof AiProviderReconfigurationError) {
+        return failure(400, error.code, 'Elegí uno de los proveedores soportados.');
+      }
+      const timeout = error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name);
+      return failure(timeout ? 504 : 502, timeout ? 'AI_TIMEOUT' : 'AI_CONNECTION_FAILED',
+        timeout ? 'El proveedor tardó demasiado en responder.' : 'No se pudo conectar con el proveedor de IA.');
     }
   },
   { requireMembership: false },

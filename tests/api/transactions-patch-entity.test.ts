@@ -1,13 +1,19 @@
-// BLOQUE3-105 — PATCH endpoint confirmedEntity integration tests
+// BLOQUE3-105 — PATCH endpoint confirmedEntity boundary contract
 //
-// Tests the UNKNOWN → AI → confirmation → KE productive wiring
-// through the PATCH /api/transactions/[id] endpoint.
+// This file used to pin the implicit knowledge learning that PATCH used to
+// perform for `confirmedEntity`. BR-04 part 3 removed it deliberately: the
+// boundary passes `learnTreatment: false`, so `isTreatmentLearningAuthorized`
+// denies and `executeKnowledgeEnginePhase` returns BEFORE resolving or
+// confirming any identity (transaction-reclassification.service.ts).
 //
-// T4: PATCH UNKNOWN + confirmedEntity → identity persisted
-// T5: PATCH UNKNOWN + confirmedEntity → treatment learned
-// T6: PATCH UNKNOWN without confirmedEntity → identity NOT persisted
-// T7: PATCH KNOWN → treatment updated, no duplicate identity
-// T9: identity conflict → explicit failure
+// The KE domain behaviour is covered where it is still reachable
+// (tests/memory/*, tests/portable-recovery-postgres/br04-*.pg.test.ts,
+// tests/api/confirm-entity-identity.test.ts). What is pinned here is the
+// BOUNDARY: the correction is accepted and applied, and nothing reusable is
+// learned — the skip is always explicit, never silent.
+//
+// Each test keeps its original scenario and asserts the specific consequence
+// that scenario now has.
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -283,8 +289,8 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     vi.clearAllMocks();
   });
 
-  // T4: UNKNOWN + confirmedEntity → identity persisted
-  it('T4: UNKNOWN + confirmedEntity → confirmEntityIdentity called', async () => {
+  // T4: UNKNOWN + confirmedEntity → identity is NOT confirmed by PATCH
+  it('T4: UNKNOWN + confirmedEntity → no identity resolution/confirmation, explicit skip', async () => {
     setupMocks({
       entityResolution: { status: 'UNKNOWN' },
       confirmResult: {
@@ -304,20 +310,24 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     const res = await PATCH(req, { params: Promise.resolve({ id: TX_ID }) });
     expect(res.status).toBe(200);
 
-    // resolveEntity was called with the transaction description
-    expect(mockResolveEntity).toHaveBeenCalledWith(COMPANY_ID, 'AMAZON MARKETPLACE');
+    // The phase returns before resolving or confirming any identity.
+    expect(mockResolveEntity).not.toHaveBeenCalled();
+    expect(mockConfirmEntityIdentity).not.toHaveBeenCalled();
 
-    // confirmEntityIdentity was called with the correct inputs
-    expect(mockConfirmEntityIdentity).toHaveBeenCalledWith({
-      companyId: COMPANY_ID,
-      canonicalName: 'Amazon',
-      observedAlias: 'AMAZON MARKETPLACE',
-      entityType: 'company',
-    });
+    // The refusal is explicit: exact stage + the correction it refused.
+    expect(logger.info).toHaveBeenCalledWith(
+      '[KE] Post-commit learning skipped — no server-validated treatment-learning authorization',
+      expect.objectContaining({
+        transactionId: TX_ID,
+        companyId: COMPANY_ID,
+        stage: 'treatment_learning_authorization',
+        source: 'user_correction',
+      }),
+    );
   });
 
-  // T5: UNKNOWN + confirmedEntity → treatment learned
-  it('T5: UNKNOWN + confirmedEntity → learnEntityTreatment called with confirmed entity id', async () => {
+  // T5: UNKNOWN + confirmedEntity → no treatment, no evidence, no adapter
+  it('T5: UNKNOWN + confirmedEntity → learnEntityTreatment/observation NOT called', async () => {
     setupMocks({
       entityResolution: { status: 'UNKNOWN' },
       confirmResult: {
@@ -338,30 +348,11 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     const res = await PATCH(req, { params: Promise.resolve({ id: TX_ID }) });
     expect(res.status).toBe(200);
 
-    // learnEntityTreatment was called with the confirmed entity id
-    expect(mockLearnEntityTreatment).toHaveBeenCalledWith(
-      expect.anything(), // adapter
-      COMPANY_ID,
-      'entity-new', // the id returned by confirmEntityIdentity
-      GL_ACCOUNT_ID,
-      'any',
-      'user_correction',
-      TX_ID,
-    );
-
-    // Observation evidence attached to the newly confirmed identity
-    expect(mockRecordClassificationObservation).toHaveBeenCalledWith(
-      expect.anything(), // adapter
-      COMPANY_ID,
-      {
-        entityId: 'entity-new',
-        originalDescription: 'AMAZON MARKETPLACE',
-        glAccountId: GL_ACCOUNT_ID,
-        direction: 'any',
-        source: 'user_correction',
-        transactionId: TX_ID,
-      },
-    );
+    // No treatment and no observation evidence: the KE writes never start.
+    expect(mockLearnEntityTreatment).not.toHaveBeenCalled();
+    expect(mockRecordClassificationObservation).not.toHaveBeenCalled();
+    // Not even a knowledge adapter is built for this request.
+    expect(mockCreateAdapter).not.toHaveBeenCalled();
   });
 
   // T6: UNKNOWN without confirmedEntity → identity NOT persisted
@@ -388,8 +379,8 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     expect(mockRecordClassificationObservation).not.toHaveBeenCalled();
   });
 
-  // T7: KNOWN → treatment updated, no duplicate identity
-  it('T7: KNOWN + confirmedEntity → learnEntityTreatment with existing entityId, NO confirmEntityIdentity', async () => {
+  // T7: KNOWN + confirmedEntity → accounting only, no treatment update
+  it('T7: KNOWN + confirmedEntity → GL applied, NO learnEntityTreatment/observation', async () => {
     setupMocks({
       entityResolution: { status: 'KNOWN', entityId: 'entity-existing' },
       learnResult: { status: 'UPDATED', itemId: 'mem-2' },
@@ -403,46 +394,29 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     const res = await PATCH(req, { params: Promise.resolve({ id: TX_ID }) });
     expect(res.status).toBe(200);
 
-    // resolveEntity was called
-    expect(mockResolveEntity).toHaveBeenCalledWith(COMPANY_ID, 'AMAZON MARKETPLACE');
-
-    // confirmEntityIdentity was NOT called (entity already KNOWN)
-    expect(mockConfirmEntityIdentity).not.toHaveBeenCalled();
-
-    // learnEntityTreatment was called with the existing entity id
-    expect(mockLearnEntityTreatment).toHaveBeenCalledWith(
-      expect.anything(),
-      COMPANY_ID,
-      'entity-existing',
-      GL_ACCOUNT_ID,
-      'any',
-      'user_correction',
-      TX_ID,
+    // The authorized correction is applied: one GL write inside accounting.
+    expect(mockBankTransactionUpdate).toHaveBeenCalledTimes(1);
+    expect(mockBankTransactionUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: TX_ID },
+        data: expect.objectContaining({ glAccountId: GL_ACCOUNT_ID }),
+      }),
     );
 
-    // Observation evidence recorded for the known entity (independent of treatment status)
-    expect(mockRecordClassificationObservation).toHaveBeenCalledWith(
-      expect.anything(), // adapter
-      COMPANY_ID,
-      {
-        entityId: 'entity-existing',
-        originalDescription: 'AMAZON MARKETPLACE',
-        glAccountId: GL_ACCOUNT_ID,
-        direction: 'any',
-        source: 'user_correction',
-        transactionId: TX_ID,
-      },
-    );
+    // A KNOWN entity is not even resolved any more inside this boundary.
+    expect(mockResolveEntity).not.toHaveBeenCalled();
+    expect(mockLearnEntityTreatment).not.toHaveBeenCalled();
+    expect(mockRecordClassificationObservation).not.toHaveBeenCalled();
   });
 
-  // T9: identity conflict → explicit failure (confirmEntityIdentity throws)
-  // Accounting correction stands; KE failure is caught and logged; HTTP 200.
-  it('T9: confirmEntityIdentity throws on alias conflict → HTTP 200, learnEntityTreatment NOT called', async () => {
+  // T9: an alias conflict can no longer corrupt the correction, because the
+  // boundary never confirms identity (the armed rejection never runs).
+  it('T9: armed alias-conflict rejection never runs → HTTP 200, accounting stands', async () => {
     setupMocks({
       entityResolution: { status: 'UNKNOWN' },
     });
 
-    // confirmEntityIdentity throws on alias conflict
+    // confirmEntityIdentity would throw on alias conflict — never reached.
     mockConfirmEntityIdentity.mockRejectedValue(
       new Error('Alias conflict: "AMAZON MARKETPLACE" is already assigned to entity "Different Entity"'),
     );
@@ -452,15 +426,15 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
       confirmedEntity: { canonicalName: 'Amazon', entityType: 'company' },
     });
 
-    // confirmEntityIdentity throws → caught by try-catch → accounting stands → HTTP 200
     const res = await PATCH(req, { params: Promise.resolve({ id: TX_ID }) });
     expect(res.status).toBe(200);
 
-    // confirmEntityIdentity was called (and failed)
-    expect(mockConfirmEntityIdentity).toHaveBeenCalled();
-
-    // learnEntityTreatment was NOT called (confirmEntityIdentity failed first)
+    // No identity work, therefore no conflict and no partial knowledge write.
+    expect(mockConfirmEntityIdentity).not.toHaveBeenCalled();
     expect(mockLearnEntityTreatment).not.toHaveBeenCalled();
+
+    const body = (await res.json()) as { transaction: { id: string } };
+    expect(body.transaction.id).toBe(TX_ID);
   });
 
   // T1: accounting failure → no identity persistence attempt
@@ -485,8 +459,9 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     expect(mockRecordClassificationObservation).not.toHaveBeenCalled();
   });
 
-  // T2: accounting success + identity success → treatment learning attempted
-  it('T2: accounting success + identity success → identity persisted, treatment learning attempted', async () => {
+  // T2: accounting success + identity success → accounting applied exactly
+  // once, and nothing reusable is written for the entity.
+  it('T2: accounting success → one accounting write, no identity/treatment write', async () => {
     setupMocks({
       entityResolution: { status: 'UNKNOWN' },
       confirmResult: {
@@ -507,13 +482,19 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     const res = await PATCH(req, { params: Promise.resolve({ id: TX_ID }) });
     expect(res.status).toBe(200);
 
-    // Identity persisted and treatment learned
-    expect(mockConfirmEntityIdentity).toHaveBeenCalled();
-    expect(mockLearnEntityTreatment).toHaveBeenCalled();
+    // Accounting committed exactly once: one GL write, one journal entry.
+    expect(mockBankTransactionUpdate).toHaveBeenCalledTimes(1);
+    expect(mockCreateFromBankTransaction).toHaveBeenCalledTimes(1);
+
+    // Knowledge is untouched.
+    expect(mockConfirmEntityIdentity).not.toHaveBeenCalled();
+    expect(mockLearnEntityTreatment).not.toHaveBeenCalled();
+    expect(mockRecordClassificationObservation).not.toHaveBeenCalled();
   });
 
-  // T3: accounting success + identity conflict/failure → HTTP 200, treatment NOT called
-  it('T3: accounting success + confirmEntityIdentity throws → HTTP 200, treatment NOT called', async () => {
+  // T3: an identity-confirmation failure cannot participate in the accounting
+  // transaction, because the boundary performs no identity confirmation.
+  it('T3: armed identity-confirmation failure → HTTP 200, journal written once', async () => {
     setupMocks({
       entityResolution: { status: 'UNKNOWN' },
     });
@@ -525,18 +506,21 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     });
 
     const res = await PATCH(req, { params: Promise.resolve({ id: TX_ID }) });
-    // Accounting succeeded → HTTP 200 despite KE failure
+    // Accounting succeeded → HTTP 200
     expect(res.status).toBe(200);
 
-    // confirmEntityIdentity was called and failed
-    expect(mockConfirmEntityIdentity).toHaveBeenCalled();
-
-    // learnEntityTreatment was NOT called (identity failed)
+    // No identity attempt, so no failure path exists inside the request.
+    expect(mockConfirmEntityIdentity).not.toHaveBeenCalled();
     expect(mockLearnEntityTreatment).not.toHaveBeenCalled();
+
+    // The books were written exactly once (nothing to void, one new entry).
+    expect(mockJournalEntryUpdate).not.toHaveBeenCalled();
+    expect(mockCreateFromBankTransaction).toHaveBeenCalledTimes(1);
   });
 
-  // T4b: accounting success + resolveEntity ERROR → HTTP 200, no identity, no treatment
-  it('T4b: accounting success + resolveEntity ERROR → HTTP 200, identity NOT persisted, treatment NOT learned', async () => {
+  // T4b: accounting success + resolveEntity ERROR → the resolution is never
+  // consulted, so an ERROR cannot become evidence.
+  it('T4b: armed resolveEntity ERROR → HTTP 200, resolution NOT consulted', async () => {
     setupMocks({
       entityResolution: { status: 'ERROR', reason: 'Ambiguous entity' },
     });
@@ -549,21 +533,15 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     const res = await PATCH(req, { params: Promise.resolve({ id: TX_ID }) });
     expect(res.status).toBe(200);
 
-    // resolveEntity was called
-    expect(mockResolveEntity).toHaveBeenCalled();
-
-    // confirmEntityIdentity was NOT called (ERROR, not UNKNOWN)
+    expect(mockResolveEntity).not.toHaveBeenCalled();
     expect(mockConfirmEntityIdentity).not.toHaveBeenCalled();
-
-    // learnEntityTreatment was NOT called
     expect(mockLearnEntityTreatment).not.toHaveBeenCalled();
-
-    // ERROR must not become evidence — observation NOT attached
     expect(mockRecordClassificationObservation).not.toHaveBeenCalled();
   });
 
-  // T5b: accounting success + treatment learning failure → HTTP 200, explicit log
-  it('T5b: accounting success + learnEntityTreatment ERROR → HTTP 200, explicit log', async () => {
+  // T5b: a forced treatment-learning failure cannot surface, not even at
+  // error severity: the learning call never happens.
+  it('T5b: armed learnEntityTreatment ERROR → HTTP 200, no learn call, no error log', async () => {
     setupMocks({
       entityResolution: { status: 'KNOWN', entityId: 'entity-existing' },
       learnResult: { status: 'ERROR', reason: 'DB connection lost' },
@@ -576,14 +554,13 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     const res = await PATCH(req, { params: Promise.resolve({ id: TX_ID }) });
     expect(res.status).toBe(200);
 
-    // learnEntityTreatment was called (and failed)
-    expect(mockLearnEntityTreatment).toHaveBeenCalled();
+    expect(mockLearnEntityTreatment).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
-  // T10: accounting success + evidence write failure → HTTP 200, explicit log,
-  // accounting correction stands. Uses the REAL failure contract of
-  // recordClassificationObservation: { ok: false, error: string }.
-  it('T10: accounting success + recordClassificationObservation failure → HTTP 200, explicit warn, accounting result stands', async () => {
+  // T10: an evidence-write failure cannot reach the response, because no
+  // evidence write is attempted: the correction stands untouched.
+  it('T10: armed recordClassificationObservation failure → HTTP 200, no warn, accounting result stands', async () => {
     setupMocks({
       entityResolution: { status: 'KNOWN', entityId: 'entity-existing' },
     });
@@ -603,31 +580,8 @@ describe('PATCH /api/transactions/[id] — confirmedEntity KE wiring (BLOQUE3-10
     const body = (await res.json()) as { transaction: { id: string } };
     expect(body.transaction.id).toBe(TX_ID);
 
-    // Evidence write attempted exactly once with the real observation payload
-    expect(mockRecordClassificationObservation).toHaveBeenCalledTimes(1);
-    expect(mockRecordClassificationObservation).toHaveBeenCalledWith(
-      expect.anything(), // adapter
-      COMPANY_ID,
-      {
-        entityId: 'entity-existing',
-        originalDescription: 'AMAZON MARKETPLACE',
-        glAccountId: GL_ACCOUNT_ID,
-        direction: 'any',
-        source: 'user_correction',
-        transactionId: TX_ID,
-      },
-    );
-
-    // Failure explicitly logged — KE secondary failure only
-    expect(logger.warn).toHaveBeenCalledWith(
-      '[KE] Observation record failed — treatment stands',
-      expect.objectContaining({
-        transactionId: TX_ID,
-        companyId: COMPANY_ID,
-        entityId: 'entity-existing',
-        stage: 'observation_recording',
-        error: 'Evidence write failed',
-      }),
-    );
+    // No evidence write, therefore no observation-stage warning either.
+    expect(mockRecordClassificationObservation).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

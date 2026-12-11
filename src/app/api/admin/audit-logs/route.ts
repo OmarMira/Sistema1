@@ -8,8 +8,10 @@ const USER_SELECT = { id: true, email: true, firstName: true, lastName: true } a
 export const GET = apiHandler(
   async (request: NextRequest, context: RouteContext) => {
     const auditLogs = await db.auditLog.findMany({
+      // Keep reserved emission records out of the admin page and its enrichment reads.
+      where: { entity: { not: 'EconomicSuggestionEmission' } },
       orderBy: { createdAt: 'desc' },
-      take: 100, // Limit to last 100 logs for performance
+      take: 100, // Limit to the newest 100 visible logs
     });
 
     // S19(c) — audit rows outlive their company, so AuditLog carries no foreign

@@ -46,12 +46,12 @@ interface CategoryConfig {
 
 const CATEGORY_COLORS: Record<string, CategoryColor> = {
   people: {
-    border: 'border-sky-500/40',
-    bg: 'bg-sky-500/5',
-    iconBg: 'bg-sky-500/10 border-sky-500/20',
-    iconText: 'text-sky-500',
-    badge: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20',
-    check: 'text-sky-500',
+    border: 'border-primary/40',
+    bg: 'bg-primary/5',
+    iconBg: 'bg-primary/10 border-primary/20',
+    iconText: 'text-primary-text',
+    badge: 'bg-primary/10 text-primary-text border-primary/20',
+    check: 'text-primary-text',
   },
   companies: {
     border: 'border-violet-500/40',
@@ -62,28 +62,28 @@ const CATEGORY_COLORS: Record<string, CategoryColor> = {
     check: 'text-violet-500',
   },
   financial: {
-    border: 'border-amber-500/40',
-    bg: 'bg-amber-500/5',
-    iconBg: 'bg-amber-500/10 border-amber-500/20',
-    iconText: 'text-amber-500',
-    badge: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20',
-    check: 'text-amber-500',
+    border: 'border-warning/40',
+    bg: 'bg-warning/5',
+    iconBg: 'bg-warning/10 border-warning/20',
+    iconText: 'text-warning',
+    badge: 'bg-warning/10 text-warning border-warning/20',
+    check: 'text-warning',
   },
   platforms: {
-    border: 'border-cyan-500/40',
-    bg: 'bg-cyan-500/5',
-    iconBg: 'bg-cyan-500/10 border-cyan-500/20',
-    iconText: 'text-cyan-500',
-    badge: 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-500/20',
-    check: 'text-cyan-500',
+    border: 'border-info/40',
+    bg: 'bg-info/5',
+    iconBg: 'bg-info/10 border-info/20',
+    iconText: 'text-info',
+    badge: 'bg-info/10 text-info border-info/20',
+    check: 'text-info',
   },
   other: {
-    border: 'border-slate-500/40',
-    bg: 'bg-slate-500/5',
-    iconBg: 'bg-slate-500/10 border-slate-500/20',
-    iconText: 'text-slate-500',
-    badge: 'bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/20',
-    check: 'text-slate-500',
+    border: 'border-border',
+    bg: 'bg-muted',
+    iconBg: 'bg-muted border-border',
+    iconText: 'text-muted-foreground',
+    badge: 'bg-muted text-muted-foreground border-border',
+    check: 'text-muted-foreground',
   },
 };
 
@@ -173,7 +173,7 @@ export function CompanyStructureView() {
     <div className="p-4 space-y-4">
       {/* Header */}
       <div className="pb-4 border-b border-border/30">
-        <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-primary to-indigo-500 bg-clip-text text-transparent">
+        <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-primary to-info bg-clip-text text-transparent">
           {activeCompany?.legalName ?? t('companyStructure.title')}
         </h1>
         <p className="text-sm text-muted-foreground mt-1">{t('companyStructure.subtitle')}</p>
@@ -239,7 +239,7 @@ export function CompanyStructureView() {
                   markerHeight="5"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#10b981" />
+                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--app-success)" />
                 </marker>
               </defs>
               {activeCategories.map((cat, index) => {
@@ -263,8 +263,8 @@ export function CompanyStructureView() {
               className="absolute z-10"
               style={{ left: `${companyX}px`, top: `${COMPANY_Y}px`, width: `${COMPANY_W}px` }}
             >
-              <div className="flex items-center gap-3 rounded-xl p-3 border border-emerald-500/40 bg-emerald-500/5 shadow-sm">
-                <div className="p-2 rounded-lg flex items-center justify-center border bg-emerald-500/10 border-emerald-500/20 text-emerald-500">
+              <div className="flex items-center gap-3 rounded-xl p-3 border border-success/40 bg-success/5 shadow-sm">
+                <div className="p-2 rounded-lg flex items-center justify-center border bg-success/10 border-success/20 text-success-text">
                   <Landmark className="size-5" />
                 </div>
                 <div className="flex-1 min-w-0">
@@ -278,7 +278,7 @@ export function CompanyStructureView() {
                     {totalEntities} {t('companyStructure.totalEntities')}
                   </p>
                 </div>
-                <CheckCircle2 className="size-3 text-emerald-500 shrink-0" />
+                <CheckCircle2 className="size-3 text-success-text shrink-0" />
               </div>
             </div>
 

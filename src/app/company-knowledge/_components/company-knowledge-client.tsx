@@ -54,9 +54,9 @@ interface PaginationInfo {
 }
 
 const statusColorMap: Record<string, string> = {
-  active: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-100',
-  archived: 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-100',
-  merged: 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-100',
+  active: 'bg-success/15 text-success-text',
+  archived: 'bg-muted text-foreground',
+  merged: 'bg-primary/15 text-primary-text dark:bg-primary/25',
 };
 
 const entityTypeLabels: Record<string, string> = {

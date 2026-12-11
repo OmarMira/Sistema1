@@ -7,6 +7,10 @@ import { validateSemanticDirection } from '@/lib/semantic-validator';
 import { JournalEntryService } from '@/lib/services/journal-entry.service';
 import { appendEntryToJournalChain } from '@/lib/journal-chain';
 import { fromCents, sumCents, toCents } from '@/lib/money';
+import {
+  loadPendingHumanDecisionRefs,
+  lockBankTransactionsForDecision,
+} from '@/lib/services/transaction-invariants';
 
 export class ReconciliationService {
   static reconcile = withTiming(async (input: CreateReconciliationInput) => {
@@ -57,6 +61,15 @@ export class ReconciliationService {
             )
           : new Map();
 
+      await lockBankTransactionsForDecision(
+        tx,
+        companyId,
+        transactions.map((t) => t.id),
+      );
+      const pendingRefs = await loadPendingHumanDecisionRefs(tx, companyId);
+      const pendingTxIdSet = new Set(pendingRefs.transactionIds);
+      const pendingHashSet = new Set(pendingRefs.importHashes);
+
       const allAffectedGlAccountIds = new Set<string>();
 
       for (const txn of transactions) {
@@ -69,6 +82,9 @@ export class ReconciliationService {
           },
         });
         if (!bankTx) continue;
+        if (pendingTxIdSet.has(bankTx.id) || (bankTx.importHash && pendingHashSet.has(bankTx.importHash))) {
+          continue;
+        }
 
         // Verify that the transaction date is in an active fiscal period
         await assertActiveFiscalPeriod(companyId, bankTx.date);

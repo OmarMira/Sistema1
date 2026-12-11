@@ -70,7 +70,18 @@ describe('PDF learning uses customer configuration', () => {
     expect(JSON.parse(init.body).model).toBe(provider.defaultModel);
     const headers = new Headers(init.headers);
     expect(headers.get(isAnthropic ? 'x-api-key' : 'authorization')).toBe(isAnthropic ? apiKey : `Bearer ${apiKey}`);
-    expect(mocks.upsertProfile).toHaveBeenCalledTimes(1);
+    // Inference cannot create or overwrite a stored profile: the answer is a
+    // transient, review-required proposal and the write happens only through a
+    // separate approval (src/lib/bank-profile-onboarding.ts:35-54 buildTransientProfile,
+    // :396-401 "Inference cannot create or overwrite a stored profile").
+    expect(mocks.upsertProfile).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      bankId: expect.stringMatching(/^auto-[0-9a-f]{12}$/),
+      isActive: false,
+      requiresReview: true,
+      fingerprints: generated.fingerprints,
+    });
+    expect(result.id).toBe(`transient-${result.bankId}`);
   });
 
   it('reports missing configuration before any request or learned-profile write', async () => {
@@ -117,8 +128,11 @@ describe('PDF learning uses customer configuration', () => {
     await expect(getAiConfig()).rejects.toThrow('AI configuration missing. Set AI_API_KEY in .env or save via /api/config/ai.');
   });
 
-  it('preserves the existing regex validation contract', () => {
-    expect(() => validateRegex('^\\d{2}/\\d{2}/\\d{2}$', 'anchor')).not.toThrow();
-    expect(() => validateRegex('[', 'anchor')).toThrow();
-  });
+  it('preserves the existing regex validation contract', async () => {
+    // Validation runs the sample probes inside the worker boundary, so the
+    // contract is asynchronous: resolution on success, rejection on failure
+    // (src/lib/security/bank-profile-regex.ts:123-125).
+    await expect(validateRegex('^\\d{2}/\\d{2}/\\d{2}$', 'anchor')).resolves.toBeUndefined();
+    await expect(validateRegex('[', 'anchor')).rejects.toThrow();
+  }, 20000);
 });

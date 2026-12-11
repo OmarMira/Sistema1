@@ -260,7 +260,7 @@ export function ClassificationConflictsClient({
               {resolving ? t('learning.conflicts.resolving') : t('learning.conflicts.resolveBtn')}
             </Button>
             {conflictAlreadyResolved && (
-              <p className="text-sm text-green-700" data-testid="resolution-recorded-hint">
+              <p className="text-sm text-success-text" data-testid="resolution-recorded-hint">
                 {t('learning.conflicts.resolutionRecorded')}
               </p>
             )}

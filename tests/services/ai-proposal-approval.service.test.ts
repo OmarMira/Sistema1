@@ -6,6 +6,7 @@
 // proven against the REAL database (no behavioral mocks of the CAS or
 // transactional rollback semantics).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { randomUUID } from 'crypto';
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { GET, POST } from '../../src/app/api/import/ai-proposals/route';
@@ -80,7 +81,11 @@ async function setupCompany(tag: string) {
     amount: 100.0,
     description: `AI proposal test ${tag}`,
   });
-  const importHash = `import-hash-${tag}`;
+  // `importHash` is @unique across the shared test database and clearDatabase()
+  // cannot discover a row whose membership is already gone, so a fixed literal
+  // would collide with any leftover row from an interrupted run. Each fixture
+  // therefore owns a hash that is unique per invocation.
+  const importHash = `import-hash-${tag}-${randomUUID()}`;
   await db.bankTransaction.update({
     where: { id: tx.id },
     data: { importHash },
@@ -296,7 +301,7 @@ describe('S10 1B.2B.2 — AI proposal approval consumer', () => {
   });
 
   // ─── E. ACCEPT ──────────────────────────────────────────────────────────
-  it('E: ACCEPT consumes the proposal GL, commits accounting + journal atomically, KE runs post-commit exactly once', async () => {
+  it('E: ACCEPT consumes the proposal GL, commits accounting + journal atomically, and starts no KE learning', async () => {
     const a = await setupCompany('ai-accept-a');
     const proposal = await createProposal(a);
 
@@ -327,8 +332,11 @@ describe('S10 1B.2B.2 — AI proposal approval consumer', () => {
       { tx: expect.anything() },
     );
 
-    // KE executed AFTER commit, exactly once (once-guard).
-    expect(resolveEntitySpy).toHaveBeenCalledTimes(1);
+    // BR-04 part 3: `decideAiProposal` never declares `learnTreatment` and the
+    // authority denies by default (isTreatmentLearningAuthorized,
+    // transaction-reclassification.service.ts:302-308), so the post-commit hook
+    // returns before resolving any identity (:785-796).
+    expect(resolveEntitySpy).not.toHaveBeenCalled();
   });
 
   // ─── F. ACCEPT never confirms AI identity ───────────────────────────────
@@ -369,7 +377,7 @@ describe('S10 1B.2B.2 — AI proposal approval consumer', () => {
   });
 
   // ─── G. CORRECT ─────────────────────────────────────────────────────────
-  it('G: CORRECT uses the human GL, supports explicit confirmedEntity, and learns the human value', async () => {
+  it('G: CORRECT uses the human GL, supports explicit confirmedEntity, and writes no reusable knowledge', async () => {
     const a = await setupCompany('ai-correct-a');
     const proposal = await createProposal(a);
 
@@ -407,8 +415,9 @@ describe('S10 1B.2B.2 — AI proposal approval consumer', () => {
       { tx: expect.anything() },
     );
 
-    // KE post-commit, exactly once.
-    expect(resolveEntitySpy).toHaveBeenCalledTimes(1);
+    // BR-04 part 3: a per-transaction correction teaches nothing reusable,
+    // so the KE phase never starts even with a human-confirmed entity.
+    expect(resolveEntitySpy).not.toHaveBeenCalled();
   });
 
   // ─── H. REJECT ──────────────────────────────────────────────────────────

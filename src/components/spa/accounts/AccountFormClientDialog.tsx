@@ -144,7 +144,7 @@ export function AccountFormClientDialog({
             <div className="space-y-2">
               <Label
                 htmlFor="account-code"
-                className="flex items-center gap-1 font-semibold text-zinc-900 dark:text-zinc-100/90 text-sm"
+                className="flex items-center gap-1 font-semibold text-foreground text-sm"
               >
                 {t('accounts.accountCode')} <span className="text-red-500">*</span>
               </Label>
@@ -162,7 +162,7 @@ export function AccountFormClientDialog({
             <div className="space-y-2">
               <Label
                 htmlFor="account-name"
-                className="flex items-center gap-1 font-semibold text-zinc-900 dark:text-zinc-100/90 text-sm"
+                className="flex items-center gap-1 font-semibold text-foreground text-sm"
               >
                 {t('accounts.accountName')} <span className="text-red-500">*</span>
               </Label>
@@ -182,7 +182,7 @@ export function AccountFormClientDialog({
           {/* Type + Balance */}
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label className="flex items-center gap-1 font-semibold text-zinc-900 dark:text-zinc-100/90 text-sm">
+              <Label className="flex items-center gap-1 font-semibold text-foreground text-sm">
                 {t('accounts.accountType')} <span className="text-red-500">*</span>
               </Label>
               <Select
@@ -204,13 +204,13 @@ export function AccountFormClientDialog({
                 <p className="text-xs text-rose-600 font-medium">{formErrors.accountType}</p>
               )}
               {formData.accountType && (
-                <div className="rounded-md bg-teal-500/5 dark:bg-teal-500/10 border border-teal-500/20 p-2.5 text-[11px] text-teal-700 dark:text-teal-400 mt-1.5 leading-relaxed">
+                <div className="rounded-md bg-primary/10 border border-primary/20 p-2.5 text-[11px] text-primary-text mt-1.5 leading-relaxed">
                   {getTypeHelper(formData.accountType)}
                 </div>
               )}
             </div>
             <div className="space-y-2">
-              <Label className="flex items-center gap-1 font-semibold text-zinc-900 dark:text-zinc-100/90 text-sm">
+              <Label className="flex items-center gap-1 font-semibold text-foreground text-sm">
                 {t('accounts.normalBalance')} <span className="text-red-500">*</span>
               </Label>
               <Select
@@ -229,7 +229,7 @@ export function AccountFormClientDialog({
                 <p className="text-xs text-rose-600 font-medium">{formErrors.normalBalance}</p>
               )}
               {formData.normalBalance && (
-                <div className="rounded-md bg-indigo-500/5 dark:bg-indigo-500/10 border border-indigo-500/20 p-2.5 text-[11px] text-indigo-700 dark:text-indigo-400 mt-1.5 leading-relaxed">
+                <div className="rounded-md bg-primary/10 border border-primary/20 p-2.5 text-[11px] text-primary-text mt-1.5 leading-relaxed">
                   {getBalanceHelper(formData.normalBalance)}
                 </div>
               )}
@@ -238,7 +238,7 @@ export function AccountFormClientDialog({
 
           {/* Parent Account */}
           <div className="space-y-2 border-t pt-4 border-border/50">
-            <Label className="font-semibold text-zinc-900 dark:text-zinc-100/90 text-sm">
+            <Label className="font-semibold text-foreground text-sm">
               {t('accounts.parentAccount')}
             </Label>
             <Select value={formData.parentId} onValueChange={(v) => onFormChange({ parentId: v })}>
@@ -275,7 +275,7 @@ export function AccountFormClientDialog({
           <Button
             onClick={onSubmit}
             disabled={submitting}
-            className="bg-teal-600 hover:bg-teal-700 text-white"
+            className="bg-primary hover:bg-primary/90 text-white"
           >
             {submitting && <Loader2 className="size-4 mr-2 animate-spin" />}
             {editingAccount ? t('common.save') : t('common.create')}

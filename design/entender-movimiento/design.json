@@ -1,0 +1,27 @@
+{
+  "title": "Entender movimiento",
+  "brief": "Explicar una fila sin clasificar ni guardar decisiones.",
+  "artboards": [
+    {
+      "file": "01-fila.html",
+      "title": "En la fila",
+      "tradeoff": "Conserva el contexto de la lista; expande su altura.",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "file": "02-panel.html",
+      "title": "Panel lateral",
+      "tradeoff": "Mantiene el importe a la vista; necesita espacio horizontal.",
+      "width": 1280,
+      "height": 800
+    },
+    {
+      "file": "03-ficha.html",
+      "title": "Ficha de lectura",
+      "tradeoff": "Da prioridad a la evidencia; separa la explicación del listado.",
+      "width": 1280,
+      "height": 800
+    }
+  ]
+}

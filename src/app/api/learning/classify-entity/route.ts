@@ -8,6 +8,7 @@ import { classifyEntity, getEntityCandidates } from '@/lib/services/entity-class
 import { parseConversationalContext } from '@/lib/services/conversational-service';
 import { safeAuditLog } from '@/lib/services/audit-service';
 import { db } from '@/lib/db';
+import { movementDirectionSchema } from '@/lib/validations/conversational-parse';
 import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 import { logger } from '@/lib/logger';
 import { serverT } from '@/lib/server-i18n';
@@ -28,6 +29,20 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
         { error: serverT(locale, 'learning.patternRequired') },
         { status: 400 },
       );
+    }
+
+    if (body.entityId !== undefined && (typeof body.entityId !== 'string' || !body.entityId.trim() || body.entityId.length > 200)) {
+      return NextResponse.json({ error: 'Invalid entity identity.' }, { status: 400 });
+    }
+
+    const directionResult = movementDirectionSchema.optional().safeParse(transactionDirection);
+    if (!directionResult.success) {
+      return NextResponse.json({ error: serverT(locale, 'learning.movementDirectionInvalid') }, { status: 400 });
+    }
+    const movementDirection = directionResult.data;
+    // Relationship-only saves remain independent of movement classification.
+    if ((!role || autoAssign || createRule === true) && !movementDirection) {
+      return NextResponse.json({ error: serverT(locale, 'learning.movementDirectionRequired') }, { status: 400 });
     }
 
     // Validate intent only when a concrete value is provided; null/undefined mean no intent.
@@ -59,9 +74,12 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
         userId,
         undefined,
         undefined,
-        undefined,
+        movementDirection,
         locale,
       );
+      if (!parseResult.role) {
+        return NextResponse.json({ error: serverT(locale, 'learning.movementDirectionRequired') }, { status: 400 });
+      }
       finalRole = parseResult.role;
       finalGlAccountCode = finalGlAccountCode || parseResult.glAccountCode;
     }
@@ -85,12 +103,13 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     const classifyResult = await classifyEntity({
       companyId,
       pattern,
+      ...(body.entityId !== undefined ? { entityId: body.entityId } : {}),
       role: finalRole,
       roles: [finalRole],
       glAccountCode: finalGlAccountCode || undefined,
       source: 'user',
       userId,
-      transactionDirection: transactionDirection ?? undefined,
+      transactionDirection: movementDirection,
       userDescription: trimmedUserDescription ?? null,
       intent: parsedIntent,
       createRule: createRule === true,
@@ -99,6 +118,12 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
 
     const ruleRequested = createRule === true;
     const ruleCreationWarning = classifyResult.warning ? true : false;
+    // BR-03: additive rule-state reporting. `ruleCreated` keeps meaning "a rule
+    // was created" (now inactive by default); activation is never implied.
+    const ruleState = classifyResult.ruleState;
+    const ruleCreated = ruleRequested && !ruleCreationWarning
+      && (ruleState === undefined || ruleState === 'created-inactive');
+    const requiresReview = ruleRequested && (ruleCreationWarning || ruleState === 'requires-decision');
 
     // ENTITY-CLASSIFY-AUDIT-001: the domain classification is already
     // persisted (EntityContext + optional active BankRule, inside the
@@ -118,8 +143,10 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           directionOverride: directionOverride || undefined,
           intent: parsedIntent,
           userDescription: trimmedUserDescription ?? null,
-          ruleCreated: ruleRequested && !ruleCreationWarning,
-          requiresReview: ruleRequested && ruleCreationWarning,
+          ruleCreated,
+          requiresReview,
+          ruleState: ruleState ?? null,
+          ruleId: classifyResult.ruleId ?? null,
           createRule: ruleRequested,
         },
       });
@@ -137,8 +164,12 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       success: true,
       data: { role: finalRole, entityContext: classifyResult.context },
       ...(classifyResult.warning ? { warning: classifyResult.warning } : {}),
-      ...(ruleRequested && !ruleCreationWarning ? { ruleCreated: true } : {}),
-      ...(ruleRequested && ruleCreationWarning ? { ruleCreated: false, requiresReview: true } : {}),
+      ...(ruleState ? { ruleState } : {}),
+      ...(classifyResult.ruleId ? { ruleId: classifyResult.ruleId } : {}),
+      ...(classifyResult.ruleMessage ? { ruleMessage: classifyResult.ruleMessage } : {}),
+      ...(ruleRequested && ruleCreated ? { ruleCreated: true } : {}),
+      ...(ruleRequested && !ruleCreated ? { ruleCreated: false } : {}),
+      ...(requiresReview ? { requiresReview: true } : {}),
     });
   } catch (error: unknown) {
     return handleRouteError(error, '[CLASSIFY ENTITY ERROR]', 'Error al clasificar la entidad');

@@ -60,7 +60,6 @@ import { useAuthStore } from '@/store/auth-store';
 import { toast } from 'sonner';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { EntityOnboardingModal } from '@/components/learning/EntityOnboardingModal';
-import { AIRulesGeneratorTab } from './settings/AIRulesGeneratorTab';
 
 /* ─── Types ─── */
 
@@ -101,6 +100,7 @@ interface ApplyAllConfirmation {
   status: 'CONFIRMATION_REQUIRED';
   decision: { reasonCode: string; summary: string; profileId: string; profileVersion: string; readinessStatus: string };
   context: { transactionCount: number; matchedRuleCount: number };
+  ambiguousTransactions?: AmbiguousTx[];
 }
 
 interface ApplyAllBlocked {
@@ -190,20 +190,20 @@ function getPriorityBadge(priority: number, t: (k: string) => string) {
   }
   if (priority <= 9) {
     return (
-      <Badge className="bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:border-amber-800">
+      <Badge className="bg-warning/15 text-warning border-warning/20">
         {t('bankRules.priorityHigh')} ({priority})
       </Badge>
     );
   }
   if (priority <= 14) {
     return (
-      <Badge className="bg-sky-100 text-sky-700 border-sky-200 dark:bg-sky-900/40 dark:text-sky-300 dark:border-sky-800">
+      <Badge className="bg-primary/15 text-primary-text border-primary/20">
         {t('bankRules.priorityMedium')} ({priority})
       </Badge>
     );
   }
   return (
-    <Badge className="bg-gray-100 text-gray-700 border-gray-200 dark:bg-gray-900/40 dark:text-gray-300 dark:border-gray-800">
+    <Badge className="bg-muted text-muted-foreground border-border">
       {t('bankRules.priorityLow')} ({priority})
     </Badge>
   );
@@ -300,6 +300,11 @@ export function BankRulesPage() {
   const [form, setForm] = useState<RuleForm>(defaultForm);
   const [saving, setSaving] = useState(false);
 
+  // Fase 3: explicit activation confirmation. A draft only becomes active
+  // through this step; applying the rule to history is a separate action.
+  const [activateConfirmOpen, setActivateConfirmOpen] = useState(false);
+  const [activating, setActivating] = useState(false);
+
   // Delete dialog
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingRule, setDeletingRule] = useState<BankRule | null>(null);
@@ -317,10 +322,7 @@ export function BankRulesPage() {
     data: ApplyAllResponse | null;
   }>({ view: 'idle', data: null });
 
-  // AI Rule Generator Modal state
-  const [aiModalOpen, setAiModalOpen] = useState(false);
-
-  // Entity onboarding modal
+  // Entity onboarding / unified movement review modal
   const [entityOnboardingOpen, setEntityOnboardingOpen] = useState(false);
 
   // Fetch accounts for dropdown
@@ -439,9 +441,21 @@ export function BankRulesPage() {
     setModalOpen(true);
   };
 
-  // Save rule
+  // Save rule — activation guard (Fase 3): saving a rule that would become
+  // active first shows an explicit confirmation. "Cancelar" writes nothing;
+  // "Activar" only flips the draft to active (future movements) and never
+  // applies it to history.
   const handleSave = async () => {
     if (!activeCompany?.id || !form.glAccountId || !form.name.trim()) return;
+    if (!editingRule?.isActive && form.isActive) {
+      setActivateConfirmOpen(true);
+      return;
+    }
+    await performSave(form);
+  };
+
+  const performSave = async (payload: RuleForm) => {
+    if (!activeCompany?.id) return;
 
     setSaving(true);
     try {
@@ -449,15 +463,15 @@ export function BankRulesPage() {
       const method = editingRule ? 'PUT' : 'POST';
 
       // V2 fields (keep V1 for backward compat)
-      const conditions = [{ field: 'description', operator: form.conditionType, value: form.conditionValue.trim() }];
+      const conditions = [{ field: 'description', operator: payload.conditionType, value: payload.conditionValue.trim() }];
       const debitGlAccountId =
-        form.transactionDirection === 'debit' || form.transactionDirection === 'any' ? form.glAccountId : null;
+        payload.transactionDirection === 'debit' || payload.transactionDirection === 'any' ? payload.glAccountId : null;
       const creditGlAccountId =
-        form.transactionDirection === 'credit' || form.transactionDirection === 'any' ? form.glAccountId : null;
+        payload.transactionDirection === 'credit' || payload.transactionDirection === 'any' ? payload.glAccountId : null;
 
       const body = editingRule
-        ? { ...form, companyId: activeCompany.id, conditions, debitGlAccountId, creditGlAccountId }
-        : { companyId: activeCompany.id, ...form, conditions, debitGlAccountId, creditGlAccountId };
+        ? { ...payload, companyId: activeCompany.id, conditions, debitGlAccountId, creditGlAccountId }
+        : { companyId: activeCompany.id, ...payload, conditions, debitGlAccountId, creditGlAccountId };
 
       const res = await fetch(url, {
         method,
@@ -478,6 +492,22 @@ export function BankRulesPage() {
       setSaving(false);
     }
   };
+
+  const handleConfirmActivate = async () => {
+    setActivating(true);
+    try {
+      await performSave({ ...form, isActive: true });
+      setActivateConfirmOpen(false);
+    } finally {
+      setActivating(false);
+    }
+  };
+
+  const handleCancelActivate = () => setActivateConfirmOpen(false);
+
+  // Account shown in the activation confirmation (plain language).
+  const confirmAccount =
+    editingRule?.glAccount ?? accounts.find((a) => a.id === form.glAccountId) ?? null;
 
   // Toggle active
   const handleToggleActive = async (rule: BankRule) => {
@@ -612,20 +642,12 @@ export function BankRulesPage() {
           <Button
             variant="outline"
             size="sm"
+            data-testid="review-movements-btn"
             onClick={() => setEntityOnboardingOpen(true)}
-            className="gap-2"
-          >
-            <Sparkles className="size-4" />
-            <span className="hidden sm:inline">{t('learning.classifyEntities')}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setAiModalOpen(true)}
             className="gap-2 border-violet-500/30 hover:border-violet-500/60 bg-violet-500/5 hover:bg-violet-500/10 text-violet-600 dark:text-violet-400 dark:hover:bg-violet-500/20"
           >
-            <Zap className="size-4 text-violet-500 fill-violet-500 animate-pulse" />
-            <span className="hidden sm:inline">{t('settings.aiRuleGenerator')}</span>
+            <Sparkles className="size-4" />
+            <span>{t('bankRules.reviewMovements')}</span>
           </Button>
           <Button
             variant="outline"
@@ -719,7 +741,7 @@ export function BankRulesPage() {
                         <span className="flex items-center gap-2">
                           {rule.glAccount ? (
                             <>
-                              <span className="font-mono text-xs text-teal-600 dark:text-teal-400">
+                              <span className="font-mono text-xs text-primary-text">
                                 {rule.glAccount.code}
                               </span>
                               <span className="text-sm">{rule.glAccount.name}</span>
@@ -996,7 +1018,7 @@ export function BankRulesPage() {
                 </DialogDescription>
               </DialogHeader>
               <div className="space-y-3 py-2">
-                <Card className="bg-amber-50 border-amber-200 dark:bg-amber-900/20 dark:border-amber-800">
+                <Card className="bg-warning/15 border-warning/40">
                   <CardContent className="p-4 space-y-2">
                     <div className="flex justify-between text-sm">
                       <span className="text-muted-foreground">{t('bankRules.reason')}</span>
@@ -1020,6 +1042,35 @@ export function BankRulesPage() {
                     </div>
                   </CardContent>
                 </Card>
+                {/* S6: conflicts visible BEFORE applying */}
+                {applyState.data.ambiguousTransactions && applyState.data.ambiguousTransactions.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-sm font-medium text-warning">
+                      {t('bankRules.ambiguousTxTitle')}
+                    </p>
+                    <div className="divide-y rounded-lg border border-warning/40">
+                      {applyState.data.ambiguousTransactions.map((ambTx) => (
+                        <div key={ambTx.transactionId} className="px-3 py-2 text-sm">
+                          <p className="font-mono text-xs text-muted-foreground mb-2">
+                            {t('bankRules.transaction')} #{ambTx.transactionId.slice(-6)}
+                          </p>
+                          {ambTx.candidates.map((cand) => (
+                            <div key={cand.ruleId} className="flex items-center gap-2 py-1">
+                              <span className="font-medium truncate">{cand.ruleName}</span>
+                              <span className="text-xs text-muted-foreground">
+                                {cand.confidenceLabel === 'high'
+                                  ? t('bankRules.confidenceHigh')
+                                  : cand.confidenceLabel === 'medium'
+                                    ? t('bankRules.confidenceMedium')
+                                    : t('bankRules.confidenceLow')}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
               <DialogFooter>
                 <Button variant="outline" onClick={handleCancelApplyAll}>
@@ -1041,12 +1092,12 @@ export function BankRulesPage() {
                 <DialogDescription>{t('bankRules.applyAllDesc')}</DialogDescription>
               </DialogHeader>
               {applyState.data.policyWarning && (
-                <Card className="bg-amber-50 border-amber-200 dark:bg-amber-900/20 dark:border-amber-800">
+                <Card className="bg-warning/15 border-warning/40">
                   <CardContent className="p-3 text-sm flex items-start gap-2">
-                    <span className="text-amber-600 dark:text-amber-400">
+                    <span className="text-warning">
                       {applyState.data.policyWarning.reasonCode}
                     </span>
-                    <span className="text-amber-700 dark:text-amber-300">
+                    <span className="text-warning">
                       {'—'} {t('bankRules.policyWarningSuffix')}
                     </span>
                   </CardContent>
@@ -1063,12 +1114,12 @@ export function BankRulesPage() {
                   </CardContent>
                 </Card>
               ) : (
-                <Card className="bg-emerald-50 border-emerald-200 dark:bg-emerald-900/20 dark:border-emerald-800">
+                <Card className="bg-success/15 border-success/40">
                   <CardContent className="p-4 text-center">
-                    <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+                    <p className="text-2xl font-bold text-success-text">
                       {applyState.data.matched}
                     </p>
-                    <p className="text-sm text-emerald-600 dark:text-emerald-400 mt-1">
+                    <p className="text-sm text-success-text mt-1">
                       {t('bankRules.transactionsCategorized')}
                     </p>
                   </CardContent>
@@ -1089,12 +1140,12 @@ export function BankRulesPage() {
                           <span className="text-muted-foreground ml-2">{r.count} tx</span>
                           <div className="flex items-center gap-2 ml-auto">
                             {dist.high > 0 && (
-                              <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                              <span className="inline-flex items-center rounded-full bg-success/15 px-2 py-0.5 text-xs font-medium text-success-text">
                                 {t('bankRules.confidenceHigh')} {dist.high}
                               </span>
                             )}
                             {dist.medium > 0 && (
-                              <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
+                              <span className="inline-flex items-center rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning">
                                 {t('bankRules.confidenceMedium')} {dist.medium}
                               </span>
                             )}
@@ -1113,25 +1164,25 @@ export function BankRulesPage() {
               {/* ── ambiguous transactions ── */}
               {applyState.data.ambiguousTransactions && applyState.data.ambiguousTransactions.length > 0 && (
                 <div className="space-y-2">
-                  <p className="text-sm font-medium text-amber-600 dark:text-amber-400">
+                  <p className="text-sm font-medium text-warning">
                     {t('bankRules.ambiguousTxTitle')}
                   </p>
-                  <div className="divide-y rounded-lg border border-amber-200 dark:border-amber-800">
+                  <div className="divide-y rounded-lg border border-warning/40">
                     {applyState.data.ambiguousTransactions.map((ambTx) => (
                       <div key={ambTx.transactionId} className="px-3 py-2 text-sm">
                         <p className="font-mono text-xs text-muted-foreground mb-2">
                           {t('bankRules.transaction')} #{ambTx.transactionId.slice(-6)}
                         </p>
                         {ambTx.candidates.map((cand) => (
-                          <div key={cand.ruleId} className="flex items-start justify-between py-1 border-b last:border-0 border-dashed border-gray-200 dark:border-gray-700">
+                          <div key={cand.ruleId} className="flex items-start justify-between py-1 border-b last:border-0 border-dashed border-border">
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-2">
                                 <span className="font-medium truncate">{cand.ruleName}</span>
                                 <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${
                                   cand.confidenceLabel === 'high'
-                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                                    ? 'bg-success/15 text-success-text'
                                     : cand.confidenceLabel === 'medium'
-                                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
+                                      ? 'bg-warning/15 text-warning'
                                       : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
                                 }`}>
                                   {cand.confidenceLabel === 'high'
@@ -1228,29 +1279,62 @@ export function BankRulesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Entity Onboarding Modal */}
-      <EntityOnboardingModal
-        isOpen={entityOnboardingOpen}
-        onClose={() => setEntityOnboardingOpen(false)}
-        companyId={activeCompany?.id || ''}
-      />
-
-      {/* AI Rule Generator Modal */}
-      <Dialog
-        open={aiModalOpen}
+      {/* Fase 3: explicit activation confirmation. Activation affects future
+          movements only; applying the rule to history stays a separate action. */}
+      <AlertDialog
+        open={activateConfirmOpen}
         onOpenChange={(open) => {
-          setAiModalOpen(open);
-          if (!open) fetchRules();
+          if (!open) setActivateConfirmOpen(false);
         }}
       >
-        <DialogContent className="sm:max-w-[800px] max-h-[90vh] overflow-y-auto">
-          <DialogHeader className="sr-only">
-            <DialogTitle>{t('settings.aiRules.title')}</DialogTitle>
-            <DialogDescription>{t('settings.aiRules.subtitle')}</DialogDescription>
-          </DialogHeader>
-          <AIRulesGeneratorTab />
-        </DialogContent>
-      </Dialog>
+        <AlertDialogContent data-testid="activate-rule-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('accounts.activate')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              <span className="font-medium text-foreground">{form.name}</span>
+              <span>
+                {' — '}
+                {getConditionPreview(form, t)}
+              </span>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2 text-sm">
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">{t('bankRules.assignToAccount')}:</span>
+              {confirmAccount ? (
+                <>
+                  <span className="font-mono text-xs text-primary-text">{confirmAccount.code}</span>
+                  <span>{confirmAccount.name}</span>
+                </>
+              ) : (
+                <span className="text-xs text-muted-foreground italic">—</span>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground">{t('learning.ruleConsequence')}</p>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={handleCancelActivate}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmActivate}
+              disabled={activating || saving}
+              className="gap-2"
+            >
+              {activating && <Loader2 className="size-4 animate-spin" />}
+              {t('accounts.activate')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Unified Review Movements Modal */}
+      <EntityOnboardingModal
+        isOpen={entityOnboardingOpen}
+        onClose={() => {
+          setEntityOnboardingOpen(false);
+          void fetchRules();
+        }}
+        companyId={activeCompany?.id || ''}
+      />
     </div>
   );
 }

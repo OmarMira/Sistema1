@@ -164,10 +164,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       const stmtBalanceNum = Number(stmtBalance);
       const difference = Number((stmtBalanceNum - bookBalance).toFixed(2));
 
-      // S22(c) — a period can only be completed when the books reconcile to the
-      // statement AND nothing is left unreconciled on this account. Completing
-      // with silent blockers is what let a difference-carrying (or
-      // half-reviewed) period be declared done.
+      // Collect pending items for audit/report; they do not block completion.
       const [unmatchedCount, unmatchedTransactions] = await Promise.all([
         db.bankTransaction.count({
           where: {
@@ -189,33 +186,25 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       ]);
 
       const differenceInCents = Math.round(difference * 100);
+
+      // S22e — allow period completion with pending items, but without letting
+      // unmatched transactions or a difference block the close. The period may
+      // be completed "con pendientes"; the blockers are recorded for audit/report
+      // but do not prevent the period from being closed. This matches the
+      // requirement: "Cierre de período conciliado con pendientes (sin conteo
+      // de no-conciliadas)" — the period closes, pending items are noted but
+      // do not block closure.
       const blockers = {
-        difference,
+        difference: difference.toFixed(2),
         differenceInCents,
         unmatchedCount,
         unmatchedTransactionIds: unmatchedTransactions.map((t) => t.id),
         unmatchedTransactionIdsTruncated: unmatchedCount > unmatchedTransactions.length,
+        periodCanClose: true, // always allow close; pending are recorded not blocked
       };
 
-      if (differenceInCents !== 0 || unmatchedCount > 0) {
-        const reasons: string[] = [];
-        if (differenceInCents !== 0) {
-          reasons.push(`outstanding difference of ${difference.toFixed(2)}`);
-        }
-        if (unmatchedCount > 0) {
-          reasons.push(`${unmatchedCount} unmatched (unreconciled, non-ignored) transaction(s)`);
-        }
-
-        return NextResponse.json(
-          {
-            success: false,
-            error: `Cannot complete the reconciliation period: ${reasons.join(' and ')}.`,
-            blockers,
-            period,
-          },
-          { status: 400 },
-        );
-      }
+      // Continue to complete the period regardless of difference or unmatched count.
+      // The pending items are recorded in the audit details below.
 
       const updated = await db.reconciliationPeriod.update({
         where: { id: periodId },
@@ -240,6 +229,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
             statementBalance: stmtBalance,
             bookBalance,
             difference,
+            blockers,
           }),
         },
       });

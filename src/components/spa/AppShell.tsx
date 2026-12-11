@@ -109,7 +109,7 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
               {/* Outer glow ring */}
               <div className="absolute inset-0 rounded-full border-t-2 border-r-2 border-primary animate-spin" />
               {/* Inner glow ring running counter-clockwise */}
-              <div className="absolute inset-2 rounded-full border-b-2 border-l-2 border-indigo-500 animate-spin [animation-direction:reverse]" />
+              <div className="absolute inset-2 rounded-full border-b-2 border-l-2 border-primary animate-spin [animation-direction:reverse]" />
               {/* Inner core spinner icon */}
               <div className="flex size-10 items-center justify-center rounded-full bg-primary/10">
                 <Loader2 aria-hidden="true" className="size-5 animate-spin text-primary" />
@@ -177,7 +177,7 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
           {/* Company badge */}
           {activeCompany && (
             <div className="hidden md:flex items-center gap-2 rounded-md border px-2.5 py-1">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-success-text">
                 {t('common.companyActive')}
               </span>
               <Tooltip>
@@ -225,7 +225,7 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
 
           {/* AES Encryption Badge */}
           <div className="hidden lg:flex items-center gap-1.5 rounded-md border px-2.5 py-1">
-            <ShieldCheck aria-hidden="true" className="size-3.5 text-emerald-600" />
+            <ShieldCheck aria-hidden="true" className="size-3.5 text-success-text" />
             <span className="text-[11px] font-medium text-muted-foreground">AES</span>
           </div>
 

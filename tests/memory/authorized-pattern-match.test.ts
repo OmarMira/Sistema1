@@ -500,7 +500,7 @@ describe('resolveImportDecision with structural matching (GENERALIZACIÓN-005)',
     known('entity_1');
     mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: 'entity_1' });
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('ke');
     expect(decision.glAccountId).toBe('gl_A');
@@ -510,7 +510,7 @@ describe('resolveImportDecision with structural matching (GENERALIZACIÓN-005)',
 
   // T14: exact treatment FOUND keeps precedence — matcher not even needed
   it('T14: exact treatment lookup FOUND wins over structural matching', async () => {
-    const { adapter: fresh } = createMockAdapter();
+    const { adapter: fresh, store } = createMockAdapter();
     await buildAuthorized(fresh, KEY, ['ABC 111 XYZ', 'ABC 222 XYZ', 'ABC 333 XYZ']);
     // Exact knowledge: confirm a DIFFERENT GL for the entity first
     const learn = await learnEntityTreatment(
@@ -523,9 +523,12 @@ describe('resolveImportDecision with structural matching (GENERALIZACIÓN-005)',
       'tx_exact',
     );
     expect(learn.status).toBe('CREATED');
+    if (learn.status === 'CREATED') {
+      store.get(learn.itemId)!.confidence = 'certain';
+    }
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('ke');
     expect(decision.glAccountId).toBe('gl_EXACT');
@@ -538,7 +541,7 @@ describe('resolveImportDecision with structural matching (GENERALIZACIÓN-005)',
     // No patterns at all for comp_1
     mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: 'entity_1' });
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ZZZ 111 YYY', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ZZZ 111 YYY', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     expect(decision.glAccountId).toBe('gl_RULE');
@@ -553,7 +556,7 @@ describe('resolveImportDecision with structural matching (GENERALIZACIÓN-005)',
     store.get(patternId)!.content = 'corrupt{';
     mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: 'entity_1' });
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('ke_error');
     expect(decision.glAccountId).toBeNull();
@@ -572,7 +575,7 @@ describe('resolveImportDecision with structural matching (GENERALIZACIÓN-005)',
     ]);
     mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: 'entity_1' });
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     // No invented KE decision; the existing downstream mechanism (rule engine) continues
     expect(decision.source).toBe('rule_engine');
@@ -585,7 +588,7 @@ describe('resolveImportDecision with structural matching (GENERALIZACIÓN-005)',
     const { adapter: fresh } = createMockAdapter();
     mockResolveEntity.mockResolvedValue({ status: 'UNKNOWN' });
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     expect(resolveRule).toHaveBeenCalledTimes(1);
@@ -616,7 +619,7 @@ describe('resolveImportDecision with structural matching (GENERALIZACIÓN-005)',
 
     // Stage 4: NEW unseen variant resolved without AI or rule engine
     mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: 'entity_1' });
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('ke');
     expect(decision.glAccountId).toBe('gl_A');
@@ -677,7 +680,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     await buildAuthorized(fresh, KEY, ['ABC 111 XYZ', 'ABC 222 XYZ', 'ABC 333 XYZ']);
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('ke');
     expect(decision.glAccountId).toBe('gl_A');
@@ -691,7 +694,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     makePatternUncertain(store, patternId);
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     expect(decision.glAccountId).toBe('gl_RULE');
@@ -707,7 +710,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     known('entity_1');
     resolveRule = vi.fn().mockResolvedValue({ matchedRuleId: 'rule-final', glAccountId: 'gl_FINAL' });
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     expect(decision.glAccountId).toBe('gl_FINAL');
@@ -724,7 +727,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     makePatternUncertain(store, patternId);
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     const uncertainLog = (infoSpy.mock.calls.map((c) => JSON.stringify(c))).join('\n');
@@ -744,7 +747,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     ]);
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     expect(decision.glAccountId).toBe('gl_RULE');
@@ -758,7 +761,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     store.get(patternId)!.content = 'corrupt{';
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ABC 999 XYZ', resolveRule, 'debit');
 
     expect(decision.source).toBe('ke_error');
     expect(decision.glAccountId).toBeNull();
@@ -774,25 +777,25 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     store.get(learn.itemId)!.confidence = 'certain';
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule, 'debit');
 
     expect(decision.source).toBe('ke');
     expect(decision.glAccountId).toBe('gl_EXACT');
     expect(resolveRule).not.toHaveBeenCalled();
   });
 
-  // T7: exact tentative → keeps KE authority, rule engine NOT executed
-  it('T7: exact tentative treatment keeps KE authority — rule engine not executed', async () => {
+  // T7: exact tentative → NOT KE authoritative under Alternative 1 integrity guard, rule engine executes
+  it('T7: exact tentative treatment lacks KE authority — rule engine executes', async () => {
     const { adapter: fresh } = createMockAdapter();
     const learn = await learnEntityTreatment(fresh, 'comp_1', 'entity_1', 'gl_EXACT', 'any', 'user_correction', 'tx_e');
     expect(learn.status).toBe('CREATED');
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule, 'debit');
 
-    expect(decision.source).toBe('ke');
-    expect(decision.glAccountId).toBe('gl_EXACT');
-    expect(resolveRule).not.toHaveBeenCalled();
+    expect(decision.source).toBe('rule_engine');
+    expect(decision.glAccountId).toBe('gl_RULE');
+    expect(resolveRule).toHaveBeenCalledTimes(1);
   });
 
   // T8: exact uncertain → KE NOT authoritative, rule engine executes
@@ -803,7 +806,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     makeExactUncertain(store, learn.itemId);
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     expect(decision.glAccountId).toBe('gl_RULE');
@@ -819,7 +822,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     known('entity_1');
     resolveRule = vi.fn().mockResolvedValue({ matchedRuleId: 'rule-final', glAccountId: 'gl_FINAL' });
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     expect(decision.glAccountId).toBe('gl_FINAL');
@@ -837,7 +840,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     makeExactUncertain(store, learn.itemId);
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule, 'debit');
 
     expect(decision.source).toBe('rule_engine');
     const logged = (infoSpy.mock.calls.map((c) => JSON.stringify(c))).join('\n');
@@ -855,7 +858,7 @@ describe('resolveImportDecision — confidence semantics (KE-EVOL-003)', () => {
     await recordRawExactTreatment(fresh, 'comp_1', 'entity_1', 'gl_B');
     known('entity_1');
 
-    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule);
+    const decision = await resolveImportDecision(fresh, 'comp_1', 'ANY DESCRIPTION', resolveRule, 'debit');
 
     expect(decision.source).toBe('ke_error');
     expect(decision.glAccountId).toBeNull();

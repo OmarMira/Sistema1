@@ -25,7 +25,13 @@ import { useLanguageStore } from '@/store/language-store';
 import { useAuthStore } from '@/store/auth-store';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { AiProposalSection } from '@/components/import/AiProposalSection';
+import {
+  AuthorityConflictSection,
+  type ConflictStateSnapshot,
+} from '@/components/import/AuthorityConflictSection';
 import { logger } from '@/lib/logger';
+import { MovementBreakdownForm } from './MovementBreakdownForm';
+import { requiresMovementBreakdown } from '@/lib/services/movement-breakdown-policy';
 
 interface UncategorizedTransaction {
   id: string;
@@ -48,6 +54,7 @@ type FetchState = 'loading' | 'loaded' | 'error';
 
 export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogProps) {
   const t = useLanguageStore((s) => s.t);
+  const language = useLanguageStore((s) => s.language);
   const activeCompany = useAuthStore((s) => s.activeCompany);
   const companyId = activeCompany?.id ?? null;
 
@@ -63,6 +70,12 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
   const [pendingProposalTxIds, setPendingProposalTxIds] = useState<Set<string>>(
     () => new Set(),
   );
+  // Authority conflicts lock the row against legacy PATCH while loading,
+  // failing to load, or listing a pending conflict for that transaction.
+  const [conflictState, setConflictState] = useState<{
+    status: ConflictStateSnapshot['status'];
+    transactionIds: Set<string>;
+  }>(() => ({ status: 'loading', transactionIds: new Set() }));
 
   const fetchQueue = useCallback(async () => {
     if (!companyId) return;
@@ -90,17 +103,27 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
 
   useEffect(() => {
     if (open) {
+      setConflictState({ status: 'loading', transactionIds: new Set() });
       void fetchQueue();
       setSelectedTxId(null);
       setSelectedGlId(null);
     }
   }, [open, fetchQueue]);
 
+  const conflictsUnavailable = conflictState.status !== 'loaded';
+
+  const isRowProtected = useCallback(
+    (txId: string) =>
+      pendingProposalTxIds.has(txId) ||
+      conflictState.transactionIds.has(txId) ||
+      conflictsUnavailable,
+    [pendingProposalTxIds, conflictState.transactionIds, conflictsUnavailable],
+  );
+
   const handleSelectTx = (tx: UncategorizedTransaction) => {
-    // S10 §10: rows with a pending AI proposal never enter the legacy
-    // PATCH flow — that action must not be offered alongside the
-    // certified proposal decision surface.
-    if (pendingProposalTxIds.has(tx.id)) return;
+    // S10 §10 + Etapa 2B: rows with a pending AI proposal, a pending
+    // authority conflict, or unverified conflict state never enter legacy PATCH.
+    if (isRowProtected(tx.id)) return;
     setSelectedTxId(tx.id);
     setSelectedGlId(null);
   };
@@ -109,23 +132,29 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
     setPendingProposalTxIds(new Set(ids));
   }, []);
 
-  // If the currently selected row gained a pending proposal, drop the legacy
-  // selection so the PATCH panel cannot stay open beside the AI proposal.
+  const handleConflictStateChange = useCallback((snapshot: ConflictStateSnapshot) => {
+    setConflictState({
+      status: snapshot.status,
+      transactionIds: new Set(snapshot.transactionIds),
+    });
+  }, []);
+
+  // Drop any active legacy selection immediately if the row becomes protected.
   useEffect(() => {
-    if (selectedTxId && pendingProposalTxIds.has(selectedTxId)) {
+    if (selectedTxId && isRowProtected(selectedTxId)) {
       setSelectedTxId(null);
       setSelectedGlId(null);
     }
-  }, [pendingProposalTxIds, selectedTxId]);
+  }, [isRowProtected, selectedTxId]);
 
   const handleProposalResolved = useCallback(() => {
-    // A proposal decision re-classifies the transaction server-side, so the
-    // uncategorized queue is re-fetched to stay authoritative.
+    // A proposal or conflict decision re-classifies the transaction server-side,
+    // so the uncategorized queue is re-fetched to stay authoritative.
     void fetchQueue();
   }, [fetchQueue]);
 
   const handleConfirm = async () => {
-    if (!selectedTxId || !selectedGlId || submittingId) return;
+    if (!selectedTxId || !selectedGlId || submittingId || isRowProtected(selectedTxId)) return;
     setSubmittingId(selectedTxId);
     try {
       // Single authority: the existing PATCH /api/transactions/[id].
@@ -173,6 +202,15 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
         </DialogHeader>
 
         {companyId && (
+          <AuthorityConflictSection
+            companyId={companyId}
+            accounts={accounts}
+            onConflictStateChange={handleConflictStateChange}
+            onConflictResolved={handleProposalResolved}
+          />
+        )}
+
+        {companyId && (
           <AiProposalSection
             companyId={companyId}
             accounts={accounts}
@@ -199,13 +237,21 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
 
         {fetchState === 'loaded' && transactions.length === 0 && (
           <div className="flex flex-col items-center justify-center gap-2 py-10 text-center">
-            <CheckCircle2 className="size-10 text-emerald-500" />
+            <CheckCircle2 className="size-10 text-success-text" />
             <p className="text-sm text-muted-foreground">{t('banks.importReview.empty')}</p>
           </div>
         )}
 
         {fetchState === 'loaded' && transactions.length > 0 && (
           <div className="space-y-4">
+            {conflictState.status === 'error' && (
+              <p
+                data-testid="conflicts-unavailable-banner"
+                className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+              >
+                {t('banks.authorityConflicts.blockedWhileUnavailable')}
+              </p>
+            )}
             <div className="rounded-md border overflow-hidden">
               <Table>
                 <TableHeader>
@@ -219,14 +265,17 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                 <TableBody>
                   {transactions.map((tx) => {
                     const proposalPending = pendingProposalTxIds.has(tx.id);
+                    const conflictPending = conflictState.transactionIds.has(tx.id);
+                    const rowDisabled = isRowProtected(tx.id);
                     return (
                       <TableRow
                         key={tx.id}
                         data-testid={`review-row-${tx.id}`}
                         data-proposal-pending={proposalPending ? 'true' : 'false'}
-                        aria-disabled={proposalPending}
+                        data-conflict-pending={conflictPending ? 'true' : 'false'}
+                        aria-disabled={rowDisabled}
                         className={
-                          proposalPending
+                          rowDisabled
                             ? 'opacity-60'
                             : selectedTxId === tx.id
                               ? 'bg-primary/5 cursor-pointer'
@@ -239,6 +288,20 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                         </TableCell>
                         <TableCell className="max-w-[220px] truncate">
                           <span className="block truncate">{tx.description}</span>
+                          {!tx.isReconciled && requiresMovementBreakdown(tx.description) && (
+                            <Badge variant="outline" className="mt-0.5 text-[10px]">
+                              {language === 'es' ? 'Requiere desglose' : 'Needs breakdown'}
+                            </Badge>
+                          )}
+                          {conflictPending && (
+                            <Badge
+                              variant="outline"
+                              className="mt-0.5 text-[10px]"
+                              data-testid={`conflict-pending-badge-${tx.id}`}
+                            >
+                              {t('banks.authorityConflicts.pendingBadge')}
+                            </Badge>
+                          )}
                           {proposalPending && (
                             <Badge
                               variant="outline"
@@ -260,7 +323,7 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                         </TableCell>
                         <TableCell
                           className={`text-right font-mono ${
-                            tx.direction === 'credit' ? 'text-emerald-600' : 'text-rose-600'
+                            tx.direction === 'credit' ? 'text-success-text' : 'text-rose-600'
                           }`}
                         >
                           {tx.amount.toFixed(2)}
@@ -275,7 +338,7 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
               </Table>
             </div>
 
-            {selectedTx && !pendingProposalTxIds.has(selectedTx.id) && (
+            {selectedTx && !isRowProtected(selectedTx.id) && (
               <div className="space-y-3 rounded-md border p-3">
                 <div className="flex items-center gap-2 text-sm font-medium">
                   <Tag className="size-4" />
@@ -285,6 +348,10 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                   {new Date(selectedTx.date).toLocaleDateString()} · {selectedTx.description} ·{' '}
                   {selectedTx.amount.toFixed(2)}
                 </p>
+                {!selectedTx.isReconciled && requiresMovementBreakdown(selectedTx.description) ? (
+                  <MovementBreakdownForm key={selectedTx.id} transaction={selectedTx} accounts={accounts} companyId={companyId ?? ''}
+                    onResolved={() => { void fetchQueue(); setSelectedTxId(null); setSelectedGlId(null); }} />
+                ) : <>
                 <AccountSelector
                   accounts={accounts}
                   value={selectedGlId}
@@ -307,6 +374,7 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                     )}
                   </Button>
                 </DialogFooter>
+                </>}
               </div>
             )}
           </div>

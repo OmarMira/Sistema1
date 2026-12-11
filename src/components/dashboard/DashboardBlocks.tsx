@@ -35,35 +35,35 @@ function PremiumCard({
   const isPositive = isUp;
 
   const themes: Record<string, string> = {
-    teal: 'bg-teal-500/10 border-teal-500/20 text-teal-600 dark:text-teal-400',
+    teal: 'bg-primary/15 border-primary/20 text-primary-text',
     rose: 'bg-rose-500/10 border-rose-500/20 text-rose-600 dark:text-rose-400',
-    emerald: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400',
-    blue: 'bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400',
-    gray: 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-350',
+    emerald: 'bg-success/15 border-success/20 text-success-text',
+    blue: 'bg-primary/15 border-primary/20 text-primary-text',
+    gray: 'bg-muted border-border text-muted-foreground',
   };
 
   const getDynamicColor = () => {
     if (isSpecialColor) {
       return isPositive
-        ? 'text-emerald-600 dark:text-emerald-400'
+        ? 'text-success-text'
         : 'text-rose-600 dark:text-rose-400';
     }
     if (isSpecialBalance) {
-      return isDrop ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white';
+      return isDrop ? 'text-rose-600 dark:text-rose-400' : 'text-foreground';
     }
-    return 'text-slate-900 dark:text-white';
+    return 'text-foreground';
   };
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-250 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm hover:border-slate-300 dark:hover:border-slate-700 transition-all duration-300 relative group overflow-hidden">
+    <div className="bg-card border border-border/80 p-5 rounded-2xl shadow-sm hover:border-primary/40 transition-all duration-300 relative group overflow-hidden">
       <div className="relative z-10 flex flex-col justify-between h-full space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block truncate max-w-[120px]">
+          <span className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest block truncate max-w-[120px]">
             {title}
           </span>
           {trend && (
             <div
-              className={`flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider ${isPositive ? 'bg-emerald-500/10 text-emerald-600' : 'bg-rose-500/10 text-rose-600'}`}
+              className={`flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider ${isPositive ? 'bg-success/15 text-success-text' : 'bg-rose-500/10 text-rose-600'}`}
             >
               {isPositive ? (
                 <ArrowUpRight className="w-2.5 h-2.5" />
@@ -122,14 +122,14 @@ export function ReconciliationSection({ language, totalCount, reconciledCount }:
   const pct = totalCount > 0 ? ((reconciledCount / totalCount) * 100).toFixed(1) : '0';
 
   return (
-    <div className="bg-gradient-to-br from-teal-500/5 to-indigo-500/5 dark:from-teal-500/10 dark:to-indigo-500/10 border border-teal-500/10 dark:border-teal-500/20 rounded-3xl p-6 shadow-sm">
+    <div className="bg-gradient-to-br from-primary/10 to-primary/5 border border-primary/40 rounded-3xl p-6 shadow-sm">
       <div className="flex flex-col lg:flex-row items-center justify-between gap-6">
         <div className="space-y-2">
-          <h3 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <CheckCircle2 aria-hidden="true" className="w-5 h-5 text-teal-500" />
+          <h3 className="text-lg font-bold text-foreground flex items-center gap-2">
+            <CheckCircle2 aria-hidden="true" className="w-5 h-5 text-primary-text" />
             {language === 'en' ? 'Operational Reconciliation Status' : 'Estado de Conciliación Operativa'}
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+          <p className="text-xs text-muted-foreground font-medium">
             {language === 'en'
               ? 'Audit control of bank statement entries matched against GL Ledger.'
               : 'Control de auditoría de partidas bancarias confrontadas contra el Libro Mayor.'}
@@ -141,38 +141,38 @@ export function ReconciliationSection({ language, totalCount, reconciledCount }:
           <div className="flex items-center gap-4 flex-1 lg:flex-initial min-w-[200px]">
             <div className="relative w-16 h-16 shrink-0 flex items-center justify-center">
               <svg aria-hidden="true" focusable="false" className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-                <path className="text-slate-200 dark:text-slate-800" strokeWidth="3.5" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                <path className="text-teal-500 transition-all duration-500" strokeWidth="3.5" strokeDasharray={`${pct}, 100`} strokeLinecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                <path className="text-border" strokeWidth="3.5" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                <path className="text-primary-text transition-all duration-500" strokeWidth="3.5" strokeDasharray={`${pct}, 100`} strokeLinecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
               </svg>
-              <span className="absolute text-xs font-bold text-slate-900 dark:text-white">
+              <span className="absolute text-xs font-bold text-foreground">
                 {parseFloat(pct).toFixed(0)}%
               </span>
             </div>
             <div>
-              <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+              <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
                 {language === 'en' ? 'Reconciliation Rate' : 'Tasa de Conciliación'}
               </p>
-              <p className="text-xl font-extrabold text-teal-600 dark:text-teal-400">{pct}%</p>
+              <p className="text-xl font-extrabold text-primary-text">{pct}%</p>
             </div>
           </div>
 
           {/* Contadores */}
           <div className="grid grid-cols-3 gap-6 lg:gap-8 flex-1">
             <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+              <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
                 {language === 'en' ? 'Total Entries' : 'Total Movimientos'}
               </p>
-              <p className="text-lg font-black text-slate-950 dark:text-slate-50">{totalCount}</p>
+              <p className="text-lg font-black text-foreground">{totalCount}</p>
             </div>
             <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                <span className="w-2 h-2 rounded-full bg-teal-500" />
+              <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-primary" />
                 {language === 'en' ? 'Reconciled' : 'Conciliados'}
               </p>
-              <p className="text-lg font-black text-teal-600 dark:text-teal-400">{reconciledCount}</p>
+              <p className="text-lg font-black text-primary-text">{reconciledCount}</p>
             </div>
             <div>
-              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+              <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1">
                 <span className="w-2 h-2 rounded-full bg-rose-500" />
                 {language === 'en' ? 'Pending' : 'Sin Conciliar'}
               </p>
@@ -204,21 +204,21 @@ export function DashboardAlerts({ dt, alerts, structure, opportunities }: Dashbo
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
       {/* Column 1: Alert Signals */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm flex flex-col">
-        <div className="flex items-center gap-2 mb-6 pb-2 border-b border-slate-100 dark:border-slate-800/50">
+      <div className="bg-card border border-border rounded-3xl p-6 shadow-sm flex flex-col">
+        <div className="flex items-center gap-2 mb-6 pb-2 border-b border-border">
           <span className="p-1.5 rounded-lg bg-rose-500/10 text-rose-600"><AlertCircle aria-hidden="true" className="w-5 h-5" /></span>
-          <h2 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase tracking-wider">{dt.alertSignals}</h2>
+          <h2 className="text-sm font-extrabold text-foreground uppercase tracking-wider">{dt.alertSignals}</h2>
         </div>
         <div className="flex-1 space-y-4">
           {alerts.length === 0 ? (
-            <p className="text-xs font-semibold text-slate-400 dark:text-slate-500 italic uppercase">{dt.noCriticalAlerts}</p>
+            <p className="text-xs font-semibold text-muted-foreground italic uppercase">{dt.noCriticalAlerts}</p>
           ) : (
             alerts.map((conc, idx) => (
               <div key={idx} className="flex gap-3 items-start p-3 bg-rose-500/5 border border-rose-500/10 rounded-xl">
                 <span className="text-lg leading-none shrink-0">{conc.icon}</span>
                 <div className="space-y-1">
                   <h4 className="text-xs font-extrabold text-rose-800 dark:text-rose-400 uppercase tracking-wider">{conc.title}</h4>
-                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300 leading-relaxed">{conc.text}</p>
+                  <p className="text-xs font-medium text-muted-foreground leading-relaxed">{conc.text}</p>
                 </div>
               </div>
             ))
@@ -227,18 +227,18 @@ export function DashboardAlerts({ dt, alerts, structure, opportunities }: Dashbo
       </div>
 
       {/* Column 2: Business Structure */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm flex flex-col">
-        <div className="flex items-center gap-2 mb-6 pb-2 border-b border-slate-100 dark:border-slate-800/50">
-          <span className="p-1.5 rounded-lg bg-teal-500/10 text-teal-600"><Layers aria-hidden="true" className="w-5 h-5" /></span>
-          <h2 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase tracking-wider">{dt.businessStructure}</h2>
+      <div className="bg-card border border-border rounded-3xl p-6 shadow-sm flex flex-col">
+        <div className="flex items-center gap-2 mb-6 pb-2 border-b border-border">
+          <span className="p-1.5 rounded-lg bg-primary/15 text-primary-text"><Layers aria-hidden="true" className="w-5 h-5" /></span>
+          <h2 className="text-sm font-extrabold text-foreground uppercase tracking-wider">{dt.businessStructure}</h2>
         </div>
         <div className="flex-1 space-y-4">
           {structure.map((conc, idx) => (
-            <div key={idx} className="flex gap-3 items-start p-3 bg-teal-500/5 border border-teal-500/10 rounded-xl">
+            <div key={idx} className="flex gap-3 items-start p-3 bg-primary/15 border border-primary/40 rounded-xl">
               <span className="text-lg leading-none shrink-0">{conc.icon}</span>
               <div className="space-y-1">
-                <h4 className="text-xs font-extrabold text-teal-800 dark:text-teal-400 uppercase tracking-wider">{conc.title}</h4>
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-300 leading-relaxed">{conc.text}</p>
+                <h4 className="text-xs font-extrabold text-primary-text uppercase tracking-wider">{conc.title}</h4>
+                <p className="text-xs font-medium text-muted-foreground leading-relaxed">{conc.text}</p>
               </div>
             </div>
           ))}
@@ -246,18 +246,18 @@ export function DashboardAlerts({ dt, alerts, structure, opportunities }: Dashbo
       </div>
 
       {/* Column 3: Opportunities */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm flex flex-col">
-        <div className="flex items-center gap-2 mb-6 pb-2 border-b border-slate-100 dark:border-slate-800/50">
-          <span className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-600"><Zap aria-hidden="true" className="w-5 h-5" /></span>
-          <h2 className="text-sm font-extrabold text-slate-900 dark:text-white uppercase tracking-wider">{dt.opportunities}</h2>
+      <div className="bg-card border border-border rounded-3xl p-6 shadow-sm flex flex-col">
+        <div className="flex items-center gap-2 mb-6 pb-2 border-b border-border">
+          <span className="p-1.5 rounded-lg bg-success/15 text-success-text"><Zap aria-hidden="true" className="w-5 h-5" /></span>
+          <h2 className="text-sm font-extrabold text-foreground uppercase tracking-wider">{dt.opportunities}</h2>
         </div>
         <div className="flex-1 space-y-4">
           {opportunities.map((conc, idx) => (
-            <div key={idx} className="flex gap-3 items-start p-3 bg-emerald-500/5 border border-emerald-500/10 rounded-xl">
+            <div key={idx} className="flex gap-3 items-start p-3 bg-success/15 border border-success/40 rounded-xl">
               <span className="text-lg leading-none shrink-0">{conc.icon}</span>
               <div className="space-y-1">
-                <h4 className="text-xs font-extrabold text-emerald-800 dark:text-emerald-400 uppercase tracking-wider">{conc.title}</h4>
-                <p className="text-xs font-medium text-slate-600 dark:text-slate-300 leading-relaxed">{conc.text}</p>
+                <h4 className="text-xs font-extrabold text-success-text uppercase tracking-wider">{conc.title}</h4>
+                <p className="text-xs font-medium text-muted-foreground leading-relaxed">{conc.text}</p>
               </div>
             </div>
           ))}
@@ -279,19 +279,19 @@ interface ExportFooterProps {
 
 export function ExportFooter({ dt, onExportClassified, onExportSummary, hasClassifiedData, hasSummaryData }: ExportFooterProps) {
   return (
-    <footer className="bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4">
+    <footer className="bg-muted border border-border rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4">
       <div className="flex items-center gap-2">
-        <FileSpreadsheet aria-hidden="true" className="w-5 h-5 text-teal-600" />
-        <span className="text-xs font-bold text-slate-400 uppercase tracking-widest">{dt.legalTaxExportModule}</span>
+        <FileSpreadsheet aria-hidden="true" className="w-5 h-5 text-primary-text" />
+        <span className="text-xs font-bold text-muted-foreground uppercase tracking-widest">{dt.legalTaxExportModule}</span>
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="outline" size="sm" onClick={onExportClassified}
-          className="rounded-xl border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 gap-1.5"
+          className="rounded-xl border-border text-foreground gap-1.5"
           disabled={!hasClassifiedData}>
           <Download aria-hidden="true" className="w-4 h-4" /> {dt.exportClassifiedCSV}
         </Button>
         <Button variant="outline" size="sm" onClick={onExportSummary}
-          className="rounded-xl border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 gap-1.5"
+          className="rounded-xl border-border text-foreground gap-1.5"
           disabled={!hasSummaryData}>
           <Download aria-hidden="true" className="w-4 h-4" /> {dt.exportMonthlySummaryCSV}
         </Button>
@@ -315,34 +315,34 @@ export function HelpModal({ open, language, dt, onClose }: HelpModalProps) {
   // real label instead of the bare multiplication glyph.
   if (!open) return null;
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
       <motion.div
         role="dialog"
         aria-modal="true"
         aria-labelledby="dashboard-help-title"
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
-        className="bg-white dark:bg-slate-900 rounded-[2rem] border border-slate-200 dark:border-slate-800 max-w-2xl w-full p-8 shadow-2xl relative overflow-hidden"
+        className="bg-card rounded-[2rem] border border-border max-w-2xl w-full p-8 shadow-2xl relative overflow-hidden"
       >
         <button onClick={onClose}
           type="button"
           aria-label={language === 'en' ? 'Close help dialog' : 'Cerrar ayuda'}
-          className="absolute top-6 right-6 text-slate-400 hover:text-slate-600 dark:hover:text-white text-2xl font-bold"
+          className="absolute top-6 right-6 text-muted-foreground hover:text-foreground text-2xl font-bold"
         >&times;</button>
-        <h3 id="dashboard-help-title" className="text-xl font-bold text-slate-900 dark:text-white mb-4">{dt.requiredFileStructure}</h3>
-        <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">{dt.supportedFormatHelpDesc}</p>
-        <div className="overflow-hidden border border-slate-200 dark:border-slate-800 rounded-2xl mb-6">
+        <h3 id="dashboard-help-title" className="text-xl font-bold text-foreground mb-4">{dt.requiredFileStructure}</h3>
+        <p className="text-sm text-muted-foreground mb-6">{dt.supportedFormatHelpDesc}</p>
+        <div className="overflow-hidden border border-border rounded-2xl mb-6">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-950 font-bold text-slate-400 border-b border-slate-200 dark:border-slate-800">
+            <thead className="bg-muted font-bold text-muted-foreground border-b border-border">
               <tr>
                 <th scope="col" className="px-4 py-3">{dt.columnHeader}</th>
                 <th scope="col" className="px-4 py-3">{dt.typeHeader}</th>
                 <th scope="col" className="px-4 py-3">{dt.descriptionHeader}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-150 dark:divide-slate-850 font-medium text-slate-700 dark:text-slate-300">
+            <tbody className="divide-y divide-border font-medium text-foreground">
               <tr>
-                <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">fecha</td>
+                <td className="px-4 py-3 font-bold text-foreground">fecha</td>
                 <td className="px-4 py-3">{language === 'en' ? 'Text' : 'Texto'}</td>
                 <td className="px-4 py-3">
                   {language === 'en'
@@ -351,7 +351,7 @@ export function HelpModal({ open, language, dt, onClose }: HelpModalProps) {
                 </td>
               </tr>
               <tr>
-                <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">descripcion</td>
+                <td className="px-4 py-3 font-bold text-foreground">descripcion</td>
                 <td className="px-4 py-3">{language === 'en' ? 'Text' : 'Texto'}</td>
                 <td className="px-4 py-3">
                   {language === 'en'
@@ -360,7 +360,7 @@ export function HelpModal({ open, language, dt, onClose }: HelpModalProps) {
                 </td>
               </tr>
               <tr>
-                <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">monto</td>
+                <td className="px-4 py-3 font-bold text-foreground">monto</td>
                 <td className="px-4 py-3">{language === 'en' ? 'Number' : 'Número'}</td>
                 <td className="px-4 py-3">
                   {language === 'en'
@@ -369,7 +369,7 @@ export function HelpModal({ open, language, dt, onClose }: HelpModalProps) {
                 </td>
               </tr>
               <tr>
-                <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">tipo</td>
+                <td className="px-4 py-3 font-bold text-foreground">tipo</td>
                 <td className="px-4 py-3">{language === 'en' ? 'Text' : 'Texto'}</td>
                 <td className="px-4 py-3">
                   {language === 'en'
@@ -378,7 +378,7 @@ export function HelpModal({ open, language, dt, onClose }: HelpModalProps) {
                 </td>
               </tr>
               <tr>
-                <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">cuenta_contable</td>
+                <td className="px-4 py-3 font-bold text-foreground">cuenta_contable</td>
                 <td className="px-4 py-3">{language === 'en' ? 'Text' : 'Texto'}</td>
                 <td className="px-4 py-3">
                   {language === 'en'
@@ -387,7 +387,7 @@ export function HelpModal({ open, language, dt, onClose }: HelpModalProps) {
                 </td>
               </tr>
               <tr>
-                <td className="px-4 py-3 font-bold text-slate-900 dark:text-white">conciliado</td>
+                <td className="px-4 py-3 font-bold text-foreground">conciliado</td>
                 <td className="px-4 py-3">{language === 'en' ? 'Boolean' : 'Booleano'}</td>
                 <td className="px-4 py-3">
                   {language === 'en'
@@ -398,8 +398,8 @@ export function HelpModal({ open, language, dt, onClose }: HelpModalProps) {
             </tbody>
           </table>
         </div>
-        <p className="text-xs text-slate-400 font-medium flex items-start gap-1.5">
-          <Info aria-hidden="true" className="w-4 h-4 shrink-0 text-teal-500" />
+        <p className="text-xs text-muted-foreground font-medium flex items-start gap-1.5">
+          <Info aria-hidden="true" className="w-4 h-4 shrink-0 text-primary-text" />
           {dt.supportedFormatHelpFootnote}
         </p>
       </motion.div>

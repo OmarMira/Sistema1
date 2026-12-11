@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { createHash } from 'node:crypto';
 import { logger } from '@/lib/logger';
 import { db } from '@/lib/db';
 import { createAuditLogWithRetry } from '@/lib/audit';
@@ -15,7 +16,10 @@ import {
 import { findByCompanyAndFingerprint, persistSuccessfulMapping } from '@/lib/csv-layout-profile-service';
 import { parseOFX } from '@/lib/ofx-parser';
 import { parsePDFAsync } from '@/lib/pdf-processor';
+import type { ParsedPDFResult } from '@/lib/pdf-parser';
+import { createBankProfileProposal, resolveApprovedBankProfile } from '@/lib/services/bank-profile-proposal.service';
 import { ImportAiError } from '@/lib/ai-import-error';
+import { BankProfileRegexError } from '@/lib/security/bank-profile-regex';
 import {
   validateAccountHolder,
   isStrictModeEnabled,
@@ -34,7 +38,18 @@ import { withTiming } from '@/lib/timing';
 import { generateImportHash, generateLegacyImportHash } from '@/lib/accounting/import-hash';
 import { toStatementMonth, toDateString } from '@/lib/accounting/date-window';
 import type { ParsedTransaction, StatementBalanceInfo, RuleCondition } from '@/lib/types/shared';
-import { resolveImportRule } from '@/lib/services/rule-precedence-import-resolver';
+import {
+  consultActiveImportRule,
+  resolveImportRule,
+  type ActiveRuleConsultation,
+} from '@/lib/services/rule-precedence-import-resolver';
+import {
+  createAuthorityConflictsBatchIfEligible,
+  IMPORT_AUTHORITY_CONFLICT_AUDIT_ACTION,
+  IMPORT_RULE_OVER_LEGACY_KE_DIVERGENCE_ACTION,
+  type AuthorityConflictPayload,
+  type CreateAuthorityConflictInput,
+} from '@/lib/services/transaction-invariants';
 import type { ShadowImportSummary } from '@/lib/services/rule-precedence-shadow';
 import {
   isRulePrecedenceShadowEnabled,
@@ -57,7 +72,7 @@ import { evaluateOperationalPolicy } from '@/lib/operational-policy/policy-servi
 import { IMPORT_OBSERVATION_CONFIG } from '@/lib/operational-policy/import-observation-config';
 import type { PolicyObservationResponse, OperationalPolicyDecision } from '@/lib/operational-policy/types';
 import { MemoryAdapter } from '@/memory/adapter';
-import { createAdapter, lookupTreatment, matchAuthorizedPattern, recordRuleExecutionEvidence } from '@/memory/classification-knowledge';
+import { createAdapter, lookupTreatmentWithAuthority, matchAuthorizedPatternWithAuthority, recordRuleExecutionEvidence } from '@/memory/classification-knowledge';
 import type { AuthorizedPatternMatch } from '@/memory/classification-knowledge';
 import { resolveEntity } from '@/memory/entity-resolution';
 import {
@@ -88,6 +103,7 @@ export interface ImportResult {
   duplicatesSkipped: number;
   newAccountCreated: boolean;
   bankAccountName: string;
+  suspiciousInstruction?: boolean;
   /**
    * Rows skipped/quarantined with the per-row reason (never silently dropped).
    *
@@ -97,15 +113,41 @@ export interface ImportResult {
    * contract (pinned by tests/services/shadow-mode-import.test.ts).
    */
   rejectedRows?: ImportRowRejection[];
+  authorityConflicts?: ImportAuthorityConflictSummary[];
   policyObservation?: PolicyObservationResponse;
+}
+
+export interface ImportAuthorityConflictSummary {
+  approvalId: string;
+  transactionId: string;
+  importHash: string | null;
+  conflictReason: AuthorityConflictPayload['conflictReason'];
+  ruleCandidate: AuthorityConflictPayload['ruleCandidate'];
+  knowledgeCandidate: AuthorityConflictPayload['knowledgeCandidate'];
+}
+
+export interface ImportAuthorityConflictDraft {
+  conflictReason: AuthorityConflictPayload['conflictReason'];
+  ruleCandidate: AuthorityConflictPayload['ruleCandidate'];
+  knowledgeCandidate: AuthorityConflictPayload['knowledgeCandidate'];
+}
+
+export interface LegacyKeDivergenceDraft {
+  entityId: string;
+  memoryItemId: string;
+  legacyGlAccountId: string;
+  appliedRuleId: string;
+  appliedGlAccountId: string;
 }
 
 // ─── Import Decision (KE → Rule Engine) ──────────────────────────
 
 export interface ImportDecision {
-  source: 'ke' | 'rule_engine' | 'ke_error';
+  source: 'ke' | 'rule_engine' | 'ke_error' | 'pending';
   glAccountId: string | null;
   matchedRuleId: string | null;
+  authorityConflict?: ImportAuthorityConflictDraft;
+  legacyKeDivergence?: LegacyKeDivergenceDraft;
 }
 
 // ─── RuleExecutionAudit on the productive import path (Wave 6 / S8) ────
@@ -197,8 +239,9 @@ function persistImportRuleExecutionAudits(
  * Entity Resolution → Treatment Lookup → Rule Engine fallback.
  *
  * Flow:
+ *   0. Missing/invalid movement direction → pending, without lookup/fallback
  *   1. resolveEntity(companyId, description) → KNOWN / UNKNOWN / ERROR
- *   2. If KNOWN: lookupTreatment(companyId, entityId) → FOUND / NOT_FOUND / ERROR
+ *   2. If KNOWN: direction-scoped lookupTreatment → FOUND / NOT_FOUND / ERROR
  *   3. FOUND → use KE treatment (glAccountId), skip rule engine
  *   4. NOT_FOUND → rule engine
  *   5. Any ERROR → ke_error (no rule engine, no AI)
@@ -208,16 +251,49 @@ function persistImportRuleExecutionAudits(
  * @param companyId — Company scope
  * @param description — Transaction description to classify
  * @param resolveRule — Callback that runs the rule engine (only called on MISS/UNKNOWN)
+ * @param direction — Validated movement direction; omission is pending, never 'any'
  * @returns ImportDecision with source, glAccountId, and matchedRuleId
  */
+function conflictReasonForRuleConsultation(
+  ruleConsult: ActiveRuleConsultation,
+): AuthorityConflictPayload['conflictReason'] {
+  if (ruleConsult.status === 'ambiguous') return 'rule_engine_ambiguous_vs_knowledge';
+  if (ruleConsult.status === 'invalid') return 'active_rule_missing_effective_gl_vs_knowledge';
+  if (ruleConsult.status === 'unavailable') return 'rule_engine_unavailable_vs_knowledge';
+  return 'rule_vs_authorized_pattern';
+}
+
+function buildAuthorityConflictDraft(
+  ruleConsult: ActiveRuleConsultation,
+  knowledgeCandidate: AuthorityConflictPayload['knowledgeCandidate'],
+  overrideReason?: AuthorityConflictPayload['conflictReason'],
+): ImportAuthorityConflictDraft {
+  return {
+    conflictReason: overrideReason ?? conflictReasonForRuleConsultation(ruleConsult),
+    ruleCandidate: {
+      engineMode: ruleConsult.engineMode,
+      status: ruleConsult.status,
+      matchedRuleId: ruleConsult.matchedRuleId,
+      glAccountId: ruleConsult.glAccountId,
+      candidateRuleIds: [...ruleConsult.evidence.candidateRuleIds],
+      reason: ruleConsult.evidence.reason,
+      ...(ruleConsult.evidence.errorCode ? { errorCode: ruleConsult.evidence.errorCode } : {}),
+    },
+    knowledgeCandidate,
+  };
+}
+
 export async function resolveImportDecision(
   keAdapter: MemoryAdapter,
   companyId: string,
   description: string,
   resolveRule: () => Promise<{ matchedRuleId: string | null; glAccountId: string | null }>,
+  direction?: 'debit' | 'credit',
+  consultRule?: () => Promise<ActiveRuleConsultation>,
 ): Promise<ImportDecision> {
-  let matchedRuleId: string | null = null;
-  let glAccountId: string | null = null;
+  if (direction !== 'debit' && direction !== 'credit') {
+    return { source: 'pending', glAccountId: null, matchedRuleId: null };
+  }
 
   // Step 1: Entity Resolution
   let entityResolution;
@@ -252,10 +328,13 @@ export async function resolveImportDecision(
     };
   }
 
-  // Step 3: KNOWN → Treatment Lookup
+  // Step 3: KNOWN → Treatment Lookup (with multi-factor authority verification)
   let treatment;
+  let accreditedHumanProvenance = false;
   try {
-    treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId);
+    const lookedUp = await lookupTreatmentWithAuthority(keAdapter, companyId, entityResolution.entityId, direction);
+    treatment = lookedUp.treatment;
+    accreditedHumanProvenance = lookedUp.accreditedHumanProvenance;
   } catch (treatmentError) {
     logger.error('[KE] Treatment lookup threw — not falling back to rule engine', {
       companyId,
@@ -275,29 +354,90 @@ export async function resolveImportDecision(
     return { source: 'ke_error', glAccountId: null, matchedRuleId: null };
   }
 
-  // Step 4b: Treatment FOUND → use KE treatment.
-  // KE-EVOL-003: authority depends on the stored treatment confidence.
-  // certain/tentative → KE authoritative (tentative exact keeps authority,
-  // per certified semantics). uncertain → the knowledge is questioned:
-  // NO GL is assigned from KE and the exact treatment evidence is preserved
-  // for traceability before the existing Rule Engine continues. A questioned
-  // treatment is NEVER transformed into NOT_FOUND and NEVER into ke_error.
+  // Step 4b: Treatment FOUND → use KE treatment ONLY when both confidence === 'certain'
+  // and multi-factor human provenance is verified (Alternative 1 integrity guard).
+  // Provisional ('tentative' / 'uncertain') or unaccredited items NEVER auto-assign GL
+  // or create JournalEntries; evidence is logged and evaluation continues to rule engine.
   if (treatment.status === 'FOUND') {
-    if (treatment.confidence === 'uncertain') {
-      logger.info('[KE] Exact treatment found with uncertain confidence — no KE authority; questioned treatment preserved for traceability; continuing to rule engine', {
-        companyId,
-        entityId: entityResolution.entityId,
-        memoryItemId: treatment.memoryItemId,
-        questionedGlAccountId: treatment.glAccountId,
-        confidence: treatment.confidence,
-      });
-    } else {
+    if (treatment.confidence === 'certain' && accreditedHumanProvenance === true) {
+      if (!consultRule) {
+        return {
+          source: 'ke',
+          glAccountId: treatment.glAccountId,
+          matchedRuleId: null,
+        };
+      }
+
+      const ruleConsult = await consultRule();
+      if (ruleConsult.status === 'matched' && ruleConsult.matchedRuleId && ruleConsult.glAccountId) {
+        const execution = await resolveRule();
+        if (
+          execution.matchedRuleId !== ruleConsult.matchedRuleId ||
+          execution.glAccountId !== ruleConsult.glAccountId
+        ) {
+          return {
+            source: 'pending',
+            glAccountId: null,
+            matchedRuleId: null,
+            authorityConflict: buildAuthorityConflictDraft(
+              ruleConsult,
+              {
+                kind: 'legacy_certain',
+                entityId: entityResolution.entityId,
+                memoryItemId: treatment.memoryItemId,
+                authorizedPatternId: null,
+                glAccountId: treatment.glAccountId,
+              },
+              'rule_engine_ambiguous_vs_knowledge',
+            ),
+          };
+        }
+
+        return {
+          source: 'rule_engine',
+          glAccountId: execution.glAccountId,
+          matchedRuleId: execution.matchedRuleId,
+          ...(execution.glAccountId !== treatment.glAccountId && {
+            legacyKeDivergence: {
+              entityId: entityResolution.entityId,
+              memoryItemId: treatment.memoryItemId,
+              legacyGlAccountId: treatment.glAccountId,
+              appliedRuleId: execution.matchedRuleId,
+              appliedGlAccountId: execution.glAccountId,
+            },
+          }),
+        };
+      }
+
+      if (ruleConsult.status === 'no_match') {
+        return {
+          source: 'ke',
+          glAccountId: treatment.glAccountId,
+          matchedRuleId: null,
+        };
+      }
+
       return {
-        source: 'ke',
-        glAccountId: treatment.glAccountId,
+        source: 'pending',
+        glAccountId: null,
         matchedRuleId: null,
+        authorityConflict: buildAuthorityConflictDraft(ruleConsult, {
+          kind: 'legacy_certain',
+          entityId: entityResolution.entityId,
+          memoryItemId: treatment.memoryItemId,
+          authorizedPatternId: null,
+          glAccountId: treatment.glAccountId,
+        }),
       };
     }
+    logger.info('[KE] Exact treatment lacks accredited certain human authority — no KE authority; continuing to rule engine', {
+      companyId,
+      entityId: entityResolution.entityId,
+      memoryItemId: treatment.memoryItemId,
+      questionedGlAccountId: treatment.glAccountId,
+      confidence: treatment.confidence,
+      accreditedHumanProvenance,
+    });
   }
 
   // Step 4c: Treatment NOT_FOUND → structural match of AUTHORIZED patterns
@@ -307,8 +447,11 @@ export async function resolveImportDecision(
   // matching entirely — the exact knowledge was found, not missing.
   if (treatment.status === 'NOT_FOUND') {
   let structural: AuthorizedPatternMatch;
+  let verifiedAuthorization = false;
   try {
-    structural = await matchAuthorizedPattern(keAdapter, companyId, entityResolution.entityId, description, 'any');
+    const matched = await matchAuthorizedPatternWithAuthority(keAdapter, companyId, entityResolution.entityId, description, direction);
+    structural = matched.match;
+    verifiedAuthorization = matched.verifiedAuthorization;
   } catch (structuralError) {
     logger.error('[KE] Structural match threw — not falling back to rule engine', {
       companyId,
@@ -317,37 +460,100 @@ export async function resolveImportDecision(
     });
     return { source: 'ke_error', glAccountId: null, matchedRuleId: null };
   }
-  // Step 4d-a: structural MATCH → use the authorized learned treatment.
-  // No rule engine, no AI, no mutation of stored knowledge, no new
-  // authorization — the match executes knowledge, it does not create it.
-  // KE-EVOL-003: an uncertain structural match is NOT authority — the
-  // questioned match metadata (authorizedPatternId, matchedPatternIds,
-  // glAccountId, sourceCandidateId) is preserved for traceability and the
-  // existing Rule Engine continues. It is never degraded to no_match.
+  // Step 4d-a: structural MATCH → requires both confidence === 'certain' and
+  // verified pattern_authorization provenance before granting KE execution authority.
   if (structural.kind === 'match') {
-    if (structural.confidence === 'uncertain') {
-      logger.info('[KE] Authorized structural pattern matched with uncertain confidence — no KE authority; questioned match preserved for traceability; continuing to rule engine', {
-        companyId,
-        entityId: entityResolution.entityId,
-        authorizedPatternId: structural.authorizedPatternId,
-        matchedPatternIds: structural.matchedPatternIds,
-        questionedGlAccountId: structural.glAccountId,
-        sourceCandidateId: structural.sourceCandidateId,
-        confidence: structural.confidence,
-      });
-    } else {
-      logger.info('[KE] Authorized structural pattern matched — using learned treatment', {
-        companyId,
-        entityId: entityResolution.entityId,
-        authorizedPatternId: structural.authorizedPatternId,
-        matchedPatternIds: structural.matchedPatternIds,
-      });
+    if (structural.confidence === 'certain' && verifiedAuthorization === true) {
+      if (!consultRule) {
+        logger.info('[KE] Authorized structural pattern matched — using learned treatment', {
+          companyId,
+          entityId: entityResolution.entityId,
+          authorizedPatternId: structural.authorizedPatternId,
+          matchedPatternIds: structural.matchedPatternIds,
+        });
+        return {
+          source: 'ke',
+          glAccountId: structural.glAccountId,
+          matchedRuleId: null,
+        };
+      }
+
+      const ruleConsult = await consultRule();
+      if (
+        ruleConsult.status === 'matched' &&
+        ruleConsult.matchedRuleId &&
+        ruleConsult.glAccountId === structural.glAccountId
+      ) {
+        const execution = await resolveRule();
+        if (
+          execution.matchedRuleId !== ruleConsult.matchedRuleId ||
+          execution.glAccountId !== ruleConsult.glAccountId
+        ) {
+          return {
+            source: 'pending',
+            glAccountId: null,
+            matchedRuleId: null,
+            authorityConflict: buildAuthorityConflictDraft(
+              ruleConsult,
+              {
+                kind: 's10_authorized_pattern',
+                entityId: entityResolution.entityId,
+                memoryItemId: structural.authorizedPatternId,
+                authorizedPatternId: structural.authorizedPatternId,
+                glAccountId: structural.glAccountId,
+              },
+              'rule_engine_ambiguous_vs_knowledge',
+            ),
+          };
+        }
+
+        return {
+          source: 'rule_engine',
+          glAccountId: execution.glAccountId,
+          matchedRuleId: execution.matchedRuleId,
+        };
+      }
+
+      if (ruleConsult.status === 'no_match') {
+        logger.info('[KE] Authorized structural pattern matched — using learned treatment', {
+          companyId,
+          entityId: entityResolution.entityId,
+          authorizedPatternId: structural.authorizedPatternId,
+          matchedPatternIds: structural.matchedPatternIds,
+        });
+        return {
+          source: 'ke',
+          glAccountId: structural.glAccountId,
+          matchedRuleId: null,
+        };
+      }
+
       return {
-        source: 'ke',
-        glAccountId: structural.glAccountId,
+        source: 'pending',
+        glAccountId: null,
         matchedRuleId: null,
+        authorityConflict: buildAuthorityConflictDraft(ruleConsult, {
+          kind: 's10_authorized_pattern',
+          entityId: entityResolution.entityId,
+          memoryItemId: structural.authorizedPatternId,
+          authorizedPatternId: structural.authorizedPatternId,
+          glAccountId: structural.glAccountId,
+        }),
       };
     }
+    const logMessage = structural.confidence === 'uncertain'
+      ? '[KE] Authorized structural pattern matched with uncertain confidence — no KE authority; questioned match preserved for traceability; continuing to rule engine'
+      : '[KE] Structural pattern matched without verified certain authorization — no KE authority; questioned match preserved for traceability; continuing to rule engine';
+    logger.info(logMessage, {
+      companyId,
+      entityId: entityResolution.entityId,
+      authorizedPatternId: structural.authorizedPatternId,
+      matchedPatternIds: structural.matchedPatternIds,
+      questionedGlAccountId: structural.glAccountId,
+      sourceCandidateId: structural.sourceCandidateId,
+      confidence: structural.confidence,
+      verifiedAuthorization,
+    });
   }
 
   // Step 4d-b: structural ERROR → ke_error (explicit, never silent NO_MATCH)
@@ -454,6 +660,7 @@ export class ImportService {
     content,
     userId,
     bypassHolderValidation = false,
+    approvedProposalId,
   }: {
     companyId: string;
     bankAccountId: string | null;
@@ -463,7 +670,11 @@ export class ImportService {
     content: string;
     userId: string;
     bypassHolderValidation?: boolean;
+    approvedProposalId?: string;
   }): Promise<ImportResult> {
+    if (approvedProposalId && extension !== 'pdf') {
+      throw new AppError(400, 'La aprobación solo corresponde a un extracto PDF.', 'BANK_PROFILE_APPROVAL_INVALID');
+    }
     // ─── PDF parsing ──────────────────────────────────────────────────
     if (extension === 'pdf') {
       let transactions: ParsedTransaction[] = [];
@@ -474,11 +685,21 @@ export class ImportService {
       let startDate: Date | undefined;
       let endDate: Date | undefined;
       let accountHolder: string | undefined;
+      let requiresProfileApproval = false;
+      let suspiciousInstruction = false;
+      let profilePreview: ParsedPDFResult['profilePreview'];
+      let profileWarnings: string[] = [];
+      const approvedProfile = approvedProposalId ? await resolveApprovedBankProfile({
+        companyId, approvalId: approvedProposalId, statementDigest: createHash('sha256').update(buffer).digest('hex'),
+      }) : undefined;
+      if (approvedProposalId && !approvedProfile) {
+        throw new AppError(409, 'La aprobación no corresponde a este archivo o dejó de ser válida.', 'BANK_PROFILE_APPROVAL_INVALID');
+      }
 
       try {
         const pdfStart = performance.now();
         logger.info('Starting PDF parse', { fileName });
-        const parsed = await parsePDFAsync(buffer, { fileName, companyId, userId });
+        const parsed = await parsePDFAsync(buffer, { fileName, companyId, userId, ...(approvedProfile ? { approvedProfile } : {}) });
         trackPDFParseDuration(fileName, performance.now() - pdfStart);
         logger.info('PDF parsed', {
           fileName,
@@ -500,6 +721,10 @@ export class ImportService {
         startDate = parsed.startDate;
         endDate = parsed.endDate;
         accountHolder = parsed.accountHolder;
+        requiresProfileApproval = parsed.requiresProfileApproval === true;
+        suspiciousInstruction = parsed.suspiciousInstruction === true;
+        profilePreview = parsed.profilePreview;
+        profileWarnings = parsed.warnings;
       } catch (parseError) {
         if (parseError instanceof MathMismatchError) {
           throw parseError;
@@ -508,9 +733,19 @@ export class ImportService {
           // A provider outage/config problem is a 503 with a typed code, not a client validation error.
           throw parseError;
         }
+        if (parseError instanceof BankProfileRegexError) {
+          // Preserve the safe matching-boundary status/code, not arbitrary parser exceptions.
+          throw parseError;
+        }
         throw new ValidationError(
           parseError instanceof Error ? parseError.message : 'Error al parsear el archivo PDF',
         );
+      }
+
+      // Record the warning without copying statement text or account details.
+      if (suspiciousInstruction && userId) {
+        await createAuditLogWithRetry({ companyId, userId, action: 'BANK_STATEMENT_INSTRUCTION_WARNING', entity: 'BankStatement' })
+          .catch(() => logger.warn('Could not record statement security warning'));
       }
 
       // Pre-validation of account holder name
@@ -551,6 +786,25 @@ export class ImportService {
             );
           }
         }
+      }
+
+      // A proposal is not an import. Persist only its structured rules and a
+      // document digest; the preview stays in the response and no bank data is written.
+      if (requiresProfileApproval) {
+        if (!profilePreview || profilePreview.transactionCount === 0) {
+          throw new ValidationError('El formato requiere revisión y no produjo movimientos para mostrar.');
+        }
+        const proposal = await createBankProfileProposal({
+          companyId, userId, proposal: profilePreview.profile,
+          statementDigest: createHash('sha256').update(buffer).digest('hex'),
+        });
+        throw new AppError(409, 'El formato requiere aprobación antes de importar.', 'BANK_PROFILE_APPROVAL_REQUIRED', {
+          approvalId: proposal.approvalId, digest: proposal.digest, bankName: profilePreview.profile.bankName,
+          transactionCount: profilePreview.transactionCount, openingBalance: profilePreview.openingBalance,
+          closingBalance: profilePreview.closingBalance, inflows: profilePreview.inflows, outflows: profilePreview.outflows,
+          mathValid: profilePreview.mathValid, mismatch: profilePreview.mismatch, warnings: profileWarnings,
+          ...(suspiciousInstruction ? { suspiciousInstruction: true } : {}),
+        });
       }
 
       // Guard: validate before touching the DB — no phantom accounts on failed imports
@@ -620,6 +874,7 @@ export class ImportService {
         ...result,
         newAccountCreated: pdfNewAccount,
         bankAccountName: bankAccount.accountName,
+        ...(suspiciousInstruction ? { suspiciousInstruction: true } : {}),
       };
     }
 
@@ -835,6 +1090,11 @@ export class ImportService {
       throw new ValidationError('No hay transacciones para importar');
     }
 
+    // A pending classification is not permission to store invalid money.
+    if (transactions.some((txn) => !Number.isFinite(txn.amount))) {
+      throw new ValidationError('El importe del movimiento debe ser un número finito.');
+    }
+
     const sorted = [...transactions].sort((a, b) => a.date.getTime() - b.date.getTime());
 
     const startDate = balanceInfo?.startDate || sorted[0]!.date;
@@ -993,6 +1253,8 @@ export class ImportService {
         string,
         { source: DecisionSource; matchedRuleId: string | null }
       >();
+      const authorityConflictByHash = new Map<string, ImportAuthorityConflictDraft>();
+      const legacyDivergenceByHash = new Map<string, LegacyKeDivergenceDraft>();
 
       if (shadowEnabled) {
         shadowSummary = createEmptyShadowImportSummary();
@@ -1003,6 +1265,9 @@ export class ImportService {
 
       for (let idx = 0; idx < uniqueTransactions.length; idx++) {
         const txn = uniqueTransactions[idx]!;
+        const direction = Number.isFinite(txn.amount) && txn.amount !== 0
+          ? (txn.amount < 0 ? 'debit' : 'credit')
+          : undefined;
 
         // ─── KE → Rule Engine decision (productive function) ──────
         const decision = await resolveImportDecision(
@@ -1028,20 +1293,20 @@ export class ImportService {
             // usable outcome (winning rule + action, or a genuine no-match).
             // Never authority: no confidence promotion, no permanent
             // knowledge, no classification change.
-            if (resolution.matchedRuleId && resolution.glAccountId) {
+            if (direction && resolution.matchedRuleId && resolution.glAccountId) {
               await recordRuleExecutionEvidence(keAdapter, companyId, {
                 kind: 'RULE_MATCHED',
                 ruleId: resolution.matchedRuleId,
                 glAccountId: resolution.glAccountId,
                 originalDescription: txn.description,
-                direction: txn.amount < 0 ? 'debit' : 'credit',
+                direction,
                 transactionId: uniqueHashes[idx],
               });
-            } else if (!resolution.matchedRuleId) {
+            } else if (direction && !resolution.matchedRuleId) {
               await recordRuleExecutionEvidence(keAdapter, companyId, {
                 kind: 'RULE_NOT_MATCHED',
                 originalDescription: txn.description,
-                direction: txn.amount < 0 ? 'debit' : 'credit',
+                direction,
                 transactionId: uniqueHashes[idx],
               });
             }
@@ -1068,6 +1333,20 @@ export class ImportService {
 
             return resolution;
           },
+          direction,
+          () =>
+            consultActiveImportRule(
+              {
+                id: uniqueHashes[idx]!,
+                date: txn.date,
+                description: txn.description,
+                amount: txn.amount,
+                bankAccountId,
+                reference: txn.reference,
+              },
+              bankRules,
+              companyId,
+            ),
         );
 
         const matchedRuleId = decision.matchedRuleId;
@@ -1098,8 +1377,14 @@ export class ImportService {
             matchedRuleId,
           });
         }
+        if (decision.authorityConflict) {
+          authorityConflictByHash.set(uniqueHashes[idx]!, decision.authorityConflict);
+        }
+        if (decision.legacyKeDivergence) {
+          legacyDivergenceByHash.set(uniqueHashes[idx]!, decision.legacyKeDivergence);
+        }
 
-        if (shadowEnabled && shadowSummary) {
+        if (decision.source !== 'pending' && shadowEnabled && shadowSummary) {
           const execResult = runShadowComparison(
             {
               id: uniqueHashes[idx],
@@ -1203,31 +1488,56 @@ export class ImportService {
         data: transactionsToInsert,
       });
 
-      // §GAP8-2E — persist FINAL_DECISION_SOURCE traces (same tx = atomic
-      // with the insert). Only rows with a final GL decision are traced.
-      if (finalDecisionByHash.size > 0) {
-        const traceTxns = await tx.bankTransaction.findMany({
+      // Level 1 + Level 2: Persist authority conflicts linked to real persisted
+      // BankTransaction IDs before acquiring Level 3/4 locks.
+      let persistedConflicts: ImportAuthorityConflictSummary[] = [];
+      let conflictAuditRecords: Array<{
+        approvalId: string;
+        payload: AuthorityConflictPayload;
+        userId: string;
+        entityId: string;
+      }> = [];
+      if (authorityConflictByHash.size > 0) {
+        const conflictTxns = await tx.bankTransaction.findMany({
           where: {
             statementId: statement.id,
-            importHash: { in: [...finalDecisionByHash.keys()] },
-            glAccountId: { not: null },
+            importHash: { in: [...authorityConflictByHash.keys()] },
           },
           select: { id: true, importHash: true },
         });
-        for (const traceTx of traceTxns) {
-          const decision = finalDecisionByHash.get(traceTx.importHash ?? '');
-          if (!decision) continue;
-          await recordFinalDecisionTrace(
-            {
-              companyId,
-              transactionId: traceTx.id,
-              source: decision.source,
-              userId,
-              matchedRuleId: decision.matchedRuleId,
-            },
-            tx as unknown as Prisma.TransactionClient,
-          );
+        const conflictInputs: CreateAuthorityConflictInput[] = [];
+        for (const conflictTx of conflictTxns) {
+          const hash = conflictTx.importHash;
+          if (!hash) continue;
+          const draft = authorityConflictByHash.get(hash);
+          if (!draft) continue;
+          conflictInputs.push({
+            companyId,
+            userId: userId ?? 'system',
+            knowledgeId: draft.knowledgeCandidate.entityId,
+            transactionId: conflictTx.id,
+            importHash: hash,
+            statementId: statement.id,
+            bankAccountId,
+            conflictReason: draft.conflictReason,
+            ruleCandidate: draft.ruleCandidate,
+            knowledgeCandidate: draft.knowledgeCandidate,
+          });
         }
+        const batchResult = await createAuthorityConflictsBatchIfEligible(
+          tx as unknown as Prisma.TransactionClient,
+          companyId,
+          conflictInputs,
+        );
+        conflictAuditRecords = batchResult.createdConflicts;
+        persistedConflicts = batchResult.createdConflicts.map((c) => ({
+          approvalId: c.approvalId,
+          transactionId: c.payload.transactionId,
+          importHash: c.payload.importHash,
+          conflictReason: c.payload.conflictReason,
+          ruleCandidate: c.payload.ruleCandidate,
+          knowledgeCandidate: c.payload.knowledgeCandidate,
+        }));
       }
 
       // Wave 6 / S8 — collect the rule-classified rows for the post-commit
@@ -1248,7 +1558,7 @@ export class ImportService {
         }
       }
 
-      // Create journal entries for transactions with auto-assigned GL accounts
+      // Level 3: Create journal entries for transactions with auto-assigned GL accounts
       const createdTxs = await tx.bankTransaction.findMany({
         where: { statementId: statement.id, glAccountId: { not: null }, journalEntryId: null },
         select: { id: true, date: true, amount: true, description: true, glAccountId: true },
@@ -1276,13 +1586,78 @@ export class ImportService {
         await JournalEntryService.recalculateBalance(tx as any, glAccountId);
       }
 
-       
+      // Level 4: Chained AuditLog writes at the tail of tx (strict lock order Level 1 → 2 → 3 → 4)
+      if (finalDecisionByHash.size > 0) {
+        const traceTxns = await tx.bankTransaction.findMany({
+          where: {
+            statementId: statement.id,
+            importHash: { in: [...finalDecisionByHash.keys()] },
+            glAccountId: { not: null },
+          },
+          select: { id: true, importHash: true },
+        });
+        for (const traceTx of traceTxns) {
+          const decision = finalDecisionByHash.get(traceTx.importHash ?? '');
+          if (!decision) continue;
+          await recordFinalDecisionTrace(
+            {
+              companyId,
+              transactionId: traceTx.id,
+              source: decision.source,
+              userId,
+              matchedRuleId: decision.matchedRuleId,
+            },
+            tx as unknown as Prisma.TransactionClient,
+          );
+        }
+      }
+
+      if (legacyDivergenceByHash.size > 0) {
+        const divTxns = await tx.bankTransaction.findMany({
+          where: {
+            statementId: statement.id,
+            importHash: { in: [...legacyDivergenceByHash.keys()] },
+          },
+          select: { id: true, importHash: true },
+        });
+        for (const divTx of divTxns) {
+          const div = legacyDivergenceByHash.get(divTx.importHash ?? '');
+          if (!div) continue;
+          await createAuditLogWithRetry(
+            {
+              companyId,
+              userId: userId ?? null,
+              action: IMPORT_RULE_OVER_LEGACY_KE_DIVERGENCE_ACTION,
+              entity: 'BankTransaction',
+              entityId: divTx.id,
+              details: JSON.stringify(div),
+            },
+            tx as unknown as Prisma.TransactionClient,
+          );
+        }
+      }
+
+      for (const cAudit of conflictAuditRecords) {
+        await createAuditLogWithRetry(
+          {
+            companyId,
+            userId: cAudit.userId,
+            action: IMPORT_AUTHORITY_CONFLICT_AUDIT_ACTION,
+            entity: 'BankTransaction',
+            entityId: cAudit.entityId,
+            details: JSON.stringify({ approvalId: cAudit.approvalId, ...cAudit.payload }),
+          },
+          tx as unknown as Prisma.TransactionClient,
+        );
+      }
+
       await ImportService.recalculateBalances(tx as any, bankAccountId);
 
       return {
         statementId: statement.id,
         autoCategorizedCount,
         insertedCount: transactionsToInsert.length,
+        authorityConflicts: persistedConflicts,
       };
     });
 
@@ -1350,6 +1725,9 @@ export class ImportService {
       autoCategorizedCount: result.autoCategorizedCount,
       duplicatesSkipped,
       ...(rejectedRows.length > 0 && { rejectedRows }),
+      ...(result.authorityConflicts.length > 0 && {
+        authorityConflicts: result.authorityConflicts,
+      }),
       ...(policyObservation !== undefined && { policyObservation }),
     };
   }

@@ -122,7 +122,7 @@ export function ImportDropZone({
         isDragging
           ? 'border-primary bg-primary/5 scale-[1.01]'
           : files.length > 0
-            ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/50 dark:bg-emerald-950/20'
+            ? 'border-success/40 bg-success/15'
             : 'border-muted-foreground/25 hover:border-primary/50 hover:bg-muted/50',
         uploading && 'pointer-events-none opacity-60',
       )}

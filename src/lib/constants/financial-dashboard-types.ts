@@ -17,16 +17,16 @@ export interface Transaction {
   matchedRuleGlAccountName?: string | null;
 }
 
-// Color Palette Constants matching the original visual identity
+// Color Palette Constants — resolves to the infographic design tokens in globals.css
 export const PALETTE = {
-  verde: '#1D9E75',
-  rojo: '#D85A30',
-  morado: '#534AB7',
-  azul: '#378ADD',
-  ambar: '#BA7517',
-  gris: '#888780',
-  verdeClaro: 'rgba(29, 158, 117, 0.85)',
-  rojoClaro: 'rgba(216, 90, 48, 0.85)',
+  verde: 'var(--chart-2)',
+  rojo: 'var(--app-destructive)',
+  morado: 'var(--chart-4)',
+  azul: 'var(--chart-1)',
+  ambar: 'var(--chart-3)',
+  gris: 'var(--chart-5)',
+  verdeClaro: 'color-mix(in oklab, var(--chart-2) 85%, transparent)',
+  rojoClaro: 'color-mix(in oklab, var(--app-destructive) 85%, transparent)',
 };
 
 export const MONTHS_SPANISH = [

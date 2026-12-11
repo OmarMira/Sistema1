@@ -54,6 +54,7 @@ export type ViewName =
 interface AuthState {
   user: User | null;
   isAuthenticated: boolean;
+  passwordChangeNotice: boolean;
   activeCompany: Company | null;
   currentView: ViewName;
   sidebarOpen: boolean;
@@ -82,6 +83,7 @@ export const useAuthStore = create<AuthState>()(
     (set, get) => ({
       user: null,
       isAuthenticated: false,
+      passwordChangeNotice: false,
       activeCompany: null,
       currentView: 'landing' as ViewName,
       sidebarOpen: true,
@@ -95,6 +97,7 @@ export const useAuthStore = create<AuthState>()(
         set({
           user,
           isAuthenticated: true,
+          passwordChangeNotice: false,
           currentView: 'dashboard',
         }),
 
@@ -104,6 +107,7 @@ export const useAuthStore = create<AuthState>()(
         set({
           user: null,
           isAuthenticated: false,
+          passwordChangeNotice: false,
           activeCompany: null,
           currentView: 'landing',
           sidebarOpen: true,

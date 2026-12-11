@@ -3,6 +3,7 @@ import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireCurrentUserId } from '@/lib/context-storage';
 import { requireGlobalAdminRole } from '@/lib/rbac';
 import { safeFetch } from '@/lib/security/safe-fetch';
+import { prepareAiRequestBody } from '@/lib/ai-provider-request';
 import { getAiConfig, isMaskedKeyPayload, maskAiApiKey, setAiConfig, setAiConfigMetadata, type AiConfig } from '@/lib/ai-config';
 import {
   AI_CONFIG,
@@ -33,14 +34,18 @@ export const GET = apiHandler(
             'Content-Type': 'application/json',
             'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
           },
-          body: JSON.stringify({
+          body: JSON.stringify(prepareAiRequestBody(config.baseUrl, {
             model: config.model || AI_CONFIG.DEFAULT_MODEL,
             messages: [{ role: 'user', content: 'ping' }],
-            max_tokens: 1,
-          }),
+            max_tokens: 128,
+          })),
           signal: AbortSignal.timeout(10000),
         });
-        aiAlive = verifyRes.ok || verifyRes.status === 429;
+        if (verifyRes.ok) {
+          const data = await verifyRes.json().catch(() => null);
+          const content = data?.choices?.[0]?.message?.content;
+          aiAlive = typeof content === 'string' && content.trim().length > 0;
+        }
       } catch {
         aiAlive = false;
       }

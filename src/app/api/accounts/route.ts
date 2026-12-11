@@ -179,7 +179,7 @@ export const POST = apiHandler(
     }
 
     // Check for duplicate code within company
-    const existing = await db.glAccount.findUnique({
+    const existing = parentId == null && await db.glAccount.findUnique({
       where: {
         companyId_code: {
           companyId,
@@ -195,17 +195,33 @@ export const POST = apiHandler(
       );
     }
 
-    // Validate parentId if provided
-    if (parentId) {
-      const parentAccount = await db.glAccount.findFirst({
-        where: { id: parentId, companyId },
-      });
-      if (!parentAccount) {
-        return NextResponse.json({ error: 'Parent account not found' }, { status: 404 });
-      }
-    }
-
     const account = await db.$transaction(async (tx) => {
+      if (parentId != null) {
+        // Serialize decisions for this parent. At READ COMMITTED the subsequent
+        // chart read sees the preceding lock holder's committed insertion.
+        const [parent] = await tx.$queryRaw<Array<{
+          code: string; accountType: string; normalBalance: string; isActive: boolean;
+        }>>`SELECT code, "accountType", "normalBalance", "isActive" FROM "GlAccount"
+            WHERE id = ${parentId} AND "companyId" = ${companyId} FOR UPDATE`;
+        if (!parent) return NextResponse.json({ error: 'Parent account not found' }, { status: 404 });
+        if (!parent.isActive || accountType !== parent.accountType || normalBalance !== parent.normalBalance) {
+          return NextResponse.json({ error: 'Parent account is inactive or does not match' }, { status: 409 });
+        }
+        const candidates = await tx.glAccount.findMany({
+          where: { companyId, OR: [{ parentId }, { code: { startsWith: `${parent.code}-` } }] },
+          select: { code: true, parentId: true, name: true },
+        });
+        const codes = new Set(candidates.map(row => row.code));
+        let suffix = 1;
+        const childCode = () => `${parent.code}-${String(suffix).padStart(2, '0')}`;
+        while (codes.has(childCode())) suffix++;
+        if (code !== childCode()) return NextResponse.json({ error: 'Child account code is stale or invalid' }, { status: 409 });
+        const nameKey = (value: string) => value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+        const key = nameKey(name);
+        if (!key || candidates.some(row => row.parentId === parentId && nameKey(row.name) === key)) {
+          return NextResponse.json({ error: 'Child account name is empty or already in use' }, { status: 409 });
+        }
+      }
       const created = await tx.glAccount.create({
         data: {
           companyId,
@@ -242,7 +258,8 @@ export const POST = apiHandler(
       }, tx as any);
 
       return created;
-    });
+    }, parentId == null ? undefined : { isolationLevel: 'ReadCommitted' });
+    if (account instanceof NextResponse) return account;
 
     journalAccountsCache.invalidate(companyId);
 

@@ -219,7 +219,7 @@ describe('Bank Rules Consolidation — Integration Tests', () => {
       expect(body.warning).toBeUndefined();
     });
 
-    it('maxApplyTransactions=0 debe bloquear todo y retornar warning', async () => {
+    it('maxApplyTransactions=0 (cap no positivo) es rechazado y no aplica ninguna transacción', async () => {
       const user = await createTestUser('test@example.com');
       const company = await createTestCompany('Blocked Co');
       await createTestCompanyMember(user.id, company.id);
@@ -230,7 +230,7 @@ describe('Bank Rules Consolidation — Integration Tests', () => {
       const token = await createSession(user.id);
       const glAccount = await createTestGlAccount({ companyId: company.id, code: '5001', name: 'Expense' });
 
-      await setupApplyAllTest(company.id, token, glAccount.id);
+      const { statement } = await setupApplyAllTest(company.id, token, glAccount.id);
 
       const req = new NextRequest('http://localhost/api/bank-rules/apply-all', {
         method: 'POST',
@@ -241,13 +241,16 @@ describe('Bank Rules Consolidation — Integration Tests', () => {
         body: JSON.stringify({ companyId: company.id }),
       });
       const res = await applyAll(req, { params: Promise.resolve({}) });
-      expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(body.matched).toBe(0);
-      expect(body.total).toBe(12);
-      expect(body.warning).toBeDefined();
-      expect(body.warning).toContain('0');
-      expect(body.warning).toContain('12');
+      // A stored cap that is not a positive integer is invalid configuration,
+      // not "apply nothing": the batch engine refuses it before matching
+      // anything (src/lib/services/apply-all-engine.ts:306-308), so the run
+      // fails closed instead of reporting a silent no-op as success.
+      expect(res.status).toBe(500);
+      const unclassified = await db.bankTransaction.count({
+        where: { statementId: statement.id, glAccountId: null },
+      });
+      expect(unclassified).toBe(12);
+      expect(await db.journalEntry.count({ where: { companyId: company.id } })).toBe(0);
     });
 
     it('maxApplyTransactions=5 con 12 pendientes debe aplicar 5 con warning', async () => {

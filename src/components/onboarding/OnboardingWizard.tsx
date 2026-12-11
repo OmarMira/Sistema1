@@ -32,6 +32,7 @@ import {
 import { useLanguageStore } from '@/store/language-store';
 import { useAuthStore } from '@/store/auth-store';
 import { logger } from '@/lib/logger';
+import { CompanyLinkedPeople } from '@/components/learning/CompanyLinkedPeople';
 
 // Pasos del Wizard
 const STEPS = [
@@ -44,6 +45,7 @@ const STEPS = [
 
 export function OnboardingWizard() {
   const t = useLanguageStore((s) => s.t);
+  const locale = useLanguageStore((s) => s.language);
   const { activeCompany, hydrate } = useAuthStore();
 
   const [step, setStep] = useState(1);
@@ -199,6 +201,7 @@ export function OnboardingWizard() {
                 </SelectContent>
               </Select>
             </div>
+            {activeCompany?.id && <CompanyLinkedPeople key={activeCompany.id} companyId={activeCompany.id} locale={locale} />}
           </div>
         );
       case 2:
@@ -284,7 +287,7 @@ export function OnboardingWizard() {
       case 5:
         return (
           <div className="text-center space-y-4 py-6">
-            <CheckCircle2 className="mx-auto h-16 w-16 text-emerald-500 animate-pulse" />
+            <CheckCircle2 className="mx-auto h-16 w-16 text-success-text animate-pulse" />
             <p className="font-semibold text-lg">{t('onboarding.step6.ready')}</p>
             <p className="text-sm text-muted-foreground leading-relaxed">
               {t('onboarding.step6.confirm')}
@@ -320,12 +323,12 @@ export function OnboardingWizard() {
               animate={{ opacity: 1 }}
               className="text-center py-8 space-y-4 my-auto"
             >
-              <CheckCircle2 className="mx-auto h-16 w-16 text-emerald-500 animate-bounce" />
+              <CheckCircle2 className="mx-auto h-16 w-16 text-success-text animate-bounce" />
               <h3 className="text-2xl font-bold text-foreground">
                 {t('onboarding.success.title')}
               </h3>
               <p className="text-muted-foreground text-sm">{t('onboarding.success.description')}</p>
-              <div className="animate-pulse text-sm text-teal-600 font-mono mt-4">
+              <div className="animate-pulse text-sm text-primary-text font-mono mt-4">
                 Redirigiendo al sistema...
               </div>
             </motion.div>
@@ -334,7 +337,7 @@ export function OnboardingWizard() {
               <div>
                 <div className="mb-6">
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-bold uppercase tracking-widest text-teal-600">
+                    <span className="text-xs font-bold uppercase tracking-widest text-primary-text">
                       {t('onboarding.step')} {step} / {STEPS.length}
                     </span>
                     <span className="text-xs font-semibold text-muted-foreground">
@@ -343,7 +346,7 @@ export function OnboardingWizard() {
                   </div>
                   <div className="h-2 bg-secondary rounded-full overflow-hidden">
                     <motion.div
-                      className="h-full bg-teal-600"
+                      className="h-full bg-primary"
                       initial={{ width: 0 }}
                       animate={{ width: `${(step / STEPS.length) * 100}%` }}
                       transition={{ duration: 0.3 }}
@@ -391,7 +394,7 @@ export function OnboardingWizard() {
                 id="onboarding-next-btn"
                 onClick={handleNext}
                 disabled={isLoading}
-                className="bg-teal-600 hover:bg-teal-700 text-white"
+                className="bg-primary hover:bg-primary/90 text-white"
               >
                 {t('common.next')} <ArrowRight className="ml-2 h-4 w-4" />
               </Button>
@@ -400,7 +403,7 @@ export function OnboardingWizard() {
                 id="onboarding-complete-btn"
                 onClick={handleComplete}
                 disabled={isLoading}
-                className="bg-teal-600 hover:bg-teal-700 text-white"
+                className="bg-primary hover:bg-primary/90 text-white"
               >
                 {isLoading ? (
                   <>

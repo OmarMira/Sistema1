@@ -1,8 +1,17 @@
 // TX-RECLASSIFY-UI-001 — Integration tests (T24–T36)
 // Real PATCH /api/transactions/[id] re-classification of a CATEGORIZED
 // transaction: void of the previous journal entry, re-post to the new GL,
-// balance handling, and KE learning — all per the EXISTING published contract.
+// balance handling — all per the EXISTING published contract.
 // Plus protection of the published TX-REVIEW-UI-001 uncategorized queue.
+//
+// BR-04 part 3 (implicit learning separation) — CONTRACT UPDATED: the boundary
+// passes `learnTreatment: false`, `isTreatmentLearningAuthorized` denies and
+// `executeKnowledgeEnginePhase` returns before resolving/confirming any
+// identity or writing any knowledge. The S10 block below used to pin the
+// implicit learning loop through PATCH; it now pins the opposite guarantee on
+// the same wiring: a per-transaction correction applies the books and teaches
+// NOTHING reusable. The explicit learning channels are covered separately
+// (tests/api/company-knowledge/*, tests/portable-recovery-postgres/br04-*).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -481,7 +490,7 @@ describe('TX-RECLASSIFY-UI-001 — real PATCH re-classification wiring (T24–T3
     );
   });
 
-  it('T31+T32: existing learning receives the human correction (KNOWN entity)', async () => {
+  it('T31+T32: no treatment is learned from a per-transaction correction (KNOWN entity)', async () => {
     seedTransaction({ id: 'tx-1', description: 'ABC 777 ENTITY-1', amount: -500, glAccountId: GL_A, withJournal: true });
     (resolveEntity as ReturnType<typeof vi.fn>).mockResolvedValue({
       status: 'KNOWN',
@@ -490,32 +499,20 @@ describe('TX-RECLASSIFY-UI-001 — real PATCH re-classification wiring (T24–T3
 
     const res = await PATCH(patchRequest('tx-1', GL_B), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(res.status).toBe(200);
-    expect(learnEntityTreatment).toHaveBeenCalledWith(
-      expect.anything(),
-      COMPANY_A,
-      'entity-1',
-      GL_B,
-      'any',
-      'user_correction',
-      'tx-1',
-    );
 
-    // T32: resulting knowledge/confidence follows the existing policy — the
-    // real learnEntityTreatment wrote a classification item with the new GL.
+    // BR-04 part 3: the correction is applied (T24–T30 above) and the
+    // knowledge phase never starts — not even entity resolution.
+    expect(resolveEntity).not.toHaveBeenCalled();
+    expect(learnEntityTreatment).not.toHaveBeenCalled();
+
+    // T32: resulting knowledge is unchanged — no classification item carries
+    // the corrected GL, because nothing was written.
     const adapter = makeAdapter();
     const items = await adapter.getByType(COMPANY_A, 'classification');
-    const learned = items.find((i) => {
-      try {
-        const parsed = JSON.parse(i.content) as { entityId?: string; glAccountId?: string };
-        return parsed.entityId === 'entity-1' && parsed.glAccountId === GL_B;
-      } catch {
-        return false;
-      }
-    });
-    expect(learned).toBeDefined();
+    expect(items).toHaveLength(0);
   });
 
-  it('T33: a subsequent equivalent occurrence can leverage the corrected knowledge via existing KE behavior', async () => {
+  it('T33: no reusable knowledge results from PATCH, so no later occurrence can inherit it', async () => {
     seedTransaction({ id: 'tx-1', description: 'ABC 777 ENTITY-1', amount: -500, glAccountId: GL_A, withJournal: true });
     (resolveEntity as ReturnType<typeof vi.fn>).mockResolvedValue({
       status: 'KNOWN',
@@ -524,15 +521,12 @@ describe('TX-RECLASSIFY-UI-001 — real PATCH re-classification wiring (T24–T3
     const first = await PATCH(patchRequest('tx-1', GL_B), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(first.status).toBe(200);
 
-    // Second equivalent occurrence: the KE store holds the corrected treatment
-    // and lookupTreatment (existing behavior) can serve it.
+    // The KE read contract proves the absence: there is no treatment to serve,
+    // so a later equivalent movement inherits nothing from this correction.
     const adapter = makeAdapter();
-    const { lookupTreatment } = await import('@/memory/classification-knowledge');
     const lookup = await lookupTreatment(adapter, COMPANY_A, 'entity-1');
-    expect(lookup.status).toBe('FOUND');
-    if (lookup.status === 'FOUND') {
-      expect(lookup.glAccountId).toBe(GL_B);
-    }
+    expect(lookup.status).toBe('NOT_FOUND');
+    expect(mockDb._memoryVersions).toHaveLength(0);
   });
 
   it('T22: cross-tenant transaction cannot be re-classified (404, no leak)', async () => {
@@ -564,12 +558,15 @@ describe('TX-RECLASSIFY-UI-001 — TX-REVIEW-UI-001 queue protection (T34–T36)
   });
 });
 
-// ─── S10/PASO 1A — identity confirmation closes the learning loop ──────────
-// GL-only reclassification NEVER auto-creates identity; explicit
-// confirmedEntity persists CompanyKnowledge + treatment + observation so a
-// second occurrence X' resolves KNOWN and reuses the learned GL.
+// ─── S10/PASO 1A — explicit identity confirmation no longer learns via PATCH ──
+// BR-04 part 3: a per-transaction correction is NOT an authorization to teach
+// reusable entity knowledge. `confirmedEntity` is still accepted and validated
+// at the boundary (400 on malformed input), but the post-commit phase returns
+// before confirming identity or learning a treatment, so no CompanyKnowledge,
+// treatment, observation or memoryVersion is ever written from this route.
+// Cases 1 and 1b (GL-only) keep their original meaning and stay green.
 
-describe('S10/PASO 1A — explicit identity confirmation closes the learning loop', () => {
+describe('S10/PASO 1A — explicit identity confirmation is gated at the boundary (BR-04 part 3)', () => {
   const DESCRIPTION = 'ACME INV 2026-001';
 
   function confirmRequest(id: string, glAccountId: string) {
@@ -601,174 +598,87 @@ describe('S10/PASO 1A — explicit identity confirmation closes the learning loo
     expect(mockDb._companyKnowledge).toHaveLength(0);
   });
 
-  it('2. UNKNOWN + confirmedEntity → identity learned, treatment + observation persisted, NO_CONFLICT', async () => {
-    // first_appearance_unknown → identity_confirmed → company_knowledge_created
+  it('2. UNKNOWN + confirmedEntity → NO identity, NO treatment, NO observation, NO audit', async () => {
     seedTransaction({ id: 'tx-1', description: DESCRIPTION, amount: -100, glAccountId: GL_A, withJournal: true });
 
     const res = await PATCH(confirmRequest('tx-1', GL_B), { params: Promise.resolve({ id: 'tx-1' }) });
-    // detectConflictingPattern → NO_CONFLICT → 200 (never 409).
     expect(res.status).toBe(200);
 
-    // companyKnowledge created under the transaction's companyId with the
-    // observed description registered as an alias.
-    expect(mockDb._companyKnowledge).toHaveLength(1);
-    const knowledge = mockDb._companyKnowledge[0];
-    expect(knowledge.companyId).toBe(COMPANY_A);
-    expect(knowledge.canonicalName).toBe('ACME Corp');
-    expect(knowledge.status).toBe('active');
-    expect(knowledge.aliases as string[]).toContain(DESCRIPTION);
-    const entityId = knowledge.id as string;
-    expect(entityId).toBeTruthy();
+    // Nothing reusable is written for the entity.
+    expect(mockDb._companyKnowledge).toHaveLength(0);
+    expect(mockDb.companyKnowledge.create).not.toHaveBeenCalled();
+    expect(mockDb.knowledgeAudit.create).not.toHaveBeenCalled();
+    expect(learnEntityTreatment).not.toHaveBeenCalled();
 
-    // Treatment learned for the new knowledge id and promoted to certain.
     const adapter = makeAdapter();
-    const lookup = await lookupTreatment(adapter, COMPANY_A, entityId);
-    expect(lookup.status).toBe('FOUND');
-    if (lookup.status === 'FOUND') {
-      expect(lookup.glAccountId).toBe(GL_B);
-      expect(lookup.confidence).toBe('certain');
-    }
+    expect(await adapter.getByType(COMPANY_A, 'classification')).toHaveLength(0);
+    expect(await adapter.getByType(COMPANY_A, 'classification_observation')).toHaveLength(0);
+    expect(await adapter.getByType(COMPANY_A, 'classification_conflicting_pattern')).toHaveLength(0);
 
-    // Classification memoryItem carries entityId + glAccountId.
-    const classItems = await adapter.getByType(COMPANY_A, 'classification');
-    const learned = classItems.find((i) => {
-      try {
-        const parsed = JSON.parse(i.content) as { entityId?: string; glAccountId?: string };
-        return parsed.entityId === entityId && parsed.glAccountId === GL_B;
-      } catch {
-        return false;
-      }
-    });
-    expect(learned).toBeDefined();
-
-    // Observation recorded.
-    const observations = await adapter.getByType(COMPANY_A, 'classification_observation');
-    expect(observations.length).toBeGreaterThanOrEqual(1);
-    const obs = observations.map((o) => {
-      try {
-        return JSON.parse(o.content) as { entityId?: string; originalDescription?: string };
-      } catch {
-        return {};
-      }
-    });
-    expect(obs.some((o) => o.entityId === entityId && o.originalDescription === DESCRIPTION)).toBe(true);
-
-    // NO_CONFLICT: no conflicting-pattern artifact was persisted.
-    const conflicts = await adapter.getByType(COMPANY_A, 'classification_conflicting_pattern');
-    expect(conflicts).toHaveLength(0);
-
-    // Audit entry written by confirmEntityIdentity.
-    expect(mockDb.knowledgeAudit.create).toHaveBeenCalled();
+    // The authorized correction itself stands.
+    const body = (await res.json()) as { transaction: { glAccountId: string } };
+    expect(body.transaction.glAccountId).toBe(GL_B);
   });
 
-  it('3. Second-appearance loop: X\' resolves KNOWN and reuses the learned GL (first_appearance_unknown → explicit_correction_recorded → identity_confirmed → company_knowledge_created → knowledge_reused)', async () => {
+  it("3. No second-appearance loop exists: the description still resolves UNKNOWN after confirmation", async () => {
     seedTransaction({ id: 'tx-1', description: DESCRIPTION, amount: -100, glAccountId: GL_A, withJournal: true });
     const first = await PATCH(confirmRequest('tx-1', GL_B), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(first.status).toBe(200);
-    const entityId = mockDb._companyKnowledge[0].id as string;
+    expect(mockDb._companyKnowledge).toHaveLength(0);
 
-    // knowledge_reused: real resolveEntity now returns KNOWN for X'.
+    // knowledge_reused is impossible: the identity was never persisted, so the
+    // real resolver reports UNKNOWN for the very description that was sent.
     const resolution = await resolveEntity(COMPANY_A, DESCRIPTION);
-    expect(resolution.status).toBe('KNOWN');
-    if (resolution.status === 'KNOWN') {
-      expect(resolution.entityId).toBe(entityId);
-    }
+    expect(resolution.status).toBe('UNKNOWN');
 
-    const adapter = makeAdapter();
-    const lookup = await lookupTreatment(adapter, COMPANY_A, entityId);
-    expect(lookup.status).toBe('FOUND');
-    if (lookup.status === 'FOUND') {
-      expect(lookup.glAccountId).toBe(GL_B);
-    }
-
-    // Second occurrence X' — PATCH WITHOUT confirmedEntity goes down the
-    // KNOWN learning path with the existing entityId (no human identity
-    // decision needed).
-    (learnEntityTreatment as ReturnType<typeof vi.fn>).mockClear();
+    // A second occurrence follows the same path (KNOWN learning never starts)
+    // and still creates no identity — no silent half-learning either.
     seedTransaction({ id: 'tx-2', description: DESCRIPTION, amount: -80, glAccountId: null });
     const second = await PATCH(patchRequest('tx-2', GL_B), { params: Promise.resolve({ id: 'tx-2' }) });
     expect(second.status).toBe(200);
-    expect(learnEntityTreatment).toHaveBeenCalledWith(
-      expect.anything(),
-      COMPANY_A,
-      entityId,
-      GL_B,
-      'any',
-      'user_correction',
-      'tx-2',
-    );
-    // Still exactly one identity — the loop reused it, never duplicated it.
-    expect(mockDb._companyKnowledge).toHaveLength(1);
+    expect(learnEntityTreatment).not.toHaveBeenCalled();
+    expect(mockDb._companyKnowledge).toHaveLength(0);
   });
 
-  it('5. Company isolation: company A confirmation invisible to company B', async () => {
+  it('5. Company isolation: the confirmation writes nothing for company A or company B', async () => {
     seedTransaction({ id: 'tx-1', description: DESCRIPTION, amount: -100, glAccountId: GL_A, withJournal: true });
     const res = await PATCH(confirmRequest('tx-1', GL_B), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(res.status).toBe(200);
-    const entityId = mockDb._companyKnowledge[0].id as string;
 
-    // resolveEntity under company B → UNKNOWN (tenant-scoped store read).
-    const foreign = await resolveEntity(COMPANY_B, DESCRIPTION);
-    expect(foreign.status).toBe('UNKNOWN');
+    // The confirmation is invisible everywhere because it was never persisted.
+    expect(await resolveEntity(COMPANY_B, DESCRIPTION)).toMatchObject({ status: 'UNKNOWN' });
+    expect(await resolveEntity(COMPANY_A, DESCRIPTION)).toMatchObject({ status: 'UNKNOWN' });
 
-    // Treatment lookup under company B for that entityId → NOT_FOUND.
-    const adapter = makeAdapter();
-    const lookup = await lookupTreatment(adapter, COMPANY_B, entityId);
-    expect(lookup.status).toBe('NOT_FOUND');
-
-    // Company B data untouched: no knowledge rows, no memory items.
+    expect(mockDb._companyKnowledge.filter((r) => r.companyId === COMPANY_A)).toHaveLength(0);
     expect(mockDb._companyKnowledge.filter((r) => r.companyId === COMPANY_B)).toHaveLength(0);
-    const bItems = await adapter.getByType(COMPANY_B, 'classification');
-    expect(bItems).toHaveLength(0);
+
+    const adapter = makeAdapter();
+    expect(await adapter.getByType(COMPANY_B, 'classification')).toHaveLength(0);
   });
 
-  it('6. Later GL correction: single active treatment, memoryVersion write, confidence intact', async () => {
+  it('6. Later GL correction: no MEMORY version write, no parallel knowledge, accounting applied', async () => {
     seedTransaction({ id: 'tx-1', description: DESCRIPTION, amount: -100, glAccountId: GL_A, withJournal: true });
     const first = await PATCH(confirmRequest('tx-1', GL_B), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(first.status).toBe(200);
-    const entityId = mockDb._companyKnowledge[0].id as string;
 
     const adapter = makeAdapter();
-    const before = await lookupTreatment(adapter, COMPANY_A, entityId);
-    expect(before.status).toBe('FOUND');
-    const itemId = before.status === 'FOUND' ? before.memoryItemId : '';
-    const versionsBefore = mockDb._memoryVersions.filter((v) => v.itemId === itemId);
-    const maxVersionBefore = Math.max(...versionsBefore.map((v) => v.versionNumber as number));
+    const before = await lookupTreatment(adapter, COMPANY_A, 'entity-1');
+    expect(before.status).toBe('NOT_FOUND');
 
-    // Same entity, now KNOWN — different GL, no confirmedEntity needed.
+    // Same movement, corrected again to gl-c.
     const second = await PATCH(patchRequest('tx-1', 'gl-c'), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(second.status).toBe(200);
 
-    // EXACTLY ONE active classification item for the entityId (the write path
-    // UPDATED the existing item — no parallel contradictory knowledge).
-    const classItems = await adapter.getByType(COMPANY_A, 'classification');
-    const forEntity = classItems.filter((i) => {
-      if (i.status !== 'active') return false;
-      try {
-        return (JSON.parse(i.content) as { entityId?: string }).entityId === entityId;
-      } catch {
-        return false;
-      }
-    });
-    expect(forEntity).toHaveLength(1);
+    // The books follow the latest correction...
+    expect(mockDb._bankTransactions.find((t) => t.id === 'tx-1')?.glAccountId).toBe('gl-c');
 
-    // memoryVersion versioning write occurred (C4/C5 update path).
-    const versionsAfter = mockDb._memoryVersions.filter((v) => v.itemId === itemId);
-    const maxVersionAfter = Math.max(...versionsAfter.map((v) => v.versionNumber as number));
-    expect(maxVersionAfter).toBeGreaterThan(maxVersionBefore);
-    expect(mockDb.memoryVersion.create).toHaveBeenCalled();
-
-    // Confidence handling: still a single FOUND treatment with the new GL,
-    // promoted to certain by the existing human-confirmation path.
-    const after = await lookupTreatment(adapter, COMPANY_A, entityId);
-    expect(after.status).toBe('FOUND');
-    if (after.status === 'FOUND') {
-      expect(after.glAccountId).toBe('gl-c');
-      expect(after.confidence).toBe('certain');
-    }
+    // ...and no knowledge versioning happened for anyone.
+    expect(mockDb.memoryVersion.create).not.toHaveBeenCalled();
+    expect(mockDb._memoryVersions).toHaveLength(0);
+    expect(await adapter.getByType(COMPANY_A, 'classification')).toHaveLength(0);
   });
 
-  it('7. GET status endpoint: UNKNOWN before confirmation, KNOWN after', async () => {
+  it('7. GET status endpoint: UNKNOWN before AND after a PATCH carrying confirmedEntity', async () => {
     seedTransaction({ id: 'tx-1', description: DESCRIPTION, amount: -100, glAccountId: GL_A, withJournal: true });
 
     const before = await GET(getRequest('tx-1'), { params: Promise.resolve({ id: 'tx-1' }) });
@@ -783,10 +693,12 @@ describe('S10/PASO 1A — explicit identity confirmation closes the learning loo
     const patch = await PATCH(confirmRequest('tx-1', GL_B), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(patch.status).toBe(200);
 
+    // The identity was never confirmed, so the status endpoint still says
+    // UNKNOWN and reports no entityId — the honest answer.
     const after = await GET(getRequest('tx-1'), { params: Promise.resolve({ id: 'tx-1' }) });
     expect(after.status).toBe(200);
     const afterBody = (await after.json()) as { entityStatus: string; entityId?: string };
-    expect(afterBody.entityStatus).toBe('KNOWN');
-    expect(afterBody.entityId).toBe(mockDb._companyKnowledge[0].id);
+    expect(afterBody.entityStatus).toBe('UNKNOWN');
+    expect(afterBody.entityId).toBeUndefined();
   });
 });

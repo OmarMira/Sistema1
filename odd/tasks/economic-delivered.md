@@ -1,0 +1,14 @@
+# Economic delivery acknowledgement
+Internal recipient acknowledgement only. Base c518f01; no commit.
+
+## Specs
+S1. «Recibir la referencia a una emisión existente y los identificadores exactos de las alternativas recibidas.» «Verificar el permiso del actor y su correspondencia con el destinatario de la emisión.»
+S2. «Rechazar emisiones inexistentes, ajenas, adulteradas o que no estén en estado `PREPARED`.» «Validar que las alternativas acusadas pertenezcan a la copia preparada.»
+S3. «Registrar un acuse inmutable y asociado al `emissionId`.» «Conservar la fecha original del primer acuse.» «Garantizar idempotencia bajo concurrencia mediante persistencia, no solamente mediante consultas previas.» «Rechazar reintentos que intenten cambiar el conjunto de alternativas previamente confirmado.»
+S4. «Mantener el resultado de `PREPARED` sin modificaciones.» «Utilizar PostgreSQL descartable y movimientos sintéticos.» «Otro escritor de auditoría concurrente → cadena íntegra.» «Ausencia de escrituras en movimientos, reglas y asientos.»
+
+## Tasks
+T1 | S1–S4 | DELIVERED internal operation + PostgreSQL proofs | complete locally, no commit; 7 DELIVERED + 5 PREPARED PostgreSQL tests PASS, 32 regressions PASS, TypeScript PASS
+
+## Log
+L1 — ORDEN — PASO 4, FASE 2: IMPLEMENTAR DELIVERED. Objetivo: implementar exclusivamente el registro verificable de recepción de una emisión económica previamente preparada. DELIVERED representa que un componente destinatario autorizado confirmó haber recibido una emisión PREPARED. No significa que el usuario la leyó, la aceptó ni autorizó una clasificación contable. No confiar en identidades, versiones, permisos o evidencias aportadas por el cliente. No aceptar acuses desde otras empresas. No permitir que un usuario confirme en nombre de otro. No exponer la copia histórica mediante lectores genéricos. No sustituir un acuse real por la mera preparación de una respuesta HTTP. Utilizar `AuditLog.entity = "EconomicSuggestionEmission"` en todos los eventos asociados. No crear tablas ni migraciones. Emisión PREPARED válida → un DELIVERED. Dos acuses simultáneos idénticos → una sola constancia. Acuse repetido después del commit → misma constancia y fecha. Mismo identificador con alternativas diferentes → conflicto. Emisión de otra empresa → rechazo sin filtración. Usuario distinto del destinatario → rechazo. Alternativa inexistente o no preparada → rechazo completo. Fallo durante el sellado → rollback completo. Ejecutar TypeScript y las pruebas relacionadas. No implementar PRESENTED. No modificar suggestEconomicMeaning(). No modificar la lógica aprobada de PREPARED, salvo incompatibilidad bloqueante documentada. No implementar correcciones ni retiros. No crear endpoints ni interfaz. No modificar importador ni motor contable. No crear migraciones. No escribir datos reales. No hacer commit, push ni merge. No incluir cambios locales ajenos.

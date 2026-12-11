@@ -495,7 +495,7 @@ export function JournalPage() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="size-8 text-emerald-600 hover:text-emerald-700"
+                            className="size-8 text-success-text"
                             onClick={(e) => {
                               e.stopPropagation();
                               requestAction(entry.id, 'post');

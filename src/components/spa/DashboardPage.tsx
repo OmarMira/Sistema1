@@ -192,7 +192,7 @@ export function DashboardPage() {
           <p className="text-sm text-muted-foreground">{t('dashboard.overview')}</p>
         </div>
         {error && !loading && (
-          <Badge variant="secondary" className="w-fit gap-1 text-amber-600 border-amber-300">
+          <Badge variant="secondary" className="w-fit gap-1 text-warning border-warning/40">
             <AlertTriangle className="size-3" />
             {t('common.warning')} — {t('dashboard.loadError')}
           </Badge>
@@ -204,8 +204,8 @@ export function DashboardPage() {
         <StatCard
           title={t('dashboard.totalAssets')}
           value={formatCurrency(d.totalAssets)}
-          icon={<TrendingUp className="size-5 text-emerald-700" />}
-          iconBg="bg-emerald-100 dark:bg-emerald-950"
+          icon={<TrendingUp className="size-5 text-success-text" />}
+          iconBg="bg-success/15"
           delta={d.deltas.assets}
           deltaUpIsGood
           loading={loading}
@@ -213,8 +213,8 @@ export function DashboardPage() {
         <StatCard
           title={t('dashboard.totalLiabilities')}
           value={formatCurrency(Math.abs(d.totalLiabilities))}
-          icon={<TrendingDown className="size-5 text-amber-700" />}
-          iconBg="bg-amber-100 dark:bg-amber-950"
+          icon={<TrendingDown className="size-5 text-warning" />}
+          iconBg="bg-warning/15"
           delta={d.deltas.liabilities}
           deltaUpIsGood={false}
           loading={loading}
@@ -222,8 +222,8 @@ export function DashboardPage() {
         <StatCard
           title={t('dashboard.currentRevenue')}
           value={formatCurrency(d.periodRevenue)}
-          icon={<ArrowUpRight className="size-5 text-teal-700" />}
-          iconBg="bg-teal-100 dark:bg-teal-950"
+          icon={<ArrowUpRight className="size-5 text-primary-text" />}
+          iconBg="bg-primary/15"
           delta={d.deltas.revenue}
           deltaUpIsGood
           loading={loading}
@@ -301,10 +301,10 @@ export function DashboardPage() {
       {d.upcomingPeriodEnds.length > 0 && (
         <motion.div variants={itemVariants}>
           <UtcEducationalModal>
-            <div className="flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900 dark:bg-amber-950/40 cursor-pointer hover:bg-amber-100/50 dark:hover:bg-amber-950/60 transition-all select-none hover:shadow-sm">
-              <AlertTriangle className="size-5 shrink-0 text-amber-600" />
+            <div className="flex items-center gap-3 rounded-lg border border-warning/40 bg-warning/15 p-4 cursor-pointer hover:bg-warning/25 transition-all select-none hover:shadow-sm">
+              <AlertTriangle className="size-5 shrink-0 text-warning" />
               <div className="flex-1 text-sm flex items-center justify-between gap-4">
-                <span className="font-medium text-amber-800 dark:text-amber-300">
+                <span className="font-medium text-warning">
                   {d.upcomingPeriodEnds
                     .map((p) => {
                       const template = t('dashboard.periodEnds');
@@ -314,7 +314,7 @@ export function DashboardPage() {
                     })
                     .join(', ')}
                 </span>
-                <span className="text-xs font-semibold text-amber-700 dark:text-amber-400 flex items-center gap-1 border border-amber-200 dark:border-amber-800/60 rounded-md px-2.5 py-1 bg-white/50 dark:bg-black/20 hover:bg-amber-100 dark:hover:bg-amber-900/30 transition-colors shrink-0">
+                <span className="text-xs font-semibold text-warning flex items-center gap-1 border border-warning/40 rounded-md px-2.5 py-1 bg-white/50 dark:bg-black/20 hover:bg-warning/25 transition-colors shrink-0">
                   <Info className="size-3.5" />
                   <span>{t('common.didacticSupport')}</span>
                 </span>

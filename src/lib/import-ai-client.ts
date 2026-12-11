@@ -1,5 +1,8 @@
 import { getAiConfig } from '@/lib/ai-config';
+import { prepareAiRequestBody } from '@/lib/ai-provider-request';
 import { AiConfigMissingError, ImportAiError } from '@/lib/ai-import-error';
+import { AppError } from '@/lib/api-error';
+import { assertAiCallAllowed, extractTotalTokens, reserveAiCall, settleAiCall } from '@/lib/ai-quota';
 import {
   AiProviderReconfigurationError,
   providerIdForCanonicalBaseUrl,
@@ -10,7 +13,12 @@ export async function requestImportProfile(
   systemPrompt: string,
   userPrompt: string,
   timeoutMs: number,
+  companyId?: string | null,
 ): Promise<string> {
+  if (typeof companyId !== 'string' || !companyId.trim()) {
+    throw new AppError(403, 'Company context is required for bank profile inference.', 'AI_COMPANY_SCOPE_REQUIRED');
+  }
+  await assertAiCallAllowed(companyId, undefined, { failClosedOnStorageError: true });
   let config;
   try {
     config = await getAiConfig();
@@ -41,13 +49,14 @@ export async function requestImportProfile(
       : { messages: [{ role: 'system', content: systemPrompt }, ...messages] }),
   };
 
+  const reservation = await reserveAiCall(companyId);
   try {
     const response = await fetch(`${config.baseUrl}/${anthropic ? 'messages' : 'chat/completions'}`, {
       method: 'POST',
       headers: anthropic
         ? { 'Content-Type': 'application/json', 'x-api-key': config.apiKey, 'anthropic-version': '2023-06-01' }
         : { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
-      body: JSON.stringify(body),
+      body: JSON.stringify(prepareAiRequestBody(config.baseUrl, body)),
       signal: AbortSignal.timeout(timeoutMs),
       redirect: 'error',
     });
@@ -58,6 +67,10 @@ export async function requestImportProfile(
       throw new ImportAiError('AI_PROVIDER_UNAVAILABLE', { reason, providerStatus: response.status });
     }
     const data = await response.json();
+    const tokens = extractTotalTokens(data) || (anthropic
+      ? Math.max(0, Number(data.usage?.input_tokens) || 0) + Math.max(0, Number(data.usage?.output_tokens) || 0)
+      : 0);
+    await settleAiCall(reservation, tokens);
     if (data.choices?.[0]?.finish_reason === 'length' || data.stop_reason === 'max_tokens') {
       throw new ImportAiError('AI_PROFILE_GENERATION_FAILED', { reason: 'response_truncated' });
     }
@@ -70,7 +83,7 @@ export async function requestImportProfile(
     }
     return content;
   } catch (error) {
-    if (error instanceof ImportAiError) throw error;
+    if (error instanceof ImportAiError || error instanceof AppError) throw error;
     if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) {
       throw new ImportAiError('AI_PROVIDER_UNAVAILABLE', { reason: 'timeout' });
     }

@@ -16,6 +16,8 @@ import { useLanguageStore } from '@/store/language-store';
 import { useAuthStore } from '@/store/auth-store';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { logger } from '@/lib/logger';
+import { MovementBreakdownForm } from './MovementBreakdownForm';
+import { requiresMovementBreakdown } from '@/lib/services/movement-breakdown-policy';
 import type { EntityType } from '@/internal/company-knowledge/entity/types';
 
 interface ReclassifyTransaction {
@@ -207,7 +209,10 @@ export function ReclassifyDialog({
           <DialogDescription>{t('banks.reclassifyTx.description')}</DialogDescription>
         </DialogHeader>
 
-        {transaction && (
+        {transaction && !transaction.glAccountId && requiresMovementBreakdown(transaction.description) ? (
+          <MovementBreakdownForm key={transaction.id} transaction={transaction} accounts={accounts} companyId={activeCompany?.id ?? ''}
+            onResolved={(accountId) => { onReclassified(transaction.id, accountId); onOpenChange(false); }} />
+        ) : transaction && (
           <div className="space-y-4">
             <div className="space-y-1 rounded-md border p-3 text-sm">
               <p className="font-medium">{transaction.description}</p>
@@ -216,7 +221,7 @@ export function ReclassifyDialog({
                 {transaction.amount.toFixed(2)}
               </p>
               {decisionExplanation && (
-                <p className="text-xs text-teal-600 dark:text-teal-400 font-medium mt-1">
+                <p className="text-xs text-primary-text font-medium mt-1">
                   Clasificado por: {decisionExplanation.label}
                 </p>
               )}
@@ -239,7 +244,7 @@ export function ReclassifyDialog({
                 placeholder={t('banks.reclassifyTx.selectAccount')}
               />
               {isNoOp && (
-                <p className="text-xs text-amber-600 dark:text-amber-400">
+                <p className="text-xs text-warning">
                   {t('banks.reclassifyTx.sameAccount')}
                 </p>
               )}

@@ -99,18 +99,18 @@ export function FlowKpiCards({
       >
         {/* Inflows */}
         <motion.div variants={cardVariants}>
-          <Card className="relative overflow-hidden border-emerald-500/10 dark:border-emerald-500/5 bg-gradient-to-br from-card to-emerald-500/[0.02]">
+          <Card className="relative overflow-hidden border-success/10 dark:border-success/5 bg-gradient-to-br from-card to-success/[0.02]">
             <CardContent className="p-5">
               <div className="flex items-start justify-between">
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     {dt.inflows}
                   </p>
-                  <p className="text-2xl font-bold tracking-tight text-emerald-600 dark:text-emerald-400">
+                  <p className="text-2xl font-bold tracking-tight text-success-text">
                     {formatCurrency(totalInflows)}
                   </p>
                 </div>
-                <div className="flex size-9 items-center justify-center rounded-lg bg-emerald-100 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400">
+                <div className="flex size-9 items-center justify-center rounded-lg bg-success/15 text-success-text">
                   <ArrowUpRight className="size-5" />
                 </div>
               </div>
@@ -168,18 +168,18 @@ export function FlowKpiCards({
 
         {/* Tx Count */}
         <motion.div variants={cardVariants}>
-          <Card className="relative overflow-hidden border-sky-500/10 dark:border-sky-500/5 bg-gradient-to-br from-card to-sky-500/[0.01]">
+          <Card className="relative overflow-hidden border-primary/10 dark:border-primary/5 bg-gradient-to-br from-card to-primary/[0.01]">
             <CardContent className="p-5">
               <div className="flex items-start justify-between">
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     {dt.transactions}
                   </p>
-                  <p className="text-2xl font-bold tracking-tight text-sky-600 dark:text-sky-400">
+                  <p className="text-2xl font-bold tracking-tight text-primary-text">
                     {transactionCount}
                   </p>
                 </div>
-                <div className="flex size-9 items-center justify-center rounded-lg bg-sky-100 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400">
+                <div className="flex size-9 items-center justify-center rounded-lg bg-primary/15 text-primary-text">
                   <Activity className="size-4" />
                 </div>
               </div>

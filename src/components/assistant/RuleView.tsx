@@ -2,7 +2,7 @@
 
 import { useRef, useEffect, useCallback, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Bot, Sparkles, Loader2, Send, AlertCircle, FilePlus2, Save, CheckCircle, X, Settings } from 'lucide-react';
+import { Bot, Sparkles, Loader2, Send, AlertCircle, FilePlus2, Save, CheckCircle, X, Settings, Eye, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -35,6 +35,27 @@ interface RuleViewProps {
   ruleMessages: ChatMessage[];
   ruleIsComplete: boolean;
   handleSaveRule: () => void;
+  createdRuleId: string | null;
+  reviewPreview: {
+    totalCount: number;
+    totalAmount: number;
+    remaining: number;
+    matchedRules: Array<{ id: string; name: string; txIds: string[] }>;
+    movements: Array<{ id: string; date: string; description: string; amount: number }>;
+    period: string | null;
+  } | null;
+  reviewActivated: boolean;
+  reviewApplied: boolean;
+  reviewLoading: boolean;
+  reviewError: string;
+  /** Fase 3c — the period the user picked for the review ('YYYY-MM'), null = all. */
+  reviewPeriod: string | null;
+  /** Fase 3c — months offered by the picker, expanded from the previews seen. */
+  reviewPeriodOptions: string[];
+  onReviewPeriodChange: (period: string | null) => void;
+  onReviewPreview: () => void;
+  onReviewActivate: () => void;
+  onReviewApply: () => void;
 }
 
 export function RuleView({
@@ -51,9 +72,31 @@ export function RuleView({
   ruleMessages,
   ruleIsComplete,
   handleSaveRule,
+  createdRuleId,
+  reviewPreview,
+  reviewActivated,
+  reviewApplied,
+  reviewLoading,
+  reviewError,
+  reviewPeriod,
+  reviewPeriodOptions,
+  onReviewPeriodChange,
+  onReviewPreview,
+  onReviewActivate,
+  onReviewApply,
 }: RuleViewProps) {
   const t = useLanguageStore.getState().t;
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // Fase 3c — Spanish month label for a 'YYYY-MM' value in the period picker.
+  const MONTH_NAMES_ES = [
+    'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+    'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+  ] as const;
+  const periodMonthLabel = (month: string): string => {
+    const m = /^(\d{4})-(\d{2})$/.exec(month);
+    return m ? `${MONTH_NAMES_ES[Number(m[2]) - 1]} ${m[1]}` : month;
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -81,16 +124,16 @@ export function RuleView({
                   )}
                 >
                   {msg.role === 'assistant' && (
-                    <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-blue-600/20 mt-0.5">
-                      <Bot className="size-4 text-blue-400" />
+                    <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/20 mt-0.5">
+                      <Bot className="size-4 text-primary-text" />
                     </div>
                   )}
                   <div
                     className={cn(
                       'max-w-[80%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap',
                       msg.role === 'user'
-                        ? 'bg-blue-600 text-white rounded-br-md'
-                        : 'bg-white/10 text-slate-200 rounded-bl-md',
+                        ? 'bg-primary text-white rounded-br-md'
+                        : 'bg-white/10 text-foreground rounded-bl-md',
                     )}
                   >
                     {msg.content}
@@ -111,13 +154,13 @@ export function RuleView({
                 animate={{ opacity: 1, y: 0 }}
                 className="flex items-center gap-3"
               >
-                <div className="flex size-8 items-center justify-center rounded-lg bg-blue-600/20">
-                  <Bot className="size-4 text-blue-400" />
+                <div className="flex size-8 items-center justify-center rounded-lg bg-primary/20">
+                  <Bot className="size-4 text-primary-text" />
                 </div>
                 <div className="flex items-center gap-1 rounded-2xl bg-white/10 px-4 py-3 rounded-bl-md">
-                  <span className="size-2 rounded-full bg-blue-400 animate-bounce [animation-delay:-0.3s]" />
-                  <span className="size-2 rounded-full bg-blue-400 animate-bounce [animation-delay:-0.15s]" />
-                  <span className="size-2 rounded-full bg-blue-400 animate-bounce" />
+                  <span className="size-2 rounded-full bg-primary animate-bounce [animation-delay:-0.3s]" />
+                  <span className="size-2 rounded-full bg-primary animate-bounce [animation-delay:-0.15s]" />
+                  <span className="size-2 rounded-full bg-primary animate-bounce" />
                 </div>
               </motion.div>
             )}
@@ -128,10 +171,10 @@ export function RuleView({
                 initial={{ opacity: 0, y: 12, scale: 0.97 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 transition={{ type: 'spring', stiffness: 250, damping: 25 }}
-                className="rounded-xl bg-white/5 border border-emerald-500/30 overflow-hidden ml-11"
+                className="rounded-xl bg-white/5 border border-success/30 overflow-hidden ml-11"
               >
                 <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-                  <h4 className="text-sm font-semibold text-emerald-400 flex items-center gap-2">
+                  <h4 className="text-sm font-semibold text-success-text flex items-center gap-2">
                     <Sparkles className="size-4" />
                     {t('aiAssistant.parsedRule')}
                   </h4>
@@ -152,7 +195,7 @@ export function RuleView({
                             : t('ruleBuilder.lowConfidence')}
                       </Badge>
                     )}
-                    <Badge className="bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border-emerald-500/30">
+                    <Badge className="bg-success/20 text-success-text hover:bg-success/30 border-success/30">
                       Listo
                     </Badge>
                   </div>
@@ -162,7 +205,7 @@ export function RuleView({
                   <div className="space-y-1">
                     <Label
                       htmlFor="parsed-rule-name"
-                      className="text-[11px] font-medium uppercase tracking-wider text-slate-400"
+                      className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
                     >
                       Nombre
                     </Label>
@@ -170,13 +213,13 @@ export function RuleView({
                       id="parsed-rule-name"
                       value={parsedRule.name}
                       onChange={(e) => setParsedRule({ ...parsedRule, name: e.target.value })}
-                      className="bg-slate-900/40 border-white/10 text-white text-xs h-8 focus:ring-emerald-500/50"
+                      className="bg-card/40 border-white/10 text-white text-xs h-8 focus:ring-ring/50"
                     />
                   </div>
 
                   {/* Direction */}
                   <div className="space-y-1">
-                    <Label className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                    <Label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                       Dirección
                     </Label>
                     <Select
@@ -185,10 +228,10 @@ export function RuleView({
                         setParsedRule({ ...parsedRule, transactionDirection: val })
                       }
                     >
-                      <SelectTrigger className="bg-slate-900/40 border-white/10 text-white text-xs h-8">
+                      <SelectTrigger className="bg-card/40 border-white/10 text-white text-xs h-8">
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent className="bg-slate-900 border-white/10 text-white text-xs">
+                      <SelectContent className="bg-card border-white/10 text-white text-xs">
                         <SelectItem value="any">Cualquiera</SelectItem>
                         <SelectItem value="debit">Débito</SelectItem>
                         <SelectItem value="credit">Crédito</SelectItem>
@@ -203,7 +246,7 @@ export function RuleView({
                       className="col-span-2 grid grid-cols-2 gap-3 border-t border-white/5 pt-3 mt-1"
                     >
                       <div className="space-y-1">
-                        <Label className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                        <Label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                           Condición {parsedRule.conditions.length > 1 ? i + 1 : ''} (Tipo)
                         </Label>
                         <Select
@@ -214,10 +257,10 @@ export function RuleView({
                             setParsedRule({ ...parsedRule, conditions: updated });
                           }}
                         >
-                          <SelectTrigger className="bg-slate-900/40 border-white/10 text-white text-xs h-8">
+                          <SelectTrigger className="bg-card/40 border-white/10 text-white text-xs h-8">
                             <SelectValue />
                           </SelectTrigger>
-                          <SelectContent className="bg-slate-900 border-white/10 text-white text-xs">
+                          <SelectContent className="bg-card border-white/10 text-white text-xs">
                             <SelectItem value="contains">Contiene</SelectItem>
                             <SelectItem value="starts_with">Empieza con</SelectItem>
                             <SelectItem value="ends_with">Termina con</SelectItem>
@@ -228,7 +271,7 @@ export function RuleView({
                         </Select>
                       </div>
                       <div className="space-y-1">
-                        <Label className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                        <Label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                           Condición {parsedRule.conditions.length > 1 ? i + 1 : ''} (Valor)
                         </Label>
                         <Input
@@ -238,7 +281,7 @@ export function RuleView({
                             updated[i] = { ...updated[i], value: e.target.value };
                             setParsedRule({ ...parsedRule, conditions: updated });
                           }}
-                          className="bg-slate-900/40 border-white/10 text-white text-xs h-8 focus:ring-emerald-500/50"
+                          className="bg-card/40 border-white/10 text-white text-xs h-8 focus:ring-ring/50"
                         />
                       </div>
                     </div>
@@ -262,7 +305,7 @@ export function RuleView({
                       <>
                         {renderGlAccount && (
                           <div className="space-y-1">
-                            <Label className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                            <Label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                               Cuenta
                             </Label>
                             <Select
@@ -271,13 +314,13 @@ export function RuleView({
                                 setParsedRule({ ...parsedRule, glAccountName: val })
                               }
                             >
-                              <SelectTrigger className="bg-slate-900/40 border-white/10 text-white text-xs h-8">
+                              <SelectTrigger className="bg-card/40 border-white/10 text-white text-xs h-8">
                                 <SelectValue placeholder="Seleccionar cuenta..." />
                               </SelectTrigger>
-                              <SelectContent className="bg-slate-900 border-white/10 text-white text-xs max-h-60 overflow-y-auto">
+                              <SelectContent className="bg-card border-white/10 text-white text-xs max-h-60 overflow-y-auto">
                                 {accounts.map((acc) => (
                                   <SelectItem key={acc.id} value={acc.name}>
-                                    <span className="font-mono text-slate-500 mr-2">
+                                    <span className="font-mono text-muted-foreground mr-2">
                                       {acc.code}
                                     </span>
                                     {acc.name}
@@ -290,7 +333,7 @@ export function RuleView({
 
                         {showDebitGlAccount && (
                           <div className="space-y-1">
-                            <Label className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                            <Label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                               Cuenta (salidas)
                             </Label>
                             <Select
@@ -299,13 +342,13 @@ export function RuleView({
                                 setParsedRule({ ...parsedRule, debitGlAccountName: val })
                               }
                             >
-                              <SelectTrigger className="bg-slate-900/40 border-white/10 text-white text-xs h-8">
+                              <SelectTrigger className="bg-card/40 border-white/10 text-white text-xs h-8">
                                 <SelectValue placeholder="Seleccionar cuenta de débito..." />
                               </SelectTrigger>
-                              <SelectContent className="bg-slate-900 border-white/10 text-white text-xs max-h-60 overflow-y-auto">
+                              <SelectContent className="bg-card border-white/10 text-white text-xs max-h-60 overflow-y-auto">
                                 {accounts.map((acc) => (
                                   <SelectItem key={acc.id} value={acc.name}>
-                                    <span className="font-mono text-slate-500 mr-2">
+                                    <span className="font-mono text-muted-foreground mr-2">
                                       {acc.code}
                                     </span>
                                     {acc.name}
@@ -318,7 +361,7 @@ export function RuleView({
 
                         {showCreditGlAccount && (
                           <div className="space-y-1">
-                            <Label className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                            <Label className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                               Cuenta (entradas)
                             </Label>
                             <Select
@@ -327,13 +370,13 @@ export function RuleView({
                                 setParsedRule({ ...parsedRule, creditGlAccountName: val })
                               }
                             >
-                              <SelectTrigger className="bg-slate-900/40 border-white/10 text-white text-xs h-8">
+                              <SelectTrigger className="bg-card/40 border-white/10 text-white text-xs h-8">
                                 <SelectValue placeholder="Seleccionar cuenta de crédito..." />
                               </SelectTrigger>
-                              <SelectContent className="bg-slate-900 border-white/10 text-white text-xs max-h-60 overflow-y-auto">
+                              <SelectContent className="bg-card border-white/10 text-white text-xs max-h-60 overflow-y-auto">
                                 {accounts.map((acc) => (
                                   <SelectItem key={acc.id} value={acc.name}>
-                                    <span className="font-mono text-slate-500 mr-2">
+                                    <span className="font-mono text-muted-foreground mr-2">
                                       {acc.code}
                                     </span>
                                     {acc.name}
@@ -351,7 +394,7 @@ export function RuleView({
                   <div className="space-y-1">
                     <Label
                       htmlFor="parsed-rule-priority"
-                      className="text-[11px] font-medium uppercase tracking-wider text-slate-400"
+                      className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground"
                     >
                       Prioridad
                     </Label>
@@ -367,7 +410,7 @@ export function RuleView({
                           setParsedRule({ ...parsedRule, priority: val });
                         }
                       }}
-                      className="bg-slate-900/40 border-white/10 text-white text-xs h-8 focus:ring-emerald-500/50"
+                      className="bg-card/40 border-white/10 text-white text-xs h-8 focus:ring-ring/50"
                     />
                   </div>
                 </div>
@@ -376,18 +419,18 @@ export function RuleView({
                   <div className="border-t border-white/10 px-4 py-3">
                     <div className={`rounded-lg p-3 border ${
                       (parsedRule.confidence ?? 0.85) >= 0.8
-                        ? 'bg-green-500/5 border-green-500/20'
+                        ? 'bg-success/10 border-success/20'
                         : (parsedRule.confidence ?? 0.85) >= 0.5
-                          ? 'bg-amber-500/5 border-amber-500/20'
+                          ? 'bg-warning/10 border-warning/20'
                           : 'bg-red-500/5 border-red-500/20'
                     }`}>
-                      <p className="text-xs text-slate-300 leading-relaxed">
+                      <p className="text-xs text-foreground leading-relaxed">
                         {parsedRule.explanation}
                       </p>
                       {parsedRule.uncertaintyReasons && parsedRule.uncertaintyReasons.length > 0 && (
                         <ul className="mt-2 space-y-1">
                           {parsedRule.uncertaintyReasons.map((reason, idx) => (
-                            <li key={idx} className="text-xs text-slate-400 flex items-start gap-1">
+                            <li key={idx} className="text-xs text-muted-foreground flex items-start gap-1">
                               <span className="text-red-400 mt-0.5">•</span>
                               {reason}
                             </li>
@@ -402,7 +445,7 @@ export function RuleView({
                   <Button
                     onClick={handleSaveRule}
                     disabled={isLoading}
-                    className="w-full bg-emerald-600 hover:bg-emerald-500 text-white"
+                    className="w-full bg-success hover:bg-success/90 text-white"
                   >
                     {isLoading ? (
                       <Loader2 className="size-4 animate-spin mr-2" />
@@ -419,22 +462,109 @@ export function RuleView({
           /* Welcome screen when no messages yet */
           <div className="mx-auto max-w-lg space-y-6">
             <div className="flex items-start gap-3">
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-blue-600/15">
-                <Sparkles className="size-5 text-blue-400" />
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/15">
+                <Sparkles className="size-5 text-primary-text" />
               </div>
               <div>
                 <h3 className="text-base font-semibold text-white">{t('aiAssistant.ruleTitle')}</h3>
-                <p className="mt-1 text-sm leading-relaxed text-slate-400">
+                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
                   {t('aiAssistant.ruleInstructions')}
                 </p>
                 <div className="mt-3 rounded-lg bg-white/5 border border-white/10 px-3 py-2">
-                  <p className="text-sm text-blue-300 font-mono">{t('aiAssistant.ruleExample')}</p>
+                  <p className="text-sm text-primary-text font-mono">{t('aiAssistant.ruleExample')}</p>
                 </div>
               </div>
             </div>
           </div>
         )}
       </div>
+
+      {/* Reviewed rule lifecycle */}
+      {createdRuleId && (
+        <AnimatePresence>
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            className="shrink-0 border-t border-white/10 bg-card/60 px-6 py-4 space-y-3"
+          >
+            <p className="text-sm font-semibold text-success-text">Regla creada como borrador</p>
+            {reviewError && (
+              <div className="flex items-center gap-2 rounded-lg bg-red-500/10 border border-red-500/20 px-3 py-2 text-xs text-red-300">
+                <AlertCircle className="size-4 shrink-0" />
+                <span className="flex-1">{reviewError}</span>
+              </div>
+            )}
+            {reviewApplied ? (
+              <p className="text-sm text-success-text">✅ Regla aplicada correctamente.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={onReviewPreview} disabled={reviewLoading}>
+                  {reviewLoading ? <Loader2 className="size-4 animate-spin mr-1" /> : <Eye className="size-4 mr-1" />}
+                  Vista previa
+                </Button>
+                <Button size="sm" variant="outline" onClick={onReviewActivate} disabled={reviewLoading || reviewActivated}>
+                  {reviewLoading ? <Loader2 className="size-4 animate-spin mr-1" /> : <Zap className="size-4 mr-1" />}
+                  {reviewActivated ? 'Activada' : 'Activar'}
+                </Button>
+                <Button size="sm" className="bg-success hover:bg-success/90 text-white" onClick={onReviewApply} disabled={reviewLoading || !reviewActivated || !reviewPreview}>
+                  {reviewLoading ? <Loader2 className="size-4 animate-spin mr-1" /> : <CheckCircle className="size-4 mr-1" />}
+                  Aplicar
+                </Button>
+                {reviewPreview && (
+                  <div className="w-full rounded-lg bg-white/5 border border-white/10 px-3 py-2 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                      <span>
+                        {reviewPreview.totalCount} movimientos • ${reviewPreview.totalAmount.toLocaleString()}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {reviewPeriodOptions.length > 0 && (
+                          <Select
+                            value={reviewPeriod ?? 'all'}
+                            onValueChange={(val) => onReviewPeriodChange(val === 'all' ? null : val)}
+                            disabled={reviewLoading}
+                          >
+                            <SelectTrigger className="h-7 w-auto gap-1 bg-card/40 border-white/10 text-white text-xs">
+                              <SelectValue placeholder="Período" />
+                            </SelectTrigger>
+                            <SelectContent className="bg-card border-white/10 text-white text-xs max-h-60 overflow-y-auto">
+                              <SelectItem value="all">Todos los períodos</SelectItem>
+                              {reviewPeriodOptions.map((month) => (
+                                <SelectItem key={month} value={month}>
+                                  {periodMonthLabel(month)}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
+                        {reviewPreview.period && (
+                          <span className="font-mono text-muted-foreground">Periodo: {reviewPreview.period}</span>
+                        )}
+                      </div>
+                    </div>
+                    {(reviewPreview.movements?.length ?? 0) > 0 && (
+                      <ul className="max-h-32 space-y-1 overflow-y-auto text-xs">
+                        {reviewPreview.movements
+                          // Fase 3c — render guard: when a period is picked only
+                          // in-range movements ever render (the server already
+                          // scoped the preview to the same period).
+                          .filter((m) => !reviewPeriod || m.date.slice(0, 7) === reviewPeriod)
+                          .map((m) => (
+                          <li key={m.id} className="flex items-center gap-2 text-foreground">
+                            <span className="font-mono text-muted-foreground shrink-0">{m.date}</span>
+                            <span className="flex-1 truncate">{m.description}</span>
+                            <span className="font-mono shrink-0">{m.amount.toLocaleString()}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </motion.div>
+        </AnimatePresence>
+      )}
 
       {/* Error Banner */}
       <AnimatePresence>
@@ -481,7 +611,7 @@ export function RuleView({
                 hasMessages ? 'Responde la pregunta de la IA...' : t('aiAssistant.inputPlaceholder')
               }
               rows={hasMessages ? 1 : 2}
-              className="w-full resize-none rounded-xl bg-white/5 border border-white/10 px-4 py-3 pr-12 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-all"
+              className="w-full resize-none rounded-xl bg-white/5 border border-white/10 px-4 py-3 pr-12 text-sm text-white placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/50 focus:border-primary/50 transition-all"
               style={{ maxHeight: '120px' }}
               onInput={(e) => {
                 const el = e.target as HTMLTextAreaElement;
@@ -493,7 +623,7 @@ export function RuleView({
               size="icon"
               onClick={handleRuleSubmit}
               disabled={!ruleInput.trim() || isLoading}
-              className="absolute right-2 bottom-2 size-8 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-30 text-white"
+              className="absolute right-2 bottom-2 size-8 rounded-lg bg-primary hover:bg-primary/90 disabled:opacity-30 text-white"
             >
               {isLoading ? (
                 <Loader2 className="size-4 animate-spin" />
@@ -503,7 +633,7 @@ export function RuleView({
             </Button>
           </div>
         </div>
-        <p className="mt-1.5 text-center text-[11px] text-slate-500">
+        <p className="mt-1.5 text-center text-[11px] text-muted-foreground">
           {t('aiAssistant.shiftEnterHint')}
         </p>
       </div>
@@ -515,7 +645,7 @@ export function RuleView({
 function RuleField({ label, value }: { label: string; value: string }) {
   return (
     <div className="space-y-1">
-      <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">{label}</p>
+      <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{label}</p>
       <p className="text-sm text-white font-medium truncate">{value}</p>
     </div>
   );

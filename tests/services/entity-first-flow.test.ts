@@ -266,6 +266,10 @@ describe('Entity Classification Flow — Integration', () => {
       const gl = await createTestGlAccount({ companyId, code: '5010', name: 'Office Expense' });
 
       // 2. First classification with createRule=true (same path the POST route invokes).
+      // BR-04/§entity-rule-direction: an automatic-operation save (createRule)
+      // requires an explicit debit/credit scope — a missing, null or `any`
+      // direction is rejected before any context, rule or role-memory write
+      // (src/lib/services/entity-classifier.ts:239-245).
       await classifyEntity({
         companyId,
         pattern: 'acme corp',
@@ -275,6 +279,7 @@ describe('Entity Classification Flow — Integration', () => {
         source: 'user',
         userId,
         intent: 'OPERATING_EXPENSE',
+        transactionDirection: 'debit',
         createRule: true,
       });
 
@@ -290,7 +295,11 @@ describe('Entity Classification Flow — Integration', () => {
         where: { companyId, conditionValue: { contains: 'acme corp' } },
       });
       expect(rulesAfterFirst).toHaveLength(1);
-      expect(rulesAfterFirst[0]!.isActive).toBe(true);
+      // BR-03: the create path never activates a rule — `created-inactive` is
+      // the only state it writes (src/lib/services/entity-classifier.ts:196-217,
+      // `isActive: false`), because activation is a separate human permission.
+      expect(rulesAfterFirst[0]!.isActive).toBe(false);
+      expect(rulesAfterFirst[0]!.transactionDirection).toBe('debit');
 
       // 5. Identical retry (same classification again).
       await classifyEntity({
@@ -302,6 +311,7 @@ describe('Entity Classification Flow — Integration', () => {
         source: 'user',
         userId,
         intent: 'OPERATING_EXPENSE',
+        transactionDirection: 'debit',
         createRule: true,
       });
 

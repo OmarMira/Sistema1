@@ -223,7 +223,7 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
   return (
     <div className="w-full flex flex-col gap-5 max-h-[calc(100vh-100px)] overflow-hidden bg-background">
       <div className="pb-4 border-b border-border/30">
-        <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-primary to-indigo-500 bg-clip-text text-transparent">
+        <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-primary to-primary-text bg-clip-text text-transparent">
           {t('workflow.title')}
         </h1>
         <p className="text-sm text-muted-foreground mt-1">{t('workflow.subtitle')}</p>
@@ -295,7 +295,7 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                   markerHeight="5"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#10b981" />
+                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--app-success)" />
                 </marker>
                 <marker
                   id="arrow-active"
@@ -306,7 +306,7 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                   markerHeight="5"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#f59e0b" />
+                  <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--app-warning)" />
                 </marker>
                 <marker
                   id="arrow-locked"
@@ -319,7 +319,7 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                 >
                   <path
                     d="M 0 1.5 L 8 5 L 0 8.5 z"
-                    fill="#3f3f46"
+                    fill="var(--app-muted-foreground)"
                     className="dark:fill-zinc-700 fill-zinc-300"
                   />
                 </marker>
@@ -383,9 +383,9 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                   className={cn(
                     'absolute flex items-center gap-3 rounded-xl p-2.5 text-left border transition-all duration-300 shadow-sm',
                     isCompleted &&
-                      'border-emerald-500/40 bg-emerald-500/5 hover:bg-emerald-500/10 hover:scale-[1.02] active:scale-[0.98] cursor-pointer',
+                      'border-success/40 bg-success/15 hover:bg-success/25 hover:scale-[1.02] active:scale-[0.98] cursor-pointer',
                     isActive &&
-                      'border-amber-500/50 bg-amber-500/10 ring-2 ring-amber-500/40 shadow-[0_0_8px_rgba(245,158,11,0.2)] hover:scale-[1.02] active:scale-[0.98] cursor-pointer',
+                      'border-warning/40 bg-warning/15 ring-2 ring-warning/40 shadow-[0_0_8px_rgba(245,158,11,0.2)] hover:scale-[1.02] active:scale-[0.98] cursor-pointer',
                     isLocked && 'border-border/40 bg-muted/20 opacity-60 cursor-not-allowed',
                   )}
                   style={{
@@ -400,9 +400,9 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                     <div
                       className={cn(
                         'p-2 rounded-lg flex items-center justify-center border shrink-0',
-                        isCompleted && 'bg-emerald-500/10 border-emerald-500/20 text-emerald-500',
+                        isCompleted && 'bg-success/15 border-success/20 text-success-text',
                         isActive &&
-                          'bg-amber-500/15 border-amber-500/30 text-amber-500 shadow-inner',
+                          'bg-warning/15 border-warning/20 text-warning shadow-inner',
                         isLocked && 'bg-muted/40 border-border/30 text-muted-foreground',
                       )}
                     >
@@ -420,18 +420,18 @@ export function WorkflowPanel({ open, onOpenChange }: WorkflowPanelProps = {}) {
                             className={cn(
                               'inline-flex items-center rounded-sm px-1 py-0.2 text-[7px] font-bold border uppercase tracking-wide',
                               isCompleted &&
-                                'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
+                                'bg-success/15 text-success-text border-success/20',
                               isActive &&
-                                'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20',
+                                'bg-warning/15 text-warning border-warning/20',
                               isLocked && 'bg-muted text-muted-foreground border-border/50',
                             )}
                           >
                             {badgeText}
                           </span>
                           {isCompleted ? (
-                            <CheckCircle2 className="size-3 text-emerald-500" />
+                            <CheckCircle2 className="size-3 text-success-text" />
                           ) : isActive ? (
-                            <PlayCircle className="size-3 text-amber-500 animate-pulse" />
+                            <PlayCircle className="size-3 text-warning animate-pulse" />
                           ) : (
                             <Lock className="size-2.5 text-muted-foreground/60" />
                           )}

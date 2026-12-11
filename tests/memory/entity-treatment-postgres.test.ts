@@ -11,6 +11,16 @@ import {
   type ClassificationContent,
 } from '../../src/memory/classification-knowledge';
 import { createTestCompany, clearDatabase } from '../helpers/factories';
+import { requestContext } from '@/lib/context-storage';
+
+/**
+ * Production only lets a HUMAN-CONFIRMED treatment be moved by a NEW human
+ * decision, proven from the authenticated server request context
+ * (`hasHumanSessionAuthority`) — never from `source` alone.
+ */
+function asHumanSession<T>(companyId: string, fn: () => Promise<T>): Promise<T> {
+  return requestContext.run({ userId: 'test-human-reviewer', companyId }, fn);
+}
 
 const prisma = new PrismaClient();
 const runTx: TransactionRunner = (fn) => prisma.$transaction(fn);
@@ -55,16 +65,16 @@ describe('PostgreSQL — Entity Treatment C4/C5 versioning', () => {
       expect(lookup1.memoryItemId).toBe(itemId);
     }
 
-    // ── Step 3: UPDATE (different GL + direction) ───────────────
+    // ── Step 3: UPDATE (different GL + direction, new human decision) ─
 
-    const updateResult = await learnEntityTreatment(
+    const updateResult = await asHumanSession(company.id, () => learnEntityTreatment(
       adapter,
       company.id,
       entityId,
       'gl_pg_999',
       'credit',
-      'import_correction',
-    );
+      'user_correction',
+    ));
     expect(updateResult.status).toBe('UPDATED');
     if (updateResult.status === 'UPDATED') {
       // C4: MemoryItem.id must be stable
@@ -239,10 +249,10 @@ describe('PostgreSQL — Entity Treatment tenant isolation', () => {
       expect(lookupB.direction).toBe('credit');
     }
 
-    // Update A — B must not change
-    const updateA = await learnEntityTreatment(
-      adapter, companyA.id, entityId, 'gl_tA_NEW', 'any', 'import_correction',
-    );
+    // Update A — a NEW human decision; B must not change
+    const updateA = await asHumanSession(companyA.id, () => learnEntityTreatment(
+      adapter, companyA.id, entityId, 'gl_tA_NEW', 'any', 'user_correction',
+    ));
     expect(updateA.status).toBe('UPDATED');
 
     const lookupBAfter = await lookupTreatment(adapter, companyB.id, entityId);

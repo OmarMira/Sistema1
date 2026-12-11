@@ -119,7 +119,7 @@ export function FuzzyReviewTable({
     return (
       <Card className="border-dashed border-muted-foreground/20 bg-muted/5">
         <CardContent className="flex flex-col items-center justify-center py-12 text-center">
-          <div className="flex size-12 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-950/30 text-emerald-600 mb-3">
+          <div className="flex size-12 items-center justify-center rounded-full bg-success/15 text-success-text mb-3">
             <CheckCircle2 className="size-6" />
           </div>
           <p className="text-sm font-semibold text-foreground">
@@ -162,7 +162,7 @@ export function FuzzyReviewTable({
                       <p className="font-semibold text-sm text-foreground">{tx.description}</p>
                     </TableCell>
                     <TableCell className="text-right font-mono font-bold">
-                      <span className={tx.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
+                      <span className={tx.amount >= 0 ? 'text-success-text' : 'text-rose-600'}>
                         {formatCurrency(tx.amount)}
                       </span>
                     </TableCell>
@@ -206,7 +206,7 @@ export function FuzzyReviewTable({
                           </div>
 
                           {matches.length === 0 ? (
-                            <div className="flex items-center gap-2 rounded-md border border-amber-200 bg-amber-500/[0.02] p-3 text-xs text-amber-600">
+                            <div className="flex items-center gap-2 rounded-md border border-warning/40 bg-warning/[0.02] p-3 text-xs text-warning">
                               <AlertCircle className="size-4 shrink-0" />
                               No se encontraron asientos con similitud suficiente (≥60%). Por favor,
                               usa la vinculación manual.
@@ -222,9 +222,9 @@ export function FuzzyReviewTable({
                                     key={match.id}
                                     className={`flex flex-col justify-between rounded-lg border bg-card p-3.5 transition-all ${
                                       isHighConfidence
-                                        ? 'border-emerald-500/20 bg-emerald-500/[0.01]'
+                                        ? 'border-success/20 bg-success/[0.01]'
                                         : isMediumConfidence
-                                          ? 'border-amber-500/20 bg-amber-500/[0.01]'
+                                          ? 'border-warning/20 bg-warning/[0.01]'
                                           : 'border-border'
                                     }`}
                                   >
@@ -234,9 +234,9 @@ export function FuzzyReviewTable({
                                           variant="secondary"
                                           className={`text-[10px] font-bold tracking-wider ${
                                             isHighConfidence
-                                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400'
+                                              ? 'bg-success/15 text-success-text'
                                               : isMediumConfidence
-                                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-400'
+                                                ? 'bg-warning/15 text-warning'
                                                 : 'bg-muted text-muted-foreground'
                                           }`}
                                         >
@@ -253,7 +253,7 @@ export function FuzzyReviewTable({
 
                                       {match.glAccount && (
                                         <p className="text-[11px] font-medium text-muted-foreground font-mono flex items-center gap-1">
-                                          <span className="text-teal-600 dark:text-teal-400 bg-teal-500/10 px-1 rounded">
+                                          <span className="text-primary-text bg-primary/10 px-1 rounded">
                                             {match.glAccount.code}
                                           </span>
                                           {match.glAccount.name}
@@ -272,7 +272,7 @@ export function FuzzyReviewTable({
                                           onClick={() =>
                                             handleQuickLink(tx.id, match.journalLineId!)
                                           }
-                                          className="h-7 text-xs gap-1 px-2.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                                          className="h-7 text-xs gap-1 px-2.5 bg-success hover:bg-success/90 text-white"
                                         >
                                           {isLinking ? (
                                             <Loader2 className="size-3 animate-spin" />

@@ -105,7 +105,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
 
       const matchingRules = rules.filter((rule) =>
         transactionMatchesRule(
-          t as Transaction,
+          { ...t, bankAccountId: bankAccount.id } as Transaction,
           rule as Rule,
           efCtx.knownSocioPatterns,
           efCtx.entityFirstMode,
@@ -115,7 +115,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
       if (matchingRules.length > 0) {
         const winner = evaluateWinningRule(
           matchingRules,
-          t as Transaction,
+          { ...t, bankAccountId: bankAccount.id } as Transaction,
           companyId,
           rolePriorities,
           entityContexts,

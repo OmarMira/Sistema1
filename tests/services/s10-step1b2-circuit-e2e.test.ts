@@ -7,18 +7,28 @@
 //     → GET /api/import/ai-proposals (real handler)
 //     → POST {approvalId, decision:'ACCEPT'} (real handler)
 //     → decideAiProposal CAS → reclassifyTransaction (same tx) → atomic
-//       accounting + journal commit → once-guarded post-commit KE learning.
+//       accounting + journal commit → post-commit phase DENIED (BR-04 part 3).
+//
+// BR-04 part 3 — CONTRACT UPDATED: this boundary corrects ONE movement and
+// never authorizes reusable entity knowledge. `decideAiProposal` declares no
+// `learnTreatment`, `isTreatmentLearningAuthorized` denies by default, and
+// `executeKnowledgeEnginePhase` returns before resolving any identity or
+// writing any knowledge (transaction-reclassification.service.ts:302-308 and
+// :785-796). The two cases below therefore pin the opposite guarantee on the
+// same real wiring: ACCEPT applies the books and teaches NOTHING, so a second
+// equivalent movement is NOT resolved by learned knowledge and reaches the AI
+// boundary again.
 //
 // Stub boundary (§7): ONLY the AI provider response surface —
 // runRuleEngineV2 / runRuleEngineV2Shadow in @/lib/services/rule-engine-adapter.
 // Engine mode v2 is product configuration via the product's own env switch
 // (vi.stubEnv), not a stub. Everything else — ImportService, PendingApproval
 // persistence, the route handlers, decideAiProposal, reclassifyTransaction,
-// accounting, journal and the KE learning mechanism — runs product code
+// accounting, journal and the (denied) post-commit phase — runs product code
 // unmodified. resolveEntity is observed through a passthrough spy whose
 // implementation still invokes the real function (certified observation
-// technique from ai-proposal-approval.service.test.ts) so the test can prove
-// the committed state AT the moment KE runs.
+// technique from ai-proposal-approval.service.test.ts), so the test can prove
+// that the learning phase is never even entered.
 //
 // Out of scope (by order): UI, tenant matrices, CORRECT/REJECT, concurrency,
 // reuse semantics, browser runs.
@@ -51,7 +61,6 @@ import {
 
 const mockRunRuleEngineV2 = vi.hoisted(() => ({ fn: vi.fn() }));
 const mockRunRuleEngineV2Shadow = vi.hoisted(() => ({ fn: vi.fn() }));
-const realResolveEntity = vi.hoisted(() => ({ fn: undefined as unknown }));
 
 vi.mock('@/lib/services/rule-engine-adapter', () => ({
   runRuleEngineV2: mockRunRuleEngineV2.fn,
@@ -60,12 +69,10 @@ vi.mock('@/lib/services/rule-engine-adapter', () => ({
 
 // Observe-only passthrough (same certified technique as
 // ai-proposal-approval.service.test.ts): every call still executes the REAL
-// resolveEntity; the wrapper only captures the committed DB state at the
-// moment KE runs so the test can prove post-commit ordering.
+// resolveEntity; the wrapper exists only to prove the phase is never entered.
 vi.mock('@/memory/entity-resolution', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('@/memory/entity-resolution')>();
-  realResolveEntity.fn = actual.resolveEntity;
   return { ...actual, resolveEntity: vi.fn(actual.resolveEntity) };
 });
 const resolveEntitySpy = vi.mocked(resolveEntity);
@@ -210,7 +217,7 @@ describe('S10 Step 1B.2 — E2E causal circuit: import → human ACCEPT → acco
   });
 
   it(
-    'A→H: the import produces the pending proposal; human ACCEPT applies the proposed GL through the sole authority and records post-commit KE learning',
+    'A→H: the import produces the pending proposal; human ACCEPT applies the proposed GL through the sole authority and teaches nothing reusable',
     async () => {
       // Product configuration (not a stub): the productive v2 engine mode —
       // the switch production uses to enable the AI proposal chain.
@@ -299,36 +306,7 @@ describe('S10 Step 1B.2 — E2E causal circuit: import → human ACCEPT → acco
       expect(item.bankAccountId).toBe(s.bankAccount.id);
 
       // ─── E. POST human ACCEPT (real handler → real authority chain) ────
-      // Observe ONLY the decision phase: capture the committed state at the
-      // exact moment KE executes, still running the real resolveEntity.
       resolveEntitySpy.mockClear();
-      const keProbe: {
-        approvalStatusAtKe: string | null;
-        txGlAtKe: string | null;
-        resolution: Awaited<ReturnType<typeof resolveEntity>> | null;
-      } = { approvalStatusAtKe: null, txGlAtKe: null, resolution: null };
-      resolveEntitySpy.mockImplementation(async (companyIdArg, description) => {
-        keProbe.approvalStatusAtKe =
-          (
-            await db.pendingApproval.findUnique({
-              where: { id: approval!.id },
-              select: { status: true },
-            })
-          )?.status ?? null;
-        keProbe.txGlAtKe =
-          (
-            await db.bankTransaction.findUnique({
-              where: { id: bankTx!.id },
-              select: { glAccountId: true },
-            })
-          )?.glAccountId ?? null;
-        const resolution = await (
-          realResolveEntity.fn as typeof resolveEntity
-        )(companyIdArg, description);
-        keProbe.resolution = resolution;
-        return resolution;
-      });
-
       const postRes = await POST(
         postReq(s, { approvalId: approval!.id, decision: 'ACCEPT' }),
         emptyParams,
@@ -371,40 +349,19 @@ describe('S10 Step 1B.2 — E2E causal circuit: import → human ACCEPT → acco
       );
       expect(totalDebit).toBe(250);
 
-      // ─── G2. KE ran exactly once, strictly post-commit ─────────────────
-      expect(resolveEntitySpy).toHaveBeenCalledTimes(1);
-      expect(keProbe.approvalStatusAtKe).toBe('accepted');
-      expect(keProbe.txGlAtKe).toBe(s.aiGl.id);
-      expect(keProbe.resolution?.status).toBe('KNOWN');
+      // ─── G2. BR-04 part 3: the post-commit learning phase never starts ──
+      // `decideAiProposal` declares no `learnTreatment`, the authority denies
+      // by default (transaction-reclassification.service.ts:302-308) and the
+      // phase returns before resolving any identity (:785-796).
+      expect(resolveEntitySpy).not.toHaveBeenCalled();
 
-      // ─── G3. Learning persisted by the productive KE (never written
-      //         directly by this test) ───────────────────────────────────
-      const treatment = await lookupTreatment(
-        adapter,
-        s.company.id,
-        s.entity.id,
-      );
-      expect(treatment).toMatchObject({
-        status: 'FOUND',
-        glAccountId: s.aiGl.id,
-        direction: 'any',
-        confidence: 'certain',
-      });
-
-      const observations = await getClassificationObservations(
-        adapter,
-        s.company.id,
-        s.entity.id,
-      );
-      expect(observations).toHaveLength(1);
-      expect(observations[0]!).toMatchObject({
-        entityId: s.entity.id,
-        originalDescription: 'WALMART MEXICO',
-        glAccountId: s.aiGl.id,
-        direction: 'any',
-        source: 'user_correction',
-        transactionId: bankTx!.id,
-      });
+      // ─── G3. No learning artifact exists — not even a tentative one ────
+      expect(
+        (await lookupTreatment(adapter, s.company.id, s.entity.id)).status,
+      ).toBe('NOT_FOUND');
+      expect(
+        await getClassificationObservations(adapter, s.company.id, s.entity.id),
+      ).toHaveLength(0);
 
       // ─── H. No internal HTTP hop: GET/POST were invoked as in-process
       //         handlers above; no decision/accounting/KE logic is
@@ -414,23 +371,22 @@ describe('S10 Step 1B.2 — E2E causal circuit: import → human ACCEPT → acco
     30_000,
   );
 
-  // ─── Block 2 certification: continuous reuse ───────────────────────────
-  // Closes the one property the certified A→H circuit stopped short of:
-  // that knowledge LEARNED in the first occurrence actually RESOLVES a
-  // second, equivalent occurrence — through the real import pipeline, with
-  // the rule engine and the AI provider never invoked.
+  // ─── Block 2 certification: nothing learned, so nothing is reused ──────
+  // BR-04 part 3: the first human ACCEPT applies the books but teaches no
+  // reusable knowledge, so a second, equivalent occurrence must reach the
+  // same AI boundary again and stay pending. This is the same real pipeline
+  // as above — the assertion pair (boundary crossed once per occurrence) is
+  // the load-bearing observation.
   //
   // Observability boundary (FASE D): runRuleEngineV2 is the single product
   // boundary at which BOTH the deterministic v2 engine evaluation and the AI
   // proposal are produced (see rule-precedence-import-resolver.resolveWithV2).
   // import.service passes it in as the `resolveRule` callback of
-  // resolveImportDecision, so a KE short-circuit must leave that boundary
-  // untouched. The counter below is therefore a real observation of both
-  // frontiers, not an absence produced by skipping the orchestrator: the real
-  // ImportService, the real resolveImportDecision and the real
-  // resolveEntity/lookupTreatment all execute.
+  // resolveImportDecision, so the real ImportService, the real
+  // resolveImportDecision and the real resolveEntity/lookupTreatment all
+  // execute.
   it(
-    'I: a second equivalent occurrence is resolved by the learned KE treatment, with the rule engine and the AI provider never invoked',
+    'I: a second equivalent occurrence is NOT resolved by learned knowledge — it reaches the AI boundary again and stays pending',
     async () => {
       // Product configuration (not a stub), same switch the certified
       // A→H circuit uses for the AI proposal chain.
@@ -489,16 +445,18 @@ describe('S10 Step 1B.2 — E2E causal circuit: import → human ACCEPT → acco
           .status,
       ).toBe('accepted');
 
-      // ─── C. KE learning persisted, read back from the real DB ────────
+      // ─── C. BR-04 part 3: the ACCEPT taught nothing reusable ────────
       const learned = await lookupTreatment(adapter, s.company.id, s.entity.id);
-      expect(learned).toMatchObject({
-        status: 'FOUND',
-        glAccountId: s.aiGl.id,
-        direction: 'any',
-        confidence: 'certain',
-      });
+      // The books are committed (G1 above) but the post-commit phase returned
+      // before any write (transaction-reclassification.service.ts:785-796).
+      expect(learned.status).toBe('NOT_FOUND');
+      expect(
+        await getClassificationObservations(adapter, s.company.id, s.entity.id),
+      ).toHaveLength(0);
 
       // ─── D. Equivalence is a property of the KE key, proven ──────────
+      // Identity is KNOWN for both forms; the missing piece is the TREATMENT,
+      // which the denied learning phase never created.
       expect(SECOND_DESCRIPTION).not.toBe(FIRST_DESCRIPTION);
       expect(normalizeForResolution(SECOND_DESCRIPTION)).toBe(
         normalizeForResolution(FIRST_DESCRIPTION),
@@ -516,10 +474,9 @@ describe('S10 Step 1B.2 — E2E causal circuit: import → human ACCEPT → acco
       const ruleEngineCallsBefore =
         mockRunRuleEngineV2.fn.mock.calls.length;
       // Load-bearing control: the boundary WAS crossed by the first
-      // occurrence (it produced that occurrence's AI proposal), so it is
-      // live and reachable in this very run. Its absence on the second
-      // occurrence is therefore informative, not vacuous — without this
-      // the unchanged-count assertion below could pass trivially.
+      // occurrence (it produced that occurrence's AI proposal), so it is live
+      // and reachable in this very run. Because nothing was learned, it must
+      // be crossed again for the second occurrence.
       expect(ruleEngineCallsBefore).toBeGreaterThan(0);
       const approvalsBefore = await db.pendingApproval.count({
         where: { action: 'ai_classification_proposal', requestedBy: s.user.id },
@@ -538,20 +495,19 @@ describe('S10 Step 1B.2 — E2E causal circuit: import → human ACCEPT → acco
         userId: s.user.id,
       });
 
-      // ─── F. Short-circuit observed at the real boundary ──────────────
-      // Neither the deterministic v2 engine nor the AI provider ran for the
-      // second occurrence. Had KE failed to resolve, the stubbed boundary
-      // would have been reached and a second AI proposal persisted.
+      // ─── F. The AI boundary is reached again — no short-circuit exists ─
+      // Without learned knowledge the deterministic/AI boundary runs once more
+      // for the second occurrence and persists a second proposal.
       expect(mockRunRuleEngineV2.fn.mock.calls.length).toBe(
-        ruleEngineCallsBefore,
+        ruleEngineCallsBefore + 1,
       );
       expect(
         await db.pendingApproval.count({
           where: { action: 'ai_classification_proposal', requestedBy: s.user.id },
         }),
-      ).toBe(approvalsBefore);
+      ).toBe(approvalsBefore + 1);
 
-      // ─── G. The new transaction was classified by LEARNED knowledge ──
+      // ─── G. The new movement stays pending a human decision ──────────
       const txsAfter = await db.bankTransaction.count({
         where: { statement: { companyId: s.company.id } },
       });
@@ -566,9 +522,8 @@ describe('S10 Step 1B.2 — E2E causal circuit: import → human ACCEPT → acco
       expect(secondTx).not.toBeNull();
       expect(secondTx!.id).not.toBe(firstTx!.id);
       expect(secondTx!.description).toBe(SECOND_DESCRIPTION);
-      // Resolved by the KE treatment learned in the first occurrence…
-      expect(secondTx!.glAccountId).toBe(s.aiGl.id);
-      // …and NOT by any rule.
+      // Nothing was applied: no learned treatment, no rule attribution.
+      expect(secondTx!.glAccountId).toBeNull();
       expect(secondTx!.matchedRuleId).toBeNull();
 
       // The first occurrence's own classification is untouched.

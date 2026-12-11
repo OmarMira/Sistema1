@@ -341,7 +341,10 @@ describe('S21 — AI governance', () => {
       post(token, '/api/learning/conversational-parse', company.id, {
         pattern: 'ACME SOCIO PAYMENT',
         userInput: 'socio withdrawal',
-        directionProfile: { creditPct: 0.5, debitPct: 0.5 },
+        // Only a wholly one-direction profile scopes an account proposal
+        // (docs/conversational-direction-classification.md); a mixed profile
+        // returns the clarification result instead.
+        directionProfile: { creditPct: 1, debitPct: 0 },
       }),
       { params: Promise.resolve({}) },
     );

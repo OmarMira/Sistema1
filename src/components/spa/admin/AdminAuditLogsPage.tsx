@@ -82,7 +82,7 @@ export default function AdminAuditLogsPage() {
       <div className="p-6 bg-card text-card-foreground rounded-2xl border shadow-sm flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight text-foreground flex items-center gap-3">
-            <Activity className="size-8 text-indigo-600 animate-pulse" />
+            <Activity className="size-8 text-primary-text animate-pulse" />
             {t('adminAuditLogs.title')}
           </h1>
           <p className="text-sm text-muted-foreground mt-1">{t('adminAuditLogs.subtitle')}</p>
@@ -96,14 +96,14 @@ export default function AdminAuditLogsPage() {
           placeholder={t('adminAuditLogs.searchPlaceholder')}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          className="pl-11 rounded-xl bg-card border-input text-foreground placeholder-muted-foreground focus:ring-2 focus:ring-indigo-500"
+          className="pl-11 rounded-xl bg-card border-input text-foreground placeholder-muted-foreground focus:ring-2 focus:ring-primary"
         />
       </div>
 
       {/* Logs Table / List */}
       {loading ? (
         <div className="flex flex-col items-center justify-center py-20 gap-4">
-          <Loader2 className="size-10 text-indigo-500 animate-spin" />
+          <Loader2 className="size-10 text-primary-text animate-spin" />
           <p className="text-muted-foreground text-sm">{t('adminAuditLogs.loading')}</p>
         </div>
       ) : filteredLogs.length > 0 ? (
@@ -148,7 +148,7 @@ export default function AdminAuditLogsPage() {
                     <td className="px-6 py-4 whitespace-nowrap">
                       {log.user ? (
                         <div className="flex items-center gap-2">
-                          <User className="size-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <User className="size-3.5 text-primary-text" />
                           <div>
                             <div className="font-semibold text-foreground">
                               {log.user.firstName} {log.user.lastName}
@@ -163,7 +163,7 @@ export default function AdminAuditLogsPage() {
 
                     {/* Action / Entity */}
                     <td className="px-6 py-4 whitespace-nowrap">
-                      <div className="font-mono text-xs text-indigo-700 dark:text-indigo-400 font-bold bg-indigo-500/10 border border-indigo-500/20 px-2 py-1 rounded-md inline-block">
+                      <div className="font-mono text-xs text-primary-text font-bold bg-primary/10 border border-primary/20 px-2 py-1 rounded-md inline-block">
                         {log.action}
                       </div>
                       <div className="text-xs text-muted-foreground mt-1">

@@ -25,6 +25,14 @@
   --color-input: var(--app-input);
   --color-border: var(--app-border);
   --color-destructive: var(--app-destructive);
+  --color-success: var(--app-success);
+  --color-success-text: var(--app-success-text);
+  --color-warning: var(--app-warning);
+  --color-info: var(--app-info);
+  --color-inverse: var(--app-inverse);
+  --color-inverse-foreground: var(--app-inverse-foreground);
+  --color-inverse-muted-foreground: var(--app-inverse-muted-foreground);
+  --color-inverse-border: var(--app-inverse-border);
   --color-accent-foreground: var(--app-accent-foreground);
   --color-accent: var(--app-accent);
   --color-muted-foreground: var(--app-muted-foreground);
@@ -33,6 +41,7 @@
   --color-secondary: var(--app-secondary);
   --color-primary-foreground: var(--app-primary-foreground);
   --color-primary: var(--app-primary);
+  --color-primary-text: var(--app-primary-text);
   --color-popover-foreground: var(--app-popover-foreground);
   --color-popover: var(--app-popover);
   --color-card-foreground: var(--app-card-foreground);
@@ -53,6 +62,7 @@
   --app-popover-foreground: oklch(0.145 0 0);
   --app-primary: oklch(0.51 0.12 180);
   --app-primary-foreground: oklch(0.985 0 0);
+  --app-primary-text: #0D9488;
   --app-secondary: oklch(0.97 0 0);
   --app-secondary-foreground: oklch(0.205 0 0);
   --app-muted: oklch(0.97 0 0);
@@ -63,6 +73,16 @@
   --app-border: oklch(0.922 0 0);
   --app-input: oklch(0.922 0 0);
   --app-ring: oklch(0.51 0.12 180);
+  --app-success: #059669;
+  --app-success-text: #059669;
+  --app-warning: #B45309;
+  --app-info: #0D9488;
+  /* Mode-invariant inverse surface: always-dark surfaces (modals) that keep the
+     same values in :root and .dark, so they never flip with the theme. */
+  --app-inverse: #082740;
+  --app-inverse-foreground: #C2C9D1;
+  --app-inverse-muted-foreground: #7A8F9E;
+  --app-inverse-border: #2A585D;
   --chart-1: oklch(0.51 0.12 180);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -79,37 +99,46 @@
 }
 
 .dark {
-  --app-background: oklch(0.17 0.005 260);
-  --app-foreground: oklch(0.985 0 0);
-  --app-card: oklch(0.22 0.005 260);
-  --app-card-foreground: oklch(0.985 0 0);
-  --app-popover: oklch(0.22 0.005 260);
-  --app-popover-foreground: oklch(0.985 0 0);
-  --app-primary: oklch(0.7 0.14 180);
-  --app-primary-foreground: oklch(0.145 0 0);
-  --app-secondary: oklch(0.269 0.005 260);
-  --app-secondary-foreground: oklch(0.985 0 0);
-  --app-muted: oklch(0.269 0.005 260);
-  --app-muted-foreground: oklch(0.708 0 0);
-  --app-accent: oklch(0.269 0.01 180);
-  --app-accent-foreground: oklch(0.985 0 0);
+  --app-background: #061B2E;
+  --app-foreground: #C2C9D1;
+  --app-card: #082740;
+  --app-card-foreground: #BAC6D2;
+  --app-popover: #0A2C46;
+  --app-popover-foreground: #C2C9D1;
+  --app-primary: #0D9080;
+  --app-primary-foreground: #F2FDFB;
+  --app-primary-text: #289C8E;
+  --app-secondary: #0C2840;
+  --app-secondary-foreground: #BAC6D2;
+  --app-muted: #0C2840;
+  --app-muted-foreground: #7A8F9E;
+  --app-accent: #123642;
+  --app-accent-foreground: #A3EDE9;
   --app-destructive: oklch(0.704 0.191 22.216);
-  --app-border: oklch(1 0 0 / 10%);
-  --app-input: oklch(1 0 0 / 15%);
-  --app-ring: oklch(0.7 0.14 180);
-  --chart-1: oklch(0.7 0.14 180);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0.005 260);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.7 0.14 180);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0.01 180);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.7 0.14 180);
+  --app-border: #2A585D;
+  --app-input: #1A3444;
+  --app-ring: #52BBAB;
+  --app-success: #1D9E5D;
+  --app-success-text: #22A060;
+  --app-warning: #D9A85C;
+  --app-info: #52BBAB;
+  --app-inverse: #082740;
+  --app-inverse-foreground: #C2C9D1;
+  --app-inverse-muted-foreground: #7A8F9E;
+  --app-inverse-border: #2A585D;
+  --chart-1: #52BBAB;
+  --chart-2: #1D9E5D;
+  --chart-3: #D9A85C;
+  --chart-4: #0D9080;
+  --chart-5: #7A8F9E;
+  --sidebar: #082740;
+  --sidebar-foreground: #C2C9D1;
+  --sidebar-primary: #0D9080;
+  --sidebar-primary-foreground: #F2FDFB;
+  --sidebar-accent: #123642;
+  --sidebar-accent-foreground: #A3EDE9;
+  --sidebar-border: #2A585D;
+  --sidebar-ring: #52BBAB;
 }
 
 @layer base {
@@ -145,11 +174,11 @@ html.dark {
 }
 
 .dark ::-webkit-scrollbar-thumb {
-  background: oklch(0.4 0 0 / 40%);
+  background: color-mix(in oklab, var(--app-muted-foreground) 40%, transparent);
 }
 
 .dark ::-webkit-scrollbar-thumb:hover {
-  background: oklch(0.5 0 0 / 60%);
+  background: color-mix(in oklab, var(--app-muted-foreground) 65%, transparent);
 }
 
 /* Firefox scrollbar */
@@ -159,5 +188,5 @@ html.dark {
 }
 
 .dark * {
-  scrollbar-color: oklch(0.4 0 0 / 40%) transparent;
+  scrollbar-color: color-mix(in oklab, var(--app-muted-foreground) 40%, transparent) transparent;
 }

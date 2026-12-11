@@ -41,6 +41,19 @@ describe('Entity Extraction & Clustering', () => {
     expect(names).toContain('WAL-MART');
     expect(names).toContain('O\'REILLY');
   });
+
+  it('preserva tokens alfanuméricos con dígitos (TIENDA99) que no son referencias', () => {
+    const transactions = [
+      { description: 'Zelle from TIENDA99', amount: 25.0, date: '2026-05-25' },
+      { description: 'Zelle from TIENDA99', amount: 25.0, date: '2026-05-25' },
+    ];
+
+    const config = loadConfig();
+    const result = clusterCandidates(transactions, config);
+
+    const names = result.map(c => c.canonicalName.toUpperCase());
+    expect(names).toContain('TIENDA99');
+  });
 });
 
 // ─── Escenario 1: P1 gana sobre P3 (el bug original de Amex + INDN:LAURA) ────
@@ -243,5 +256,76 @@ describe('clusterCandidates — backward compatibility', () => {
     };
     expect(full.mode).toBe('exact');
     expect(full.minOccurrences).toBe(3);
+  });
+});
+
+// ─── Escenario 6: muestras representativas por dirección (T4) ──
+describe('clusterCandidates — muestras representativas por dirección', () => {
+  it('debe intercalar crédito y débito en clusters con flujo mixto (no solo las primeras tres)', () => {
+    const txs = [
+      { description: 'Zelle from ACME CORP 001', amount: 100, date: '2026-06-01' },
+      { description: 'Zelle to ACME CORP 002', amount: -50, date: '2026-06-02' },
+      { description: 'Zelle from ACME CORP 003', amount: 200, date: '2026-06-03' },
+      { description: 'Zelle to ACME CORP 004', amount: -30, date: '2026-06-04' },
+      { description: 'Zelle from ACME CORP 005', amount: 150, date: '2026-06-05' },
+    ];
+    const config = loadConfig();
+    const result = clusterCandidates(txs, config, { mode: 'exact', extraNumberStrip: true });
+
+    expect(result).toHaveLength(1);
+    const samples = result[0].sampleDescriptions;
+    expect(samples).toEqual([
+      'Zelle from ACME CORP 001',
+      'Zelle to ACME CORP 002',
+      'Zelle from ACME CORP 003',
+      'Zelle to ACME CORP 004',
+      'Zelle from ACME CORP 005',
+    ]);
+    expect(result[0].directionProfile.creditPct).toBeCloseTo(0.6);
+    expect(result[0].directionProfile.debitPct).toBeCloseTo(0.4);
+  });
+
+  it('debe conservar solo muestras de la única dirección en clusters unidireccionales (backward-compatible)', () => {
+    const txs = [
+      { description: 'Zelle from ACME CORP 001', amount: 100, date: '2026-06-01' },
+      { description: 'Zelle from ACME CORP 002', amount: 200, date: '2026-06-02' },
+      { description: 'Zelle from ACME CORP 003', amount: 150, date: '2026-06-03' },
+    ];
+    const config = loadConfig();
+    const result = clusterCandidates(txs, config, { mode: 'exact', extraNumberStrip: true });
+
+    expect(result).toHaveLength(1);
+    expect(result[0].sampleDescriptions).toEqual([
+      'Zelle from ACME CORP 001',
+      'Zelle from ACME CORP 002',
+      'Zelle from ACME CORP 003',
+    ]);
+    expect(result[0].directionProfile.creditPct).toBe(1);
+    expect(result[0].directionProfile.debitPct).toBe(0);
+  });
+
+  it('no debe exceder 5 muestras en total ni 3 por dirección', () => {
+    const txs = [
+      { description: 'Zelle from ACME CORP 001', amount: 100, date: '2026-06-01' },
+      { description: 'Zelle to ACME CORP 002', amount: -50, date: '2026-06-02' },
+      { description: 'Zelle from ACME CORP 003', amount: 200, date: '2026-06-03' },
+      { description: 'Zelle to ACME CORP 004', amount: -30, date: '2026-06-04' },
+      { description: 'Zelle from ACME CORP 005', amount: 150, date: '2026-06-05' },
+      { description: 'Zelle from ACME CORP 006', amount: 180, date: '2026-06-06' },
+      { description: 'Zelle to ACME CORP 007', amount: -20, date: '2026-06-07' },
+    ];
+    const config = loadConfig();
+    const result = clusterCandidates(txs, config, { mode: 'exact', extraNumberStrip: true });
+
+    expect(result).toHaveLength(1);
+    const samples = result[0].sampleDescriptions;
+    expect(samples.length).toBeLessThanOrEqual(5);
+    expect(samples).toEqual([
+      'Zelle from ACME CORP 001',
+      'Zelle to ACME CORP 002',
+      'Zelle from ACME CORP 003',
+      'Zelle to ACME CORP 004',
+      'Zelle from ACME CORP 005',
+    ]);
   });
 });

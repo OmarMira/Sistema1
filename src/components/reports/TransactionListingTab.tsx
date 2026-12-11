@@ -115,7 +115,7 @@ export function TransactionListingTab({ companyId }: { companyId?: string }) {
                   <SelectItem value="__all__">{t('reports.allAccounts')}</SelectItem>
                   {glAccounts.map((a) => (
                     <SelectItem key={a.id} value={a.id}>
-                      <span className="font-mono text-teal-600 dark:text-teal-400">{a.code}</span> — {a.name}
+                      <span className="font-mono text-primary-text">{a.code}</span> — {a.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -152,7 +152,7 @@ export function TransactionListingTab({ companyId }: { companyId?: string }) {
                       <TableCell className="whitespace-nowrap">{formatDate(row.entryDate)}</TableCell>
                       <TableCell className="font-mono text-muted-foreground">{row.entryRef || '—'}</TableCell>
                       <TableCell className="max-w-[200px] truncate">{row.entryDesc}</TableCell>
-                      <TableCell className="font-mono text-teal-600 dark:text-teal-400">{row.accountCode}</TableCell>
+                      <TableCell className="font-mono text-primary-text">{row.accountCode}</TableCell>
                       <TableCell className="hidden lg:table-cell max-w-[180px] truncate">{row.accountName}</TableCell>
                       <TableCell className="text-right font-mono">{row.debit > 0 ? formatCurrency(row.debit) : ''}</TableCell>
                       <TableCell className="text-right font-mono">{row.credit > 0 ? formatCurrency(row.credit) : ''}</TableCell>

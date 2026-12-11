@@ -144,12 +144,12 @@ export function ReportExportModal({ isOpen, onClose, companyId }: ReportExportMo
           </div>
 
           {/* Advertencia de Uso Interno */}
-          <Alert className="bg-amber-50 border-amber-200">
-            <AlertTriangle className="h-4 w-4 text-amber-600" />
-            <AlertTitle className="text-amber-800 text-xs font-bold">
+          <Alert className="bg-warning/15 border-warning/40">
+            <AlertTriangle className="h-4 w-4 text-warning" />
+            <AlertTitle className="text-warning text-xs font-bold">
               {t('reports.internalUseOnly')}
             </AlertTitle>
-            <AlertDescription className="text-amber-700 text-xxs leading-tight mt-1">
+            <AlertDescription className="text-warning text-xxs leading-tight mt-1">
               {t('reports.draftDisclaimer')}
             </AlertDescription>
           </Alert>

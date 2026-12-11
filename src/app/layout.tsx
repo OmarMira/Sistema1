@@ -42,7 +42,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${geistSans.variable} ${geistMono.variable} subpixel-antialiased`}>
+      <body
+        className={`bg-background text-foreground ${geistSans.variable} ${geistMono.variable} subpixel-antialiased`}
+      >
         <Script id="theme-init" strategy="beforeInteractive">
           {themeScript}
         </Script>

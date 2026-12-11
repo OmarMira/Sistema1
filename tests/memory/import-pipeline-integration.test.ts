@@ -130,9 +130,9 @@ describe('KE_HIT skips rule engine (real function)', () => {
     mockMemFindMany.mockImplementation(async (args?: { where?: { companyId?: string; type?: string } }) => {
       if (args?.where?.companyId === 'company_1' && args?.where?.type === 'classification') {
         return [{
-          id: 'mem_1', content: JSON.stringify({ entityId: 'ck_1', glAccountId: 'gl_account_ke', direction: 'any' }),
+          id: 'mem_1', content: JSON.stringify({ entityId: 'ck_1', glAccountId: 'gl_account_ke', direction: 'any', source: 'user_correction' }),
           type: 'classification', status: 'active',
-          confidence: 'tentative', companyId: 'company_1',
+          confidence: 'certain', sourceAuthor: 'user', sourceName: 'correction', companyId: 'company_1',
         }];
       }
       return [];
@@ -143,12 +143,46 @@ describe('KE_HIT skips rule engine (real function)', () => {
       'company_1',
       'AMZN MKTPLACE',
       resolveRule,
+      'debit',
     );
 
     expect(decision.source).toBe('ke');
     expect(decision.glAccountId).toBe('gl_account_ke');
     expect(decision.matchedRuleId).toBeNull();
     expect(resolveRule).not.toHaveBeenCalled();
+  });
+
+  it('provisional tentative treatment does NOT skip rule engine', async () => {
+    _hoistedCompanyKnowledgeFindMany.mockResolvedValue([{
+      id: 'ck_1', companyId: 'company_1', entityType: 'COMPANY',
+      canonicalName: 'AMZN MKTPLACE', canonicalNameNormalized: 'AMZN MKTPLACE',
+      aliases: [], status: 'active', createdAt: new Date(), updatedAt: new Date(),
+    }]);
+
+    const mockMemFindMany = mock.prisma.memoryItem.findMany as ReturnType<typeof vi.fn>;
+    mockMemFindMany.mockImplementation(async (args?: { where?: { companyId?: string; type?: string } }) => {
+      if (args?.where?.companyId === 'company_1' && args?.where?.type === 'classification') {
+        return [{
+          id: 'mem_1', content: JSON.stringify({ entityId: 'ck_1', glAccountId: 'gl_account_ke', direction: 'any', source: 'user_correction' }),
+          type: 'classification', status: 'active',
+          confidence: 'tentative', sourceAuthor: 'user', sourceName: 'correction', companyId: 'company_1',
+        }];
+      }
+      return [];
+    });
+
+    const decision = await resolveImportDecision(
+      mock.adapter,
+      'company_1',
+      'AMZN MKTPLACE',
+      resolveRule,
+      'debit',
+    );
+
+    expect(decision.source).toBe('rule_engine');
+    expect(decision.glAccountId).toBe('gl_from_rule');
+    expect(decision.matchedRuleId).toBe('rule_123');
+    expect(resolveRule).toHaveBeenCalledOnce();
   });
 });
 
@@ -170,6 +204,7 @@ describe('KE_MISS continues to rule engine (real function)', () => {
       'company_1',
       'UNKNOWN VENDOR',
       resolveRule,
+      'debit',
     );
 
     expect(decision.source).toBe('rule_engine');
@@ -224,6 +259,7 @@ describe('Company isolation in pipeline (real function)', () => {
       'company_2',
       'AMZN MKTPLACE',
       resolveRule,
+      'debit',
     );
 
     expect(decision.source).toBe('rule_engine');
@@ -251,6 +287,7 @@ describe('KE does not bypass AI fallback (real function)', () => {
       'company_1',
       'NEW VENDOR',
       resolveRule,
+      'debit',
     );
 
     expect(decision.source).toBe('rule_engine');
@@ -280,6 +317,7 @@ describe('KE error does NOT fall back to rule engine (real function)', () => {
       'company_1',
       'SOME TRANSACTION',
       resolveRule,
+      'debit',
     );
 
     // KE errored — must be distinguishable from MISS
@@ -353,6 +391,10 @@ vi.mock('@/lib/db', () => {
 };
 });
 
+// Keep parsing dependencies offline; this suite exercises the CSV production path.
+vi.mock('@/lib/pdf-processor', () => ({ parsePDFAsync: vi.fn() }));
+vi.mock('@/lib/services/bank-profile-proposal.service', () => ({ createBankProfileProposal: vi.fn(), resolveApprovedBankProfile: vi.fn() }));
+
 // Mock other dependencies
 vi.mock('@/lib/services/journal-entry.service', () => ({
   JournalEntryService: {
@@ -371,6 +413,13 @@ vi.mock('@/lib/fiscal-period-guard', () => ({
 
 vi.mock('@/lib/services/rule-precedence-import-resolver', () => ({
   resolveImportRule: vi.fn().mockResolvedValue({ matchedRuleId: null, glAccountId: null }),
+  consultActiveImportRule: vi.fn().mockResolvedValue({
+    engineMode: 'v2',
+    status: 'no_match',
+    matchedRuleId: null,
+    glAccountId: null,
+    evidence: { candidateRuleIds: [], reason: 'no_match' },
+  }),
 }));
 
 vi.mock('@/lib/services/rule-precedence-shadow', () => ({
@@ -428,12 +477,12 @@ vi.mock('@/lib/logger', () => ({
   },
 }));
 
-describe('KE_ERROR rollback through ImportService.importFile()', () => {
+describe('KE_ERROR rejection through ImportService.importFile() (mocked transaction)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('KE failure → importFile() throws, statement creation rolled back', async () => {
+  it('KE failure → importFile() throws before transaction batch persistence', async () => {
     // Entity resolution throws (simulating database connection lost)
     _hoistedCompanyKnowledgeFindMany.mockRejectedValue(new Error('Database connection lost'));
 
@@ -458,7 +507,7 @@ describe('KE_ERROR rollback through ImportService.importFile()', () => {
     expect(mockBankStatementCreate).toHaveBeenCalledOnce();
     // Transaction batch was never persisted (KE_ERROR threw before createMany)
     expect(mockBankTransactionCreateMany).not.toHaveBeenCalled();
-    // The $transaction mock returns fn(tx) directly, so the AppError propagates
-    // In real PostgreSQL, this would rollback the statement creation too
+    // This callback-only mock proves rejection before batch persistence,
+    // not PostgreSQL rollback/atomicity.
   });
 });

@@ -1,4 +1,8 @@
 import type { RuleMatchOutput } from './rule-precedence-engine';
+import {
+  resolveEffectiveRuleGlAccountId,
+  type MovementDirection,
+} from './active-rule-integrity';
 
 export interface RuleResolution {
   matchedRuleId: string | null;
@@ -62,13 +66,19 @@ export interface ApplyAllRuleResolution extends RuleResolution {
 export function importAdapter(
   match: RuleMatchOutput,
   rules: AdapterRule[],
+  direction?: MovementDirection,
 ): ImportRuleResolution {
   if (!match.winner) return { matchedRuleId: null, glAccountId: null };
 
   const rule = rules.find((r) => r.id === match.winner!.ruleId);
+  if (!rule) return { matchedRuleId: null, glAccountId: null };
+
+  const glAccountId = resolveEffectiveRuleGlAccountId(rule, direction);
+  if (!glAccountId) return { matchedRuleId: null, glAccountId: null };
+
   return {
     matchedRuleId: match.winner.ruleId,
-    glAccountId: rule?.glAccountId ?? rule?.debitGlAccountId ?? rule?.creditGlAccountId ?? null,
+    glAccountId,
   };
 }
 

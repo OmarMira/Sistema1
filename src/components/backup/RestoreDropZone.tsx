@@ -67,7 +67,7 @@ export function RestoreDropZone({ restoreFile, onFileSelect, onRestoreClick }: R
           flex flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed p-6 cursor-pointer transition-colors
           ${
             restoreFile
-              ? 'border-emerald-300 bg-emerald-50/50 dark:border-emerald-800 dark:bg-emerald-950/20'
+              ? 'border-success/40 bg-success/15'
               : 'border-muted-foreground/25 hover:border-primary/50 hover:bg-muted/50'
           }
         `}
@@ -81,8 +81,8 @@ export function RestoreDropZone({ restoreFile, onFileSelect, onRestoreClick }: R
         />
         {restoreFile ? (
           <>
-            <div className="flex size-10 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900">
-              <CheckCircle2 className="size-5 text-emerald-600 dark:text-emerald-400" />
+            <div className="flex size-10 items-center justify-center rounded-full bg-success/15">
+              <CheckCircle2 className="size-5 text-success-text" />
             </div>
             <div className="text-center">
               <p className="text-sm font-medium">{restoreFile.name}</p>

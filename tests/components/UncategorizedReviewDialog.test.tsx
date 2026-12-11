@@ -106,6 +106,9 @@ beforeEach(() => {
   fetchMock.mockImplementation(async (url: string) => {
     if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([]);
     if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+    if (url.includes('/api/import/authority-conflicts')) {
+      return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+    }
     return { ok: false, status: 404, json: async () => ({}) };
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -116,10 +119,35 @@ function renderDialog() {
 }
 
 describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
+  it('asks for a breakdown on the selected loan payment without blocking a different movement', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([
+        { ...TX_A, description: 'Pago préstamo capital e intereses' },
+        { ...TX_A, id: 'other', description: 'Office supplies' },
+      ]);
+      if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+    const user = userEvent.setup();
+    renderDialog();
+    await user.click(await screen.findByText('Pago préstamo capital e intereses'));
+    expect(screen.getByText('Pending clarification')).toBeInTheDocument();
+    expect(screen.queryByTestId('confirm-classify-btn')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
+    await user.click(screen.getByText('Office supplies'));
+    expect(screen.queryByText('Pending clarification')).not.toBeInTheDocument();
+    expect(screen.getByTestId('confirm-classify-btn')).toBeInTheDocument();
+  });
   it('T8: the review queue is displayed', async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       return { ok: false, status: 404, json: async () => ({}) };
     });
     renderDialog();
@@ -139,6 +167,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       return { ok: false, status: 404, json: async () => ({}) };
     });
     const user = userEvent.setup();
@@ -156,6 +187,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       return { ok: false, status: 404, json: async () => ({}) };
     });
     const user = userEvent.setup();
@@ -175,6 +209,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       if (url === '/api/transactions/tx-a' && init?.method === 'PATCH') return mockPatchOk();
       return { ok: false, status: 404, json: async () => ({}) };
     });
@@ -208,6 +245,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       if (url === '/api/transactions/tx-a' && init?.method === 'PATCH') return mockPatchOk();
       return { ok: false, status: 404, json: async () => ({}) };
     });
@@ -230,6 +270,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
       if (url === '/api/transactions/tx-a' && init?.method === 'PATCH') {
         return { ok: false, status: 409, json: async () => ({ error: 'locked' }) };
+      }
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
       }
       return { ok: false, status: 404, json: async () => ({}) };
     });
@@ -258,6 +301,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
           resolvePatch = resolve;
         });
       }
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       return { ok: false, status: 404, json: async () => ({}) };
     });
     const user = userEvent.setup();
@@ -281,6 +327,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       if (url === '/api/transactions/tx-a' && init?.method === 'PATCH') return mockPatchOk();
       return { ok: false, status: 404, json: async () => ({}) };
     });
@@ -313,6 +362,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_RECONCILED]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       return { ok: false, status: 404, json: async () => ({}) };
     });
     renderDialog();
@@ -325,6 +377,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_RECONCILED]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       return { ok: false, status: 404, json: async () => ({}) };
     });
     renderDialog();
@@ -339,6 +394,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
+      }
       return { ok: false, status: 404, json: async () => ({}) };
     });
     renderDialog();
@@ -377,6 +435,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
       }
       if (url.includes('/api/import/ai-proposals')) {
         return { ok: true, status: 200, json: async () => ({ proposals }) };
+      }
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
       }
       return { ok: false, status: 404, json: async () => ({}) };
     });
@@ -428,6 +489,9 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
       if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
       if (url.includes('/api/import/ai-proposals')) {
         return { ok: true, status: 200, json: async () => ({ proposals: [] }) };
+      }
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [] }) };
       }
       if (url === '/api/transactions/tx-a' && init?.method === 'PATCH') return mockPatchOk();
       return { ok: false, status: 404, json: async () => ({}) };
@@ -491,5 +555,98 @@ describe('TX-REVIEW-UI-001 — UncategorizedReviewDialog (T8–T18)', () => {
       (c) => c[1]?.method === 'POST' && String(c[0]).includes('/api/import/ai-proposals'),
     );
     expect(proposalPosts).toHaveLength(1);
+  });
+
+  // ─── Etapa 2B UI acceptance (G & H) ───────────────────────────────
+
+  it('G: a row with a pending authority conflict suppresses legacy PATCH and renders conflict badge', async () => {
+    const conflictForA = {
+      approvalId: 'conflict-a',
+      status: 'pending',
+      requestedBy: 'user-1',
+      requestedAt: '2026-01-15T10:00:00.000Z',
+      conflictReason: 'rule_vs_authorized_pattern',
+      transaction: {
+        ...TX_A,
+        importHash: 'hash-a',
+        statementId: 'stmt-1',
+        matchedRuleId: null,
+        journalEntryId: null,
+        isIgnored: false,
+      },
+      ruleCandidate: {
+        engineMode: 'precedence',
+        status: 'matched',
+        matchedRuleId: 'rule-1',
+        glAccountId: 'gl-b',
+        candidateRuleIds: ['rule-1'],
+        reason: 'matched',
+      },
+      knowledgeCandidate: {
+        kind: 's10_authorized_pattern',
+        entityId: 'ent-1',
+        memoryItemId: 'pat-1',
+        authorizedPatternId: 'pat-1',
+        glAccountId: 'gl-a',
+      },
+      validity: {
+        movementEligible: true,
+        canApplyRule: true,
+        canApplyPattern: true,
+        staleReasons: [],
+      },
+    };
+
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
+      if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/ai-proposals')) return { ok: true, status: 200, json: async () => ({ proposals: [] }) };
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: true, status: 200, json: async () => ({ conflicts: [conflictForA] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    const user = userEvent.setup();
+    renderDialog();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('conflict-pending-badge-tx-a')).toBeInTheDocument();
+    });
+    const row = screen.getByTestId('review-row-tx-a');
+    expect(row).toHaveAttribute('data-conflict-pending', 'true');
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+
+    await user.click(row);
+    expect(screen.queryByTestId('confirm-classify-btn')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH')).toHaveLength(0);
+  });
+
+  it('H: conflict load failure blocks legacy PATCH instead of assuming zero conflicts and exposes retry', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.includes('/api/transactions?classificationStatus=uncategorized')) return mockQueueResponse([TX_A]);
+      if (url.includes('/api/journal/accounts')) return mockAccountsResponse();
+      if (url.includes('/api/import/ai-proposals')) return { ok: true, status: 200, json: async () => ({ proposals: [] }) };
+      if (url.includes('/api/import/authority-conflicts')) {
+        return { ok: false, status: 500, json: async () => ({ error: 'server error' }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    const user = userEvent.setup();
+    renderDialog();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('authority-conflicts-error')).toBeInTheDocument();
+      expect(screen.getByTestId('conflicts-unavailable-banner')).toBeInTheDocument();
+    });
+
+    const row = screen.getByTestId('review-row-tx-a');
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+    await user.click(row);
+    expect(screen.queryByTestId('confirm-classify-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('gl-account-select')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter((c) => c[1]?.method === 'PATCH')).toHaveLength(0);
+    expect(screen.getByTestId('authority-conflicts-retry')).toBeInTheDocument();
   });
 });

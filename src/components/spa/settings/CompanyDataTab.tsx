@@ -50,6 +50,7 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
+import { CompanyLinkedPeople } from '@/components/learning/CompanyLinkedPeople';
 
 /* ─── Animation Variants ──────────────────────────────────────── */
 
@@ -130,6 +131,7 @@ const US_STATES = [
 
 export function CompanyDataTab() {
   const t = useLanguageStore((s) => s.t);
+  const locale = useLanguageStore((s) => s.language);
   const user = useAuthStore((s) => s.user);
   const activeCompany = useAuthStore((s) => s.activeCompany);
   const companyId = activeCompany?.id;
@@ -576,7 +578,7 @@ export function CompanyDataTab() {
                     value={companyData.state}
                     aria-invalid={!!formErrors.state}
                     onChange={(e) => setCompanyData((prev) => ({ ...prev, state: e.target.value }))}
-                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-950 aria-invalid:border-destructive aria-invalid:ring-destructive"
+                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 dark:bg-background aria-invalid:border-destructive aria-invalid:ring-destructive"
                   >
                     <option value="">{t('settings.companyProfile.selectState')}</option>
                     {US_STATES.map((st) => (
@@ -824,6 +826,7 @@ export function CompanyDataTab() {
           </Card>
         </motion.div>
       )}
+      {companyId && <CompanyLinkedPeople key={companyId} companyId={companyId} locale={locale} />}
     </motion.div>
   );
 }

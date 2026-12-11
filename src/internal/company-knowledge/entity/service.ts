@@ -10,7 +10,8 @@ import {
   applyEntityMergeKnowledge,
 } from '@/memory/classification-knowledge';
 import type { MemoryPrismaClient, TransactionRunner } from '@/memory/prisma-types';
-import { entityMetadataByType } from './metadata-schemas';
+import { entityMetadataByType, companyLinkSchema } from './metadata-schemas';
+import { relationshipSchema } from '../relationship/types';
 import type {
   EntityType,
   CompanyKnowledgeRecord,
@@ -52,6 +53,8 @@ export interface ProposeUpdateInput {
     aliases?: string[];
     relationship?: string;
     metadata?: Record<string, unknown>;
+    /** Merge only this optional link into the freshest metadata at approval. */
+    companyLink?: Record<string, unknown>;
   };
   requestedBy: string;
 }
@@ -486,6 +489,16 @@ export async function proposeUpdate(
     schema.parse(input.updates.metadata);
   }
 
+  let linkMetadata: Record<string, unknown> | undefined;
+  if (input.updates.companyLink !== undefined) {
+    if (input.updates.metadata !== undefined || existing.status !== 'active' || existing.mergedIntoId ||
+        !['person', 'company'].includes(String(existing.type).toLowerCase())) {
+      throw new Error('Invalid company link update');
+    }
+    if (input.updates.relationship !== undefined) relationshipSchema.parse(input.updates.relationship);
+    linkMetadata = { ...existing.metadata, companyLink: companyLinkSchema.parse(input.updates.companyLink) };
+  }
+
   // 3. Build before/after snapshots
   const beforeSnapshot: Record<string, unknown> = {
     canonicalName: existing.canonicalName,
@@ -498,7 +511,7 @@ export async function proposeUpdate(
     canonicalName: input.updates.canonicalName ?? existing.canonicalName,
     aliases: input.updates.aliases ?? existing.aliases,
     relationship: input.updates.relationship ?? existing.relationship,
-    metadata: input.updates.metadata ?? existing.metadata,
+    metadata: linkMetadata ?? input.updates.metadata ?? existing.metadata,
     version: existing.version + 1,
   };
 
@@ -606,6 +619,14 @@ export async function confirmUpdate(
       updateData.metadata = updates.metadata;
     }
 
+    if (updates.companyLink !== undefined) {
+      if (updates.metadata !== undefined || existing.status !== 'active' || existing.mergedIntoId ||
+          !['person', 'company'].includes(String(existing.type).toLowerCase())) {
+        throw new Error('Invalid company link update');
+      }
+      if (updates.relationship !== undefined) relationshipSchema.parse(updates.relationship);
+      updateData.metadata = { ...(existing.metadata as Record<string, unknown>), companyLink: companyLinkSchema.parse(updates.companyLink) };
+    }
     updateData.version = newVersion;
 
     // 5-6. Identity disjointness precheck inside the transaction, excluding
@@ -1146,6 +1167,10 @@ export interface ConfirmEntityIdentityInput {
   canonicalName: string;
   observedAlias: string;
   entityType: EntityType;
+  /** Bind an existing-identity selection under the same company lock. */
+  targetEntityId?: string;
+  /** Explicit review must not claim confirmation by silently reusing AI records. */
+  rejectUnconfirmedExisting?: boolean;
   reason?: string;
 }
 
@@ -1197,6 +1222,20 @@ export async function confirmEntityIdentity(
     const records = await tx.companyKnowledge.findMany({
       where: { companyId: input.companyId, status: 'active' },
     });
+
+    const canonicalOwners = records.filter(record => normalizeForResolution(record.canonicalName) === normalizedCanonical);
+    if (input.rejectUnconfirmedExisting && (canonicalOwners.length > 1 || canonicalOwners.some(record =>
+      record.mergedIntoId || !['user', 'company_knowledge'].includes(record.source)))) {
+      throw new Error('Existing identity requires review');
+    }
+    if (input.targetEntityId) {
+      const selected = records.find(record => record.id === input.targetEntityId);
+      if (canonicalOwners.length !== 1 || !selected || selected.mergedIntoId ||
+          normalizeForResolution(selected.canonicalName) !== normalizedCanonical ||
+          !['user', 'company_knowledge'].includes(selected.source)) {
+        throw new Error('Selected identity is no longer available');
+      }
+    }
 
     // 4. Check for alias conflict: same alias already on a DIFFERENT entity
     for (const record of records) {

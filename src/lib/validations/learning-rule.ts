@@ -31,6 +31,12 @@ export const createLearningRuleSchema = z
     creditGlAccountCode: z.string().optional(),
     name: z.string().optional(),
     priority: z.number().int().min(0).max(20).optional(),
+    // BR-03: optional candidate state. When omitted the rule is persisted
+    // inactive ("entender ≠ recordar ≠ crear inactiva ≠ activar"). Activation is
+    // a separate permission, so this create path only accepts `false`; an
+    // explicit `true` is rejected here, before any write, instead of being
+    // silently coerced.
+    isActive: z.literal(false).optional(),
   })
   .refine((data) => data.pattern || (data.conditions && data.conditions.length > 0), {
     message: 'pattern or conditions are required',

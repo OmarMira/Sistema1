@@ -138,8 +138,8 @@ export function SelectCompanyPage() {
                 </div>
               ) : companies.length === 0 ? (
                 <div className="space-y-4">
-                  <div className="rounded-xl border border-dashed border-amber-500/20 bg-amber-500/5 p-4 text-center">
-                    <p className="text-sm text-amber-600 dark:text-amber-400 font-medium">
+                  <div className="rounded-xl border border-dashed border-warning/20 bg-warning/10 p-4 text-center">
+                    <p className="text-sm text-warning font-medium">
                       {t('selectCompany.noCompanies')}
                     </p>
                     <p className="text-xs text-muted-foreground mt-1">
@@ -218,20 +218,20 @@ export function SelectCompanyPage() {
                 <div className="mt-6 pt-4 border-t border-dashed border-border">
                   <button
                     onClick={() => setCurrentView('admin-dashboard')}
-                    className="flex w-full items-center gap-3 rounded-xl border border-indigo-500/20 bg-indigo-500/5 hover:bg-indigo-500/10 dark:border-indigo-400/20 dark:bg-indigo-400/5 dark:hover:bg-indigo-400/10 p-4 text-left transition-all duration-300 group hover:shadow-lg hover:shadow-indigo-500/5 hover:border-indigo-500/40 cursor-pointer"
+                    className="flex w-full items-center gap-3 rounded-xl border border-primary/20 bg-primary/10 hover:bg-primary/15 p-4 text-left transition-all duration-300 group hover:shadow-lg hover:shadow-primary/5 hover:border-primary/40 cursor-pointer"
                   >
-                    <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 group-hover:scale-105 transition-transform duration-300">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary-text group-hover:scale-105 transition-transform duration-300">
                       <Building2 className="size-5" />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="font-semibold text-sm text-indigo-600 dark:text-indigo-400">
+                      <p className="font-semibold text-sm text-primary-text">
                         {t('selectCompany.adminConsole')}
                       </p>
                       <p className="text-xs text-muted-foreground mt-0.5">
                         {t('selectCompany.adminConsoleDesc')}
                       </p>
                     </div>
-                    <ChevronRight className="size-4 text-indigo-500/60 group-hover:text-indigo-500 group-hover:translate-x-1 transition-all" />
+                    <ChevronRight className="size-4 text-primary-text/60 group-hover:text-primary-text group-hover:translate-x-1 transition-all" />
                   </button>
                 </div>
               )}

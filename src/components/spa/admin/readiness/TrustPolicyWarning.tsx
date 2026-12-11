@@ -13,14 +13,14 @@ export default function TrustPolicyWarning({ trustPolicy, legacyUntrustedBatches
   if (trustPolicy !== 'INCLUDE_UNTRUSTED_HISTORY' || legacyUntrustedBatches <= 0) return null;
 
   return (
-    <div className="rounded-2xl border border-amber-500/30 bg-amber-50 dark:bg-amber-950/20 p-4">
+    <div className="rounded-2xl border border-warning/40 bg-warning/15 p-4">
       <div className="flex items-start gap-3">
-        <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600 dark:text-amber-400" />
+        <AlertTriangle className="mt-0.5 size-5 shrink-0 text-warning" />
         <div className="space-y-1">
-          <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
+          <p className="text-sm font-semibold text-warning">
             {t('admin.readiness.untrustedWarning')}
           </p>
-          <p className="text-sm text-amber-700 dark:text-amber-400">
+          <p className="text-sm text-warning">
             {t('admin.readiness.untrustedWarningDesc')}
           </p>
         </div>

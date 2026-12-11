@@ -23,12 +23,12 @@ function ChartBox({ title, subtitle, children }: ChartBoxProps) {
   // name from the caption and the plot itself is exposed as one graphic named
   // after the chart instead of a stream of unlabeled SVG nodes.
   return (
-    <figure className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm flex flex-col justify-between m-0">
+    <figure className="bg-card border border-border rounded-3xl p-6 shadow-sm flex flex-col justify-between m-0">
       <figcaption className="mb-4">
-        <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+        <h3 className="text-sm font-bold text-foreground uppercase tracking-wider">
           {title}
         </h3>
-        <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest mt-1">
+        <p className="text-[10px] text-muted-foreground font-bold uppercase tracking-widest mt-1">
           {subtitle}
         </p>
       </figcaption>
@@ -42,10 +42,10 @@ function ChartBox({ title, subtitle, children }: ChartBoxProps) {
 // ── Reusable tooltip style ───────────────────────────────────────
 
 const tooltipStyle = {
-  backgroundColor: '#0f172a',
+  backgroundColor: 'var(--app-popover)',
   border: 'none',
   borderRadius: '1rem',
-  color: '#fff',
+  color: 'var(--app-popover-foreground)',
 };
 
 // ── Props ────────────────────────────────────────────────────────
@@ -98,8 +98,8 @@ export function ChartsGrid(props: ChartsGridProps) {
             margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
           >
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.12)" />
-            <XAxis dataKey="monthLabel" stroke="#888780" fontSize={10} axisLine={false} tickLine={false} />
-            <YAxis stroke="#888780" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
+            <XAxis dataKey="monthLabel" stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} />
+            <YAxis stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
             <Tooltip formatter={(value: string | number) => formatCurrency(Number(value))} contentStyle={tooltipStyle} />
             <Legend verticalAlign="top" height={36} iconType="circle" />
             <Bar dataKey="ingresos" fill={PALETTE.verde} name={dt.incomeLabel} radius={[4, 4, 0, 0]} barSize={16} />
@@ -119,8 +119,8 @@ export function ChartsGrid(props: ChartsGridProps) {
               </linearGradient>
             </defs>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.12)" />
-            <XAxis dataKey="monthLabel" stroke="#888780" fontSize={10} axisLine={false} tickLine={false} />
-            <YAxis stroke="#888780" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
+            <XAxis dataKey="monthLabel" stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} />
+            <YAxis stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
             <Tooltip formatter={(value: string | number) => formatCurrency(Number(value))} contentStyle={tooltipStyle} />
             <Area
               type="monotone" dataKey="cierre" stroke={PALETTE.azul} strokeWidth={2.5}
@@ -128,7 +128,7 @@ export function ChartsGrid(props: ChartsGridProps) {
               dot={(dotProps: { cx?: number; cy?: number; payload: { monthKey: string } }) => {
                 const { cx, cy, payload } = dotProps;
                 if (payload.monthKey === minCierreMonth) {
-                  return <circle cx={cx} cy={cy} r={6} fill={PALETTE.rojo} stroke="#fff" strokeWidth={2} />;
+                  return <circle cx={cx} cy={cy} r={6} fill={PALETTE.rojo} stroke="var(--app-card)" strokeWidth={2} />;
                 }
                 return <path d="" />;
               }}
@@ -158,10 +158,10 @@ export function ChartsGrid(props: ChartsGridProps) {
             {expensesByCategoryData.map((c) => (
               <div key={c.name} className="flex items-center gap-2">
                 <div aria-hidden="true" className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
-                <span className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate max-w-[140px]">
+                <span className="text-xs font-medium text-foreground truncate max-w-[140px]">
                   {c.name === 'Sin asignar' ? (language === 'en' ? 'Unassigned' : 'Sin asignar') : c.name}
                 </span>
-                <span className="text-[10px] font-bold text-slate-400 ml-auto">{c.percentage.toFixed(1)}%</span>
+                <span className="text-[10px] font-bold text-muted-foreground ml-auto">{c.percentage.toFixed(1)}%</span>
               </div>
             ))}
           </div>
@@ -189,10 +189,10 @@ export function ChartsGrid(props: ChartsGridProps) {
             {incomeByCategoryData.map((c) => (
               <div key={c.name} className="flex items-center gap-2">
                 <div aria-hidden="true" className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
-                <span className="text-xs font-medium text-slate-600 dark:text-slate-300 truncate max-w-[140px]">
+                <span className="text-xs font-medium text-foreground truncate max-w-[140px]">
                   {c.name === 'Sin asignar' ? (language === 'en' ? 'Unassigned' : 'Sin asignar') : c.name}
                 </span>
-                <span className="text-[10px] font-bold text-slate-400 ml-auto">{c.percentage.toFixed(1)}%</span>
+                <span className="text-[10px] font-bold text-muted-foreground ml-auto">{c.percentage.toFixed(1)}%</span>
               </div>
             ))}
           </div>
@@ -204,8 +204,8 @@ export function ChartsGrid(props: ChartsGridProps) {
         <ResponsiveContainer width="100%" height={240}>
           <BarChart data={monthlyAggregatedData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.12)" />
-            <XAxis dataKey="monthLabel" stroke="#888780" fontSize={10} axisLine={false} tickLine={false} />
-            <YAxis stroke="#888780" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
+            <XAxis dataKey="monthLabel" stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} />
+            <YAxis stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
             <Tooltip formatter={(value: string | number) => formatCurrency(Number(value))} contentStyle={tooltipStyle} />
             <Bar dataKey="netFlow" radius={[4, 4, 0, 0]} barSize={20}>
               {monthlyAggregatedData.map((entry, index) => (
@@ -224,8 +224,8 @@ export function ChartsGrid(props: ChartsGridProps) {
         <ResponsiveContainer width="100%" height={240}>
           <BarChart data={topExpenseCategoryData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.12)" />
-            <XAxis dataKey="month" stroke="#888780" fontSize={10} axisLine={false} tickLine={false} />
-            <YAxis stroke="#888780" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
+            <XAxis dataKey="month" stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} />
+            <YAxis stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
             <Tooltip formatter={(value: string | number) => formatCurrency(Number(value))} />
             <Bar
               dataKey="Monto" fill={PALETTE.morado}
@@ -241,8 +241,8 @@ export function ChartsGrid(props: ChartsGridProps) {
         <ResponsiveContainer width="100%" height={240}>
           <BarChart data={recurrentExpensesData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.12)" />
-            <XAxis dataKey="month" stroke="#888780" fontSize={10} axisLine={false} tickLine={false} />
-            <YAxis stroke="#888780" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
+            <XAxis dataKey="month" stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} />
+            <YAxis stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
             <Tooltip formatter={(value: string | number) => formatCurrency(Number(value))} />
             <Legend verticalAlign="top" height={36} iconType="circle" />
             {top3ExpenseCategories.map((cat, idx) => {
@@ -267,8 +267,8 @@ export function ChartsGrid(props: ChartsGridProps) {
         <ResponsiveContainer width="100%" height={240}>
           <LineChart data={platformIncomeData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.12)" />
-            <XAxis dataKey="month" stroke="#888780" fontSize={10} axisLine={false} tickLine={false} />
-            <YAxis stroke="#888780" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
+            <XAxis dataKey="month" stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} />
+            <YAxis stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
             <Tooltip formatter={(value: string | number) => formatCurrency(Number(value))} />
             <Legend verticalAlign="top" height={36} iconType="circle" />
             {top3IncomeCategories.map((cat, idx) => {
@@ -293,8 +293,8 @@ export function ChartsGrid(props: ChartsGridProps) {
         <ResponsiveContainer width="100%" height={240}>
           <BarChart data={monthlyAggregatedData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.12)" />
-            <XAxis dataKey="monthLabel" stroke="#888780" fontSize={10} axisLine={false} tickLine={false} />
-            <YAxis stroke="#888780" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
+            <XAxis dataKey="monthLabel" stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} />
+            <YAxis stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
             <Tooltip formatter={(value: string | number) => formatCurrency(Number(value))} contentStyle={tooltipStyle} />
             <ReferenceLine
               y={15000} stroke={PALETTE.rojo} strokeWidth={1.5} strokeDasharray="6 4"
@@ -324,8 +324,8 @@ export function ChartsGrid(props: ChartsGridProps) {
         <ResponsiveContainer width="100%" height={240}>
           <BarChart data={rentasVsOperacionesData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(128,128,128,0.12)" />
-            <XAxis dataKey="month" stroke="#888780" fontSize={10} axisLine={false} tickLine={false} />
-            <YAxis stroke="#888780" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
+            <XAxis dataKey="month" stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} />
+            <YAxis stroke="var(--app-muted-foreground)" fontSize={10} axisLine={false} tickLine={false} tickFormatter={(v) => `$${v / 1000}k`} />
             <Tooltip formatter={(value: string | number) => formatCurrency(Number(value))} />
             <Legend verticalAlign="top" height={36} iconType="circle" />
             <Bar

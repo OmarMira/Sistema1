@@ -94,7 +94,7 @@ describe('AI-driven Invisible Onboarding & Self-Healing Integration Tests', () =
     vi.restoreAllMocks();
   });
 
-  it('debe inferir, guardar e invalidar cache para un banco desconocido exitosamente (Reconciliación exitosa: requiresReview -> false)', async () => {
+  it('debe inferir el formato y devolver una propuesta pendiente de aprobación sin guardarla (requiresReview -> true)', async () => {
     // 1. Mock the LLM output for "Banco Galicia Onboard" layout
     mockRequestProfile.mockResolvedValue(JSON.stringify({
               bankName: 'Banco Galicia Onboard',
@@ -145,19 +145,29 @@ describe('AI-driven Invisible Onboarding & Self-Healing Integration Tests', () =
       companyId,
     });
 
-    // 3. Verify results
+    // 3. The statement parses with the inferred format, but no movement is
+    //    importable while the learned profile is an unapproved proposal.
     expect(result.mathValid).toBe(true);
-    expect(result.transactions.length).toBe(1);
-    expect(result.transactions[0].amount).toBe(400.0);
     expect(result.accountNo).toBe('987-654321');
+    expect(result.requiresProfileApproval).toBe(true);
+    expect(result.transactions).toEqual([]);
+    expect(result.profilePreview?.transactionCount).toBe(1);
+    expect(result.profilePreview?.openingBalance).toBe(1000);
+    expect(result.profilePreview?.closingBalance).toBe(1400);
+    expect(result.profilePreview?.inflows).toBe(400);
+    expect(result.profilePreview?.outflows).toBe(0);
+    expect(result.profilePreview?.mathValid).toBe(true);
+    expect(result.profilePreview?.profile.bankName).toBe('Banco Galicia Onboard');
+    expect(result.profilePreview?.profile.requiresReview).toBe(true);
+    expect(result.profilePreview?.profile.isActive).toBe(false);
+    expect(result.warnings).toContain(
+      'El formato del extracto requiere aprobación antes de importar movimientos.',
+    );
+    expect(mockRequestProfile).toHaveBeenCalledTimes(1);
 
-    // 4. Verify the BankProfile record exists in DB
-    const profileInDb = await db.bankProfile.findFirst({
-      where: { bankName: 'Banco Galicia Onboard', companyId },
-    });
-
-    expect(profileInDb).toBeDefined();
-    expect(profileInDb?.requiresReview).toBe(false);
+    // 4. Inference cannot create or overwrite a stored profile
+    //    (src/lib/bank-profile-onboarding.ts:396-401, buildTransientProfile :35-54).
+    expect(await db.bankProfile.count()).toBe(0);
   });
 
   it('debe activar Self-Healing si la reconciliación falla con el perfil existente, re-onboardear con el LLM y corregir el perfil bancario', async () => {
@@ -244,24 +254,33 @@ describe('AI-driven Invisible Onboarding & Self-Healing Integration Tests', () =
       })
     });
 
-    // 4. Parsear el PDF
+    // 4. Parsar el PDF
     const result = await parsePDF(Buffer.from('mock_galicia_healing_statement'), { companyId });
 
-    // 5. Verificar que se parsearon transacciones
-    expect(result.transactions.length).toBe(1);
-    expect(result.transactions[0].amount).toBe(400.0);
+    // 5. The healed format parses the statement, but the healed profile is a
+    //    proposal: its movements are withheld for approval, not imported.
+    expect(result.requiresProfileApproval).toBe(true);
+    expect(result.transactions).toEqual([]);
+    expect(result.profilePreview?.transactionCount).toBe(1);
+    expect(result.profilePreview?.openingBalance).toBe(1000);
+    expect(result.profilePreview?.closingBalance).toBe(1400);
+    expect(result.profilePreview?.inflows).toBe(400);
+    expect(result.profilePreview?.mathValid).toBe(true);
+    expect(result.profilePreview?.profile.requiresReview).toBe(true);
+    expect(result.warnings).toContain(
+      'El formato del extracto requiere aprobación antes de importar movimientos.',
+    );
 
-    // 6. Verificar que la base de datos se actualizó y requireReview es false
-    //    (the healed profile is the tenant-scoped row for the same bankId)
-    const profileInDb = await db.bankProfile.findFirst({
-      where: { bankName: 'Banco Galicia Healing', companyId },
+    // 6. Self-healing never writes: the stored tenant row keeps its bankId, its
+    //    previous decision (requiresReview: false) and its broken config
+    //    (src/lib/bank-profile-onboarding.ts:396-401).
+    const stored = await db.bankProfile.findMany({
+      where: { bankId: 'galicia-healing-unique' },
     });
-    expect(profileInDb).toBeDefined();
-    expect(profileInDb?.requiresReview).toBe(false);
-    expect(profileInDb?.bankId).toBe('galicia-healing-unique');
-
-    const configParsed = JSON.parse(profileInDb!.config);
-    expect(configParsed.rules.anchor.regex).toBe('^\\d{2}/\\d{2}/\\d{4}$');
+    expect(stored.length).toBe(1);
+    expect(stored[0].bankId).toBe('galicia-healing-unique');
+    expect(stored[0].requiresReview).toBe(false);
+    expect(JSON.parse(stored[0].config).rules.anchor.regex).toBe('^FECHA_INCORRECTA$');
   });
 
   it('debe actualizar el perfil existente si el Jaccard index es >= 0.6 en lugar de crear uno duplicado', async () => {
@@ -388,9 +407,19 @@ describe('AI-driven Invisible Onboarding & Self-Healing Integration Tests', () =
     // 3. Ejecutar parsePDF. El self-healing está deshabilitado.
     const result = await parsePDF(Buffer.from('mock_galicia_cooldown_statement'));
 
-    // 4. Verificar que no se llamó al LLM y devuelve el warning adecuado
+    // 4. Verificar que no se llamó al LLM y que el perfil pendiente retiene
+    //    todo movimiento detrás de la aprobación (nada se importa).
     expect(mockRequestProfile).not.toHaveBeenCalled();
-    expect(result.warnings.some(w => w.includes('La reconciliación matemática falló'))).toBe(true);
+    expect(result.requiresProfileApproval).toBe(true);
+    expect(result.transactions).toEqual([]);
+    expect(result.profilePreview?.transactionCount).toBe(1);
+    expect(result.profilePreview?.mathValid).toBe(false);
+    expect(result.warnings).toContain(
+      'El formato del extracto requiere aprobación antes de importar movimientos.',
+    );
+    // The math-mismatch warning belongs to an importable run; with no imported
+    // movement there is nothing to flag as imported-with-mismatch.
+    expect(result.warnings.some(w => w.includes('La reconciliación matemática falló'))).toBe(false);
   });
 
   it('debe manejar de manera segura PDFs donde no se pueden extraer los saldos iniciales/finales, omitir reconciliación y registrar advertencias', async () => {

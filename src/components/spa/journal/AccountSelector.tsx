@@ -37,10 +37,10 @@ interface AccountSelectorProps {
 }
 
 const accountTypeColors: Record<string, string> = {
-  asset: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
+  asset: 'bg-primary/15 text-primary-text',
   liability: 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300',
-  equity: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
-  revenue: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+  equity: 'bg-warning/15 text-warning',
+  revenue: 'bg-success/15 text-success-text',
   expense: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300',
 };
 
@@ -105,7 +105,7 @@ export function AccountSelector({
         >
           {selectedAccount ? (
             <span className="flex items-center gap-2 truncate">
-              <span className="font-mono text-xs text-teal-600 dark:text-teal-400 shrink-0">
+              <span className="font-mono text-xs text-primary-text shrink-0">
                 {selectedAccount.code}
               </span>
               <span className="truncate">{selectedAccount.name}</span>
@@ -159,7 +159,7 @@ export function AccountSelector({
                           value === account.id ? 'opacity-100' : 'opacity-0',
                         )}
                       />
-                      <span className="font-mono text-xs text-teal-600 dark:text-teal-400 shrink-0 w-14 text-right mr-2">
+                      <span className="font-mono text-xs text-primary-text shrink-0 w-14 text-right mr-2">
                         {account.code}
                       </span>
                       <span className="truncate">{account.name}</span>

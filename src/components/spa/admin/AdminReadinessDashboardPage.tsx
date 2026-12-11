@@ -128,9 +128,9 @@ export default function AdminReadinessDashboardPage() {
       <div className="space-y-1">
         <h2 className="text-2xl font-bold tracking-tight">{t('admin.readiness.title')}</h2>
         <p className="text-sm text-muted-foreground">{t('admin.readiness.subtitle')}</p>
-        <div className="flex items-start gap-2 rounded-xl border border-blue-200 bg-blue-50 dark:bg-blue-950/20 dark:border-blue-800 p-3 mt-2">
-          <Info className="size-4 mt-0.5 shrink-0 text-blue-600 dark:text-blue-400" />
-          <p className="text-xs text-blue-700 dark:text-blue-300">{t('admin.readiness.useCaseAlert')}</p>
+        <div className="flex items-start gap-2 rounded-xl border border-primary/40 bg-primary/15 p-3 mt-2">
+          <Info className="size-4 mt-0.5 shrink-0 text-primary-text" />
+          <p className="text-xs text-primary-text">{t('admin.readiness.useCaseAlert')}</p>
         </div>
       </div>
 

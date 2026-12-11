@@ -1,14 +1,19 @@
 import { db } from '@/lib/db';
-import { excludePendingHumanDecisions } from '@/lib/services/single-rule-apply.service';
+import {
+  loadPendingHumanDecisionRefs,
+  lockBankTransactionsForDecision,
+  withoutPendingHumanDecision,
+} from '@/lib/services/transaction-invariants';
 
 export async function revalidateAutoMatchCandidate(
   executor: Pick<typeof db, 'pendingApproval' | 'bankTransaction'>,
   txId: string,
   companyId: string,
 ): Promise<boolean> {
-  const exclusion = await excludePendingHumanDecisions(executor, companyId);
+  await lockBankTransactionsForDecision(executor, companyId, [txId]);
+  const pendingRefs = await loadPendingHumanDecisionRefs(executor, companyId);
   const row = await executor.bankTransaction.findFirst({
-    where: { id: txId, AND: [exclusion] },
+    where: { id: txId, AND: [withoutPendingHumanDecision(pendingRefs)] },
     select: { id: true },
   });
   return row !== null;

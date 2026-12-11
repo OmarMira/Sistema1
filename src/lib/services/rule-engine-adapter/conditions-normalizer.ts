@@ -1,3 +1,4 @@
+import { bankAccountScopeAllows, isBankAccountCondition } from '@/lib/rule-engine/bank-account-scope'
 import type { RuleCondition } from '@/lib/rule-engine/types'
 
 type V1Condition = {
@@ -15,6 +16,7 @@ type V2Condition = {
 type ConditionFormat = 'v1' | 'v2' | 'corrupt'
 
 const FIELD_OPERATOR_MAP: Record<string, Record<string, string>> = {
+  bankAccountId: { equals: 'bank_account_eq' },
   description: {
     contains: 'description_contains',
     starts_with: 'description_starts_with',
@@ -88,6 +90,10 @@ export class NormalizationError extends Error {
 }
 
 export function normalize(conditions: unknown): RuleCondition[] {
+  if (Array.isArray(conditions) && conditions.some(c => isBankAccountCondition(c) &&
+    !bankAccountScopeAllows([c], (c as Record<string, unknown>).value))) {
+    throw new NormalizationError('Invalid source bank account constraint')
+  }
   const format = detectFormat(conditions)
 
   if (format === 'v2') {

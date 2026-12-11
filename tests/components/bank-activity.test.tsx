@@ -109,6 +109,9 @@ async function open() {
     name: 'Actividad bancaria del período'
   });
 }
+function openTab(name: string) {
+  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false });
+}
 it('includes all 302 unclassified and unreconciled movements in actual bank inflows and outflows', async () => {
   const activity = await open();
   expect(activity.textContent).toContain('$104,740.23');
@@ -129,6 +132,7 @@ it('uses the same theme cards as the Panel instead of a separate bank-page palet
     expect(surface.classList.contains('bg-card')).toBe(true);
     expect(surface.className).not.toMatch(/bg-white|bg-slate-|border-slate-/);
   }
+  openTab('Gráficos');
   const charts = screen.getByRole('region', {
     name: 'Gráficos de la actividad bancaria'
   });
@@ -198,7 +202,9 @@ it('uses statement opening and closing, retains all twelve months, and does not 
   expect(balances.textContent).toContain('$9,652.70');
   expect(balances.textContent).toContain('01/01/2025');
   expect(balances.textContent).toContain('31/12/2025');
+  openTab('Movimientos');
   expect(screen.getByText(/Comisiones: no identificadas por separado/)).toBeTruthy();
+  openTab('Resumen mensual');
   expect(screen.getByRole('table', {
     name: 'Resumen mensual de movimientos'
   }).querySelectorAll('tbody tr')).toHaveLength(12);
@@ -209,79 +215,57 @@ it('uses statement opening and closing, retains all twelve months, and does not 
 });
 it('retains informative bank charts and review KPIs without inventing business profit or minimum-balance targets', async () => {
   await open();
-  const charts = screen.getByRole('region', {
-    name: 'Gráficos de la actividad bancaria'
-  });
-  expect(within(charts).getAllByRole('figure')).toHaveLength(10);
-  for (const title of ['Entradas y salidas por mes', 'Saldo de los extractos por mes', 'Salidas por clasificación', 'Entradas por clasificación', 'Diferencia entre entradas y salidas', 'Principal clasificación de salidas', 'Principales clasificaciones de salidas', 'Principales clasificaciones de entradas', 'Saldo promedio diario por mes', 'Conciliados y pendientes por mes']) {
-    expect(within(charts).getByRole('figure', {
-      name: title
-    })).toBeTruthy();
-  }
-  expect(charts.textContent).toContain('Sin asignar');
-  expect(within(charts).getByRole('figure', {
-    name: 'Salidas por clasificación'
-  }).textContent).toContain('$127,703.08 · 100.0%');
-  expect(within(charts).getByRole('figure', {
-    name: 'Entradas por clasificación'
-  }).textContent).toContain('$104,740.23 · 100.0%');
-  await waitFor(() => expect(charts.querySelectorAll('.recharts-wrapper > svg.recharts-surface')).toHaveLength(10));
-  expect(within(charts).getByRole('figure', {
-    name: 'Entradas y salidas por mes'
-  }).querySelector('.recharts-xAxis')).toBeTruthy();
-  const indicators = screen.getByRole('region', {
-    name: 'Indicadores de la consulta'
-  });
+  openTab('Movimientos');
+  const indicators = screen.getByRole('region', { name: 'Indicadores de la consulta' });
   expect(indicators.textContent).toContain('302');
   expect(indicators.textContent).toContain('0.0%');
   expect(indicators.textContent).toContain('128');
   expect(indicators.textContent).toContain('174');
   expect(indicators.textContent).not.toMatch(/15,000|rentabilidad|ganancia neta/i);
-  fireEvent.change(screen.getByLabelText('Estado de conciliación'), {
-    target: {
-      value: 'reconciled'
+  openTab('Gráficos');
+  const charts = screen.getByRole('region', { name: 'Gráficos de la actividad bancaria' });
+  const groups: Record<string, string[]> = {
+    'Vista principal': ['Entradas y salidas por mes', 'Saldo de los extractos por mes'],
+    'Clasificaciones': ['Salidas por clasificación', 'Entradas por clasificación'],
+    'Diferencia mensual': ['Diferencia entre entradas y salidas'],
+    'Evolución de clasificaciones': ['Principal clasificación de salidas', 'Principales clasificaciones de salidas', 'Principales clasificaciones de entradas'],
+    'Saldo promedio': ['Saldo promedio diario por mes'],
+    'Conciliación': ['Conciliados y pendientes por mes'],
+  };
+  for (const [name, titles] of Object.entries(groups)) {
+    fireEvent.click(within(charts).getByRole('button', { name }));
+    for (const title of titles) expect(within(charts).getByRole('figure', { name: title })).toBeTruthy();
+    if (name === 'Clasificaciones') {
+      expect(within(charts).getByRole('figure', { name: 'Salidas por clasificación' }).textContent).toContain('$127,703.08 · 100.0%');
+      expect(within(charts).getByRole('figure', { name: 'Entradas por clasificación' }).textContent).toContain('$104,740.23 · 100.0%');
     }
-  });
-  expect(screen.queryByRole('region', {
-    name: 'Gráficos de la actividad bancaria'
-  })).toBeNull();
-  fireEvent.click(screen.getByRole('button', {
-    name: 'Restablecer filtros'
-  }));
-  expect(within(screen.getByRole('region', {
-    name: 'Gráficos de la actividad bancaria'
-  })).getAllByRole('figure')).toHaveLength(10);
+  }
+  openTab('Movimientos');
+  fireEvent.change(screen.getByLabelText('Estado de conciliación'), { target: { value: 'reconciled' } });
+  openTab('Gráficos');
+  expect(screen.queryByRole('region', { name: 'Gráficos de la actividad bancaria' })).toBeNull();
+  openTab('Movimientos');
+  fireEvent.click(screen.getByRole('button', { name: 'Restablecer filtros' }));
+  openTab('Gráficos');
+  expect(within(screen.getByRole('region', { name: 'Gráficos de la actividad bancaria' })).getAllByRole('figure')).toHaveLength(2);
 });
 it('keeps source balances separate from filtered subtotals, supports dates/status/month/categories and resets', async () => {
-  const activity = await open();
-  fireEvent.change(screen.getByLabelText('Estado de conciliación'), {
-    target: {
-      value: 'reconciled'
-    }
-  });
+  await open();
+  openTab('Movimientos');
+  fireEvent.change(screen.getByLabelText('Estado de conciliación'), { target: { value: 'reconciled' } });
   expect(screen.getByRole('status').textContent).toContain('Ningún movimiento coincide');
-  expect(within(activity).queryByText('$0.00')).toBeNull();
-  expect(screen.getByRole('region', {
-    name: 'Saldos de los extractos'
-  }).textContent).toContain('$9,652.70');
-  fireEvent.click(screen.getByRole('button', {
-    name: 'Restablecer filtros'
-  }));
-  fireEvent.change(screen.getByLabelText('Desde'), {
-    target: {
-      value: '2025-12-01'
-    }
-  });
+  openTab('Resumen');
+  expect(screen.getByRole('region', { name: 'Actividad bancaria del período' }).textContent).not.toContain('$0.00');
+  expect(screen.getByRole('region', { name: 'Saldos de los extractos' }).textContent).toContain('$9,652.70');
+  openTab('Movimientos');
+  fireEvent.click(screen.getByRole('button', { name: 'Restablecer filtros' }));
+  fireEvent.change(screen.getByLabelText('Desde'), { target: { value: '2025-12-01' } });
   expect(screen.getByText(/25 de 302 movimientos/)).toBeTruthy();
   expect(screen.getByText(/Los filtros cambian las entradas y salidas/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', {
-    name: 'Restablecer filtros'
-  }));
+  fireEvent.click(screen.getByRole('button', { name: 'Restablecer filtros' }));
   fireEvent.click(screen.getByLabelText('Ene'));
   expect(screen.getByText(/276 de 302 movimientos/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', {
-    name: 'Restablecer filtros'
-  }));
+  fireEvent.click(screen.getByRole('button', { name: 'Restablecer filtros' }));
   fireEvent.click(screen.getByLabelText('Entradas: Sin asignar'));
   expect(screen.getByText(/174 de 302 movimientos/)).toBeTruthy();
 });
@@ -298,6 +282,7 @@ it('reports loading failures and invalid dates instead of presenting zero activi
   await screen.findByRole('region', {
     name: 'Actividad bancaria del período'
   });
+  openTab('Movimientos');
   fireEvent.change(screen.getByLabelText('Desde'), {
     target: {
       value: '2026-01-01'
@@ -354,6 +339,7 @@ it('shows classified and unclassified categories separately and exports the visi
     value: vi.fn(),
     configurable: true
   });
+  openTab('Movimientos');
   let filename = '';
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
     filename = this.download;
@@ -382,6 +368,7 @@ it('renders English explanations without untranslated keys', async () => {
     name: 'Bank activity for the period'
   })).toBeTruthy();
   expect(screen.getByText(/Unclassified: 302/)).toBeTruthy();
+  openTab('Movements');
   expect(screen.getByRole('button', {
     name: 'Export movements CSV'
   })).toBeTruthy();

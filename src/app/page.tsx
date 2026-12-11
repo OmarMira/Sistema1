@@ -47,7 +47,24 @@ function AppContent() {
 
   useEffect(() => {
     setMounted(true);
-    hydrate().finally(() => setHydrating(false));
+    // Capture before loading: StrictMode starts two hydrations, and the first
+    // completion consumes the URL hash before the second one finishes.
+    const returnToKnowledge = window.location.hash === '#settings/knowledge-engine';
+    hydrate().finally(() => {
+      // Hydration normally selects the dashboard. Apply this explicit return
+      // destination afterwards so it cannot be overwritten by session loading.
+      const state = useAuthStore.getState();
+      if (
+        returnToKnowledge &&
+        state.isAuthenticated &&
+        state.activeCompany?.isOnboardingComplete
+      ) {
+        state.setSettingsActiveTab('knowledge-engine');
+        state.setCurrentView('settings');
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      setHydrating(false);
+    });
   }, [hydrate]);
 
   useEffect(() => {

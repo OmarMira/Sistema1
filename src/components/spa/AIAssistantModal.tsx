@@ -10,8 +10,35 @@ import { ChatView } from '@/components/assistant/ChatView';
 import { RuleView } from '@/components/assistant/RuleView';
 import type { AssistantMode, ChatMessage, ParsedRule, HistoryEntry } from '@/lib/types/ai-assistant';
 import { overlayVariants, modalVariants } from '@/lib/types/ai-assistant';
+import { MemoryProposalSchema, type MemoryProposal } from '@/lib/assistant-memory-proposal';
 
 /* ─── Component ───────────────────────────────────────────────────── */
+
+// Fase 3c — months offered by the review period picker, expanded from every
+// preview period seen ('YYYY-MM' or 'YYYY-MM..YYYY-MM'), capped defensively.
+function expandPeriodMonths(period: string | null | undefined): string[] {
+  if (!period) return [];
+  const parseMonth = (value: string) => {
+    const m = /^(\d{4})-(\d{2})$/.exec(value.trim());
+    return m ? { year: Number(m[1]), month: Number(m[2]) } : null;
+  };
+  const [startRaw, endRaw] = period.split('..');
+  const start = parseMonth(startRaw);
+  const end = parseMonth(endRaw ?? startRaw);
+  if (!start || !end) return [];
+  const months: string[] = [];
+  let { year, month } = start;
+  while ((year < end.year || (year === end.year && month <= end.month)) && months.length < 24) {
+    months.push(`${year}-${String(month).padStart(2, '0')}`);
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+  }
+  return months;
+}
+
 export function AIAssistantModal() {
   const t = useLanguageStore((s) => s.t);
   const activeCompany = useAuthStore((s) => s.activeCompany);
@@ -25,6 +52,7 @@ export function AIAssistantModal() {
   const [isLoading, setIsLoading] = useState(false);
   const [parsedRule, setParsedRule] = useState<ParsedRule | null>(null);
   const [error, setError] = useState('');
+  const [memoryProposal, setMemoryProposal] = useState<{ companyId: string; proposal: MemoryProposal } | null>(null);
 
   // Conversational rule builder state
   const [ruleMessages, setRuleMessages] = useState<ChatMessage[]>([]);
@@ -39,6 +67,18 @@ export function AIAssistantModal() {
 
   // List of accounts for form selectors
   const [accounts, setAccounts] = useState<{ id: string; name: string; code: string }[]>([]);
+  // Reviewed-rule lifecycle (AI-created scoped drafts)
+  const [createdRuleId, setCreatedRuleId] = useState<string | null>(null);
+  const [reviewPreview, setReviewPreview] = useState<{ totalCount: number; totalAmount: number; remaining: number; matchedRules: Array<{ id: string; name: string; txIds: string[] }>; movements: Array<{ id: string; date: string; description: string; amount: number }>; period: string | null } | null>(null);
+  const [reviewActivated, setReviewActivated] = useState(false);
+  const [reviewApplied, setReviewApplied] = useState(false);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  // Fase 3c — the period the user picked for the review. When set, every
+  // preview request (including the very first after the choice) carries it and
+  // the server scopes BOTH the preview and the apply to it.
+  const [reviewPeriod, setReviewPeriod] = useState<string | null>(null);
+  const [reviewPeriodOptions, setReviewPeriodOptions] = useState<string[]>([]);
 
   // Fetch accounts on assistant mount / open
   useEffect(() => {
@@ -73,6 +113,7 @@ export function AIAssistantModal() {
       setMode('chat');
       setError('');
       setChatMessages([]);
+      setMemoryProposal(null);
       setChatInput('');
       setRuleInput('');
       setParsedRule(null);
@@ -196,6 +237,7 @@ export function AIAssistantModal() {
     if (!trimmed || isLoading) return;
 
     setError('');
+    setMemoryProposal(null);
     const userMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: 'user',
@@ -220,6 +262,9 @@ export function AIAssistantModal() {
         const errorMsg =
           code === 'AI_NOT_CONFIGURED'
             ? t('aiAssistant.errorNotConfigured')
+            : code === 'AI_DISABLED' ? t('aiAssistant.errorDisabled')
+            : code === 'AI_DAILY_BUDGET_EXCEEDED' ? t('aiAssistant.errorBudgetExceeded')
+            : code === 'AI_QUOTA_UNAVAILABLE' ? t('aiAssistant.errorQuotaUnavailable')
             : code === 'AI_REQUEST_FAILED'
               ? t('aiAssistant.errorRequestFailed')
               : data.error || t('aiAssistant.error');
@@ -227,6 +272,8 @@ export function AIAssistantModal() {
         return;
       }
 
+      const candidate = MemoryProposalSchema.safeParse(data.memoryProposal);
+      if (candidate.success && activeCompany) setMemoryProposal({ companyId: activeCompany.id, proposal: candidate.data });
       const assistantMsg: ChatMessage = {
         id: crypto.randomUUID(),
         role: 'assistant',
@@ -241,6 +288,26 @@ export function AIAssistantModal() {
       chatInputRef.current?.focus();
     }
   }, [chatInput, isLoading, t, activeCompany]);
+
+  const handleConfirmMemory = async () => {
+    if (!memoryProposal || !activeCompany || memoryProposal.companyId !== activeCompany.id || isLoading) return;
+    setIsLoading(true);
+    setError('');
+    try {
+      const res = await fetch('/api/ai-assistant/memory', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ companyId: activeCompany.id, decision: 'approve', proposal: memoryProposal.proposal }),
+      });
+      const result = await res.json();
+      if (!res.ok || result.status !== 'SAVED') throw new Error();
+      setMemoryProposal(null);
+      setChatMessages((prev) => [...prev, { id: crypto.randomUUID(), role: 'assistant', content: t('aiAssistant.memorySaved'), timestamp: new Date() }]);
+    } catch {
+      setError(t('aiAssistant.memorySaveFailed'));
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   /* ─── Rule Submit (conversational) ───────────────────────────── */
   const handleRuleSubmit = useCallback(async () => {
@@ -282,6 +349,9 @@ export function AIAssistantModal() {
         const errorMsg =
           code === 'AI_NOT_CONFIGURED'
             ? t('aiAssistant.errorNotConfigured')
+            : code === 'AI_DISABLED' ? t('aiAssistant.errorDisabled')
+            : code === 'AI_DAILY_BUDGET_EXCEEDED' ? t('aiAssistant.errorBudgetExceeded')
+            : code === 'AI_QUOTA_UNAVAILABLE' ? t('aiAssistant.errorQuotaUnavailable')
             : code === 'AI_REQUEST_FAILED'
               ? t('aiAssistant.errorRequestFailed')
               : data.error || t('aiAssistant.error');
@@ -398,18 +468,28 @@ export function AIAssistantModal() {
           transactionDirection: parsedRule.transactionDirection,
           glAccountId: glAccountId ?? debitGlAccountId ?? creditGlAccountId,
           priority: parsedRule.priority,
-          isActive: true,
+          isActive: false,
         }),
       });
 
       if (ruleRes.ok || ruleRes.status === 201) {
+        const raw = await ruleRes.json();
+        const payload = raw?.data ?? raw;
+        const ruleId = payload?.id ?? null;
         const successMsg: ChatMessage = {
           id: crypto.randomUUID(),
           role: 'assistant',
-          content: `✅ ¡Regla "${parsedRule.name}" creada exitosamente! Ya está activa y clasificará transacciones automáticamente.`,
+          content: `✅ Regla "${parsedRule.name}" creada como borrador inactivo. Revisá la vista previa y activala.`,
           timestamp: new Date(),
         };
         setRuleMessages((prev) => [...prev, successMsg]);
+        setCreatedRuleId(ruleId);
+        setReviewPreview(null);
+        setReviewActivated(false);
+        setReviewApplied(false);
+        setReviewError('');
+        setReviewPeriod(null);
+        setReviewPeriodOptions([]);
         setParsedRule(null);
         setRuleIsComplete(false);
         setRuleHistory([]);
@@ -427,6 +507,86 @@ export function AIAssistantModal() {
       setIsLoading(false);
     }
   }, [parsedRule, activeCompany, t]);
+
+  /* ─── Reviewed rule lifecycle ────────────────────────────────── */
+  const runReviewAction = useCallback(async (url: string, body: Record<string, unknown>, onSuccess: (data: any) => void) => {
+    if (!createdRuleId) return;
+    setReviewLoading(true);
+    setReviewError('');
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await res.json();
+      if (!res.ok) {
+        setReviewError(data?.error ?? t('aiAssistant.error'));
+        return;
+      }
+      onSuccess(data);
+    } catch {
+      setReviewError(t('aiAssistant.error'));
+    } finally {
+      setReviewLoading(false);
+    }
+  }, [createdRuleId, t]);
+
+  const requestReviewPreview = useCallback((period: string | null) => {
+    runReviewAction(
+      `/api/bank-rules/${createdRuleId}/apply-preview`,
+      period ? { period } : {},
+      (data) => {
+        setReviewPreview(data);
+        setReviewPeriodOptions((prev) => [
+          ...new Set([...prev, ...expandPeriodMonths(data?.period ?? null)]),
+        ]);
+      },
+    );
+  }, [createdRuleId, runReviewAction]);
+
+  const handleReviewPreview = useCallback(() => {
+    requestReviewPreview(reviewPeriod);
+  }, [reviewPeriod, requestReviewPreview]);
+
+  // Fase 3c — picking a month re-requests the preview scoped to it: the FIRST
+  // request after the choice already carries the period, and only in-range
+  // movements ever render or get applied (server re-verifies on confirm).
+  const handleReviewPeriodChange = useCallback(
+    (period: string | null) => {
+      setReviewPeriod(period);
+      requestReviewPreview(period);
+    },
+    [requestReviewPreview],
+  );
+
+  const handleReviewActivate = useCallback(() => {
+    runReviewAction(`/api/bank-rules/${createdRuleId}/activate`, {}, (data) => {
+      setReviewActivated(true);
+      setReviewPreview((prev) => prev ?? { totalCount: data.matchedPreviewCount ?? 0, totalAmount: 0, remaining: 0, matchedRules: [], movements: [], period: null });
+    });
+  }, [createdRuleId, runReviewAction]);
+
+  // Fase 3 — "Aplicar al historial" confirms the exact movement set (and the
+  // period) the user reviewed. Without a preview there is nothing to confirm:
+  // the request is never sent unverified. Fase 3c — the picked period (or, when
+  // none was picked, the preview's own period) is sent so the server re-verifies
+  // in-range.
+  const handleReviewApply = useCallback(() => {
+    if (!reviewPreview) {
+      setReviewError('Genera la vista previa antes de aplicar.');
+      return;
+    }
+    const reviewedTxIds = reviewPreview.matchedRules.flatMap((r) => r.txIds);
+    runReviewAction(
+      `/api/bank-rules/${createdRuleId}/apply`,
+      { reviewedTxIds, period: reviewPeriod ?? reviewPreview.period },
+      (data) => {
+      if (data?.status === 'STALE_PREVIEW' && data?.preview) {
+        // Fail closed: nothing was applied; show the fresh set for re-review.
+        setReviewPreview(data.preview);
+        setReviewError('La vista previa cambió: revisa la nueva lista y confirma de nuevo.');
+      } else {
+        setReviewApplied(true);
+      }
+    });
+  }, [createdRuleId, reviewPeriod, reviewPreview, runReviewAction]);
 
   /* ─── Key Handlers ────────────────────────────────────────────── */
   const handleChatKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -462,8 +622,7 @@ export function AIAssistantModal() {
 
           {/* Modal */}
           <motion.div
-            className="relative z-10 flex w-[90%] max-w-4xl max-h-[90vh] h-[800px] flex-col overflow-hidden rounded-2xl shadow-2xl"
-            style={{ backgroundColor: '#1a2332' }}
+            className="relative z-10 flex w-[90%] max-w-4xl max-h-[90vh] h-[800px] flex-col overflow-hidden rounded-2xl bg-inverse shadow-2xl"
             variants={modalVariants}
             initial="hidden"
             animate="visible"
@@ -471,17 +630,17 @@ export function AIAssistantModal() {
             onClick={(e) => e.stopPropagation()}
           >
             {/* ── Header ── */}
-            <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
+            <div className="flex items-center justify-between border-b border-inverse-border px-6 py-4">
               <div className="flex items-center gap-3">
                 <div className="flex size-10 items-center justify-center rounded-xl bg-purple-600/20">
                   <Sparkles className="size-5 text-purple-400" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-semibold text-white">{t('aiAssistant.title')}</h2>
-                  <p className="text-xs text-slate-400">
+                  <h2 className="text-lg font-semibold text-inverse-foreground">{t('aiAssistant.title')}</h2>
+                  <p className="text-xs text-inverse-muted-foreground">
                     {activeCompany?.legalName ?? 'AccountExpress'}{' '}
-                    <span className="text-slate-500">·</span>{' '}
-                    <span className="text-slate-500">{activeCompany?.taxId ?? ''}</span>
+                    <span className="text-inverse-muted-foreground">·</span>{' '}
+                    <span className="text-inverse-muted-foreground">{activeCompany?.taxId ?? ''}</span>
                   </p>
                 </div>
               </div>
@@ -503,8 +662,8 @@ export function AIAssistantModal() {
                     className={cn(
                       'flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
                       mode === 'chat'
-                        ? 'bg-blue-600 text-white shadow-sm'
-                        : 'text-slate-400 hover:text-white',
+                        ? 'bg-primary text-white shadow-sm'
+                        : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                     )}
                   >
                     <MessageSquare className="size-3.5" />
@@ -529,8 +688,8 @@ export function AIAssistantModal() {
                     className={cn(
                       'flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
                       mode === 'create-rule'
-                        ? 'bg-blue-600 text-white shadow-sm'
-                        : 'text-slate-400 hover:text-white',
+                        ? 'bg-primary text-white shadow-sm'
+                        : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                     )}
                   >
                     <FilePlus2 className="size-3.5" />
@@ -540,7 +699,7 @@ export function AIAssistantModal() {
 
                 <button
                   onClick={() => setAiAssistantOpen(false)}
-                  className="ml-2 flex size-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/10 hover:text-white"
+                  className="ml-2 flex size-8 items-center justify-center rounded-lg text-inverse-muted-foreground transition-colors hover:bg-white/10 hover:text-inverse-foreground"
                 >
                   <X className="size-5" />
                 </button>
@@ -550,6 +709,7 @@ export function AIAssistantModal() {
             {/* ── Content ── */}
             <div className="flex flex-1 flex-col overflow-hidden">
               {mode === 'chat' ? (
+                <>
                 <ChatView
                   messages={chatMessages}
                   isLoading={isLoading}
@@ -569,6 +729,20 @@ export function AIAssistantModal() {
                   setWizardName={setWizardName}
                   handleSaveWizardAccount={handleSaveWizardAccount}
                 />
+                {memoryProposal && memoryProposal.companyId === activeCompany?.id && (
+                  <section className="max-h-[40%] space-y-2 overflow-y-auto border-t border-inverse-border p-4 text-sm text-inverse-foreground" aria-label={t('aiAssistant.memoryProposal')}>
+                    <p className="font-semibold">{t('aiAssistant.memoryProposal')}</p>
+                    <p className="break-words font-medium">{memoryProposal.proposal.title}</p>
+                    <p className="whitespace-pre-wrap break-words">{memoryProposal.proposal.content}</p>
+                    <p className="break-words text-inverse-muted-foreground">{t('aiAssistant.memoryType')}: {memoryProposal.proposal.type}</p>
+                    <p className="break-words text-inverse-muted-foreground">{t('aiAssistant.memoryKeywords')}: {memoryProposal.proposal.keywords.join(', ')}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className="min-h-10 rounded-md border border-white/30 px-4" disabled={isLoading} onClick={() => setMemoryProposal(null)}>{t('aiAssistant.memoryDiscard')}</button>
+                      <button type="button" className="min-h-10 rounded-md bg-primary px-4 font-medium text-white disabled:opacity-50" disabled={isLoading} onClick={() => { void handleConfirmMemory(); }}>{t('aiAssistant.memorySave')}</button>
+                    </div>
+                  </section>
+                )}
+                </>
               ) : (
                 <RuleView
                   isLoading={isLoading}
@@ -584,6 +758,18 @@ export function AIAssistantModal() {
                   ruleMessages={ruleMessages}
                   ruleIsComplete={ruleIsComplete}
                   handleSaveRule={handleSaveRule}
+                  createdRuleId={createdRuleId}
+                  reviewPreview={reviewPreview}
+                  reviewActivated={reviewActivated}
+                  reviewApplied={reviewApplied}
+                  reviewLoading={reviewLoading}
+                  reviewError={reviewError}
+                  reviewPeriod={reviewPeriod}
+                  reviewPeriodOptions={reviewPeriodOptions}
+                  onReviewPeriodChange={handleReviewPeriodChange}
+                  onReviewPreview={handleReviewPreview}
+                  onReviewActivate={handleReviewActivate}
+                  onReviewApply={handleReviewApply}
                 />
               )}
             </div>

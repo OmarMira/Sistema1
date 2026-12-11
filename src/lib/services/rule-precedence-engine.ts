@@ -1,3 +1,4 @@
+import { bankAccountScopeAllows } from '@/lib/rule-engine/bank-account-scope';
 import { evaluateCondition } from '@/lib/rule-engine/conditions';
 import { normalizeInputsForCompatibility, normalizeRuleForPrecedence } from './rule-precedence-compat';
 import type { RuleCondition, EvaluatedCondition, Transaction } from '@/lib/rule-engine/types';
@@ -101,7 +102,7 @@ export function evaluateTransactionAgainstRules(
   const canonicalSpecificity = new Map<string, ReturnType<typeof computeSpecificity>>();
 
   for (const rule of rules) {
-    if (!rule.isActive) continue;
+    if (!rule.isActive || !bankAccountScopeAllows(rule.conditions, tx.bankAccountId)) continue;
 
     const direction = rule.transactionDirection ?? null;
 
@@ -119,7 +120,7 @@ export function evaluateTransactionAgainstRules(
     if (!evaluated.every((e) => e.match)) continue;
 
     const specificity = computeSpecificity(evaluated);
-    const matchQuality = computeMatchQuality(evaluated.map((e) => e.score));
+    const matchQuality = computeMatchQuality(evaluated.filter(e => e.type !== 'bank_account_eq').map((e) => e.score));
 
     candidates.push({
       ruleId: rule.id,

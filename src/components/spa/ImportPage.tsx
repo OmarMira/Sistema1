@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import {
   Loader2,
   AlertCircle,
@@ -31,7 +31,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { useAuthStore } from '@/store/auth-store';
+import { useAuthStore, type Company } from '@/store/auth-store';
 import { useLanguageStore } from '@/store/language-store';
 import { Input } from '@/components/ui/input';
 import {
@@ -44,16 +44,17 @@ import {
 import { AccountSelector, type GlAccountOption } from './journal/AccountSelector';
 import { EntityOnboardingModal } from '@/components/learning/EntityOnboardingModal';
 import { logger } from '@/lib/logger';
+import { firstFreeChildCode } from '@/lib/accounting/first-free-child-code';
 import { ImportDropZone } from '@/components/import/ImportDropZone';
 import { ImportResultDialog } from '@/components/import/ImportResultDialog';
 import { UncategorizedReviewDialog } from '@/components/import/UncategorizedReviewDialog';
 import { MismatchWarningDialog } from '@/components/import/MismatchWarningDialog';
+import { BankProfilePreviewDialog, type BankProfilePreview } from '@/components/import/BankProfilePreviewDialog';
 import {
   type BankAccountOption,
   type ImportStatement,
   type ImportResult,
   type ValidationResult,
-  type GlAccountData,
   CURRENCIES,
   getFileIcon,
   getFormatBadge,
@@ -61,24 +62,65 @@ import {
 } from '@/lib/types/import-page';
 import { translateApiError } from '@/i18n/errors';
 
-// ─── Main Component ───────────────────────────────────────────────────
+const BANK_GL_PARENT_CODE = '1010';
+const STALE_CHILD_CODE_ERROR = 'Child account code is stale or invalid';
 
+type BankGlSuggestion = { companyId: string } & (
+  | { code: string; parentId: string }
+  | { error: 'importPage.fetchAccountsFailed' | 'importPage.parentAccountNotFound' }
+);
+
+async function loadBankGlSuggestion(companyId: string, signal: AbortSignal): Promise<BankGlSuggestion> {
+  try {
+    // Unlike the linking picker, this catalog includes inactive accounts that still occupy codes.
+    const res = await fetch(`/api/accounts?companyId=${companyId}`, { cache: 'no-store', signal });
+    if (!res.ok) return { companyId, error: 'importPage.fetchAccountsFailed' };
+    const { accounts }: { accounts: (GlAccountOption & { isActive: boolean })[] } = await res.json();
+    const parent = accounts.find((account) => account.code === BANK_GL_PARENT_CODE);
+    if (!parent?.isActive || parent.accountType !== 'asset' || parent.normalBalance !== 'debit') {
+      return { companyId, error: 'importPage.parentAccountNotFound' };
+    }
+    return { companyId, code: firstFreeChildCode(parent.code, accounts), parentId: parent.id };
+  } catch {
+    return { companyId, error: 'importPage.fetchAccountsFailed' };
+  }
+}
+
+type ImportRun = {
+  companyId: string;
+  files: readonly File[];
+  index: number;
+  controller: AbortController;
+  processing: boolean;
+  holderApproved: boolean;
+  // These two fields belong only to the file at index.
+  bankAccountId?: string;
+  approvedProposalId?: string;
+  skippedMonths: string[];
+  result: ImportResult;
+};
+
+// A company change discards unsubmitted files, decisions and drafts.
 export function ImportPage() {
-  const t = useLanguageStore((s) => s.t);
   const activeCompany = useAuthStore((s) => s.activeCompany);
+  return <CompanyImportPage key={activeCompany?.id} activeCompany={activeCompany} />;
+}
+
+function CompanyImportPage({ activeCompany }: { activeCompany: Company | null }) {
+  const t = useLanguageStore((s) => s.t);
   const setCurrentView = useAuthStore((s) => s.setCurrentView);
 
   const startProcessing = useAuthStore((s) => s.startProcessing);
   const stopProcessing = useAuthStore((s) => s.stopProcessing);
 
   // State
-  const [bankAccounts, setBankAccounts] = useState<BankAccountOption[]>([]);
-  const [selectedBankAccountId, setSelectedBankAccountId] = useState<string>('');
+  const [, setBankAccounts] = useState<BankAccountOption[]>([]);
   const [history, setHistory] = useState<ImportStatement[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
 
   // Bank Account Creation Modal State (when required by the import)
-  const [bankModalOpen, setBankModalOpen] = useState(false);
+  const [bankSetup, setBankSetup] = useState<{ run: ImportRun; index: number } | null>(null);
+  const [createdGl, setCreatedGl] = useState<{ id: string; code: string; name: string } | null>(null);
   const [formAccountName, setFormAccountName] = useState('');
   const [formBankName, setFormBankName] = useState('');
   const [formAccountNo, setFormAccountNo] = useState('');
@@ -90,12 +132,27 @@ export function ImportPage() {
   const [formError, setFormError] = useState('');
   const [savingBank, setSavingBank] = useState(false);
   const [assetAccounts, setAssetAccounts] = useState<GlAccountOption[]>([]);
+  const [bankGlSuggestion, setBankGlSuggestion] = useState<BankGlSuggestion | null>(null);
+  const companyId = activeCompany?.id;
+  const currentSuggestion = bankGlSuggestion?.companyId === companyId ? bankGlSuggestion : null;
+  const suggestedGl = currentSuggestion && 'code' in currentSuggestion ? currentSuggestion : null;
 
   // Upload state
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState('');
+  const [profileNotice, setProfileNotice] = useState('');
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [pendingProfile, setPendingProfile] = useState<{ run: ImportRun; approvalId: string; digest: string; preview: BankProfilePreview } | null>(null);
+  const importRun = useRef<ImportRun | null>(null);
+
+  useLayoutEffect(() => () => {
+    const run = importRun.current;
+    if (!run) return;
+    run.controller.abort();
+    if (run.processing) stopProcessing();
+  }, [stopProcessing]);
 
   // Result dialog
   const [resultOpen, setResultOpen] = useState(false);
@@ -184,18 +241,43 @@ export function ImportPage() {
     fetchAssetAccounts();
   }, [fetchBankAccounts, fetchHistory, fetchAssetAccounts]);
 
+  useEffect(() => {
+    if (!bankSetup || !companyId) return;
+    let cancelled = false;
+    void loadBankGlSuggestion(companyId, bankSetup.run.controller.signal).then((suggestion) => {
+      if (!cancelled) setBankGlSuggestion(suggestion);
+    });
+    return () => { cancelled = true; };
+  }, [bankSetup, companyId]);
+
   // ─── Handlers ────────────────────────────────────────────────────
 
+  function resetImport() {
+    importRun.current = null;
+    setBankSetup(null);
+    setBankGlSuggestion(null);
+    setCreatedGl(null);
+    setFormError('');
+    setMismatchModalOpen(false);
+    setPendingProfile(null);
+    setProfileNotice('');
+    setUploadError('');
+  }
+
   function removeFile(index: number) {
+    if (uploading) return;
+    resetImport();
     setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
   }
 
   function clearFiles() {
+    resetImport();
     setSelectedFiles([]);
-    setUploadError('');
   }
 
   function handleFilesAdded(files: File[]) {
+    if (uploading) return;
+    resetImport();
     setSelectedFiles((prev) => [...prev, ...files]);
   }
 
@@ -205,192 +287,243 @@ export function ImportPage() {
 
   // ─── Upload ───────────────────────────────────────────────────────
 
-  const handleRejectMismatches = () => {
-    setMismatchModalOpen(false);
-    setSelectedFiles([]);
-  };
-
-  function handleAcceptMismatch() {
-    setMismatchModalOpen(false);
-    handleUpload(true);
+  function isCurrentRun(run: ImportRun) {
+    return importRun.current === run && !run.controller.signal.aborted
+      && useAuthStore.getState().activeCompany?.id === run.companyId;
   }
 
-  async function handleUpload(forceBypass: boolean = false) {
-    if (selectedFiles.length === 0 || !activeCompany) return;
+  function beginProcessing(run: ImportRun, message: string) {
+    run.processing = true;
+    setUploading(true);
+    startProcessing(message);
+  }
 
-    // 1. Pre-validate account holder name for PDF statement files
-    const pdfFiles = selectedFiles.filter((f) => f.name.toLowerCase().endsWith('.pdf'));
-    if (pdfFiles.length > 0 && !forceBypass) {
-      setUploading(true);
-      startProcessing(t('bankRules.processing.validatingHolder'));
+  function finishProcessing(run: ImportRun) {
+    run.processing = false;
+    if (run.controller.signal.aborted) return;
+    setUploading(false);
+    setUploadProgress(0);
+    stopProcessing();
+  }
+
+  function handleAcceptMismatch() {
+    const run = importRun.current;
+    if (!run || !isCurrentRun(run)) return;
+    setMismatchModalOpen(false);
+    run.holderApproved = true;
+    void processImport(run);
+  }
+
+  async function handleProfileDecision(decision: 'accept' | 'reject') {
+    if (!pendingProfile || profileBusy || !isCurrentRun(pendingProfile.run)) return;
+    const { run, approvalId, digest } = pendingProfile;
+    setProfileBusy(true);
+    try {
+      const res = await fetch(`/api/import/bank-profile-proposals/${encodeURIComponent(approvalId)}?companyId=${encodeURIComponent(run.companyId)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: run.controller.signal,
+        body: JSON.stringify({ companyId: run.companyId, digest, decision }),
+      });
+      const result = await res.json();
+      if (!isCurrentRun(run)) return;
+      if (!res.ok || result.status !== (decision === 'accept' ? 'ACCEPTED' : 'REJECTED')) throw new Error();
+      run.approvedProposalId = decision === 'accept' ? approvalId : undefined;
+      setProfileNotice(t(decision === 'accept' ? 'importPage.profileApprovedRetry' : 'importPage.profileRejected'));
+    } catch {
+      if (isCurrentRun(run)) setUploadError(t('importPage.profileReviewFailed'));
+    } finally {
+      if (isCurrentRun(run)) {
+        setPendingProfile(null);
+        setProfileBusy(false);
+      }
+    }
+  }
+
+  async function handleUpload() {
+    if (!companyId || selectedFiles.length === 0 || bankSetup || pendingProfile || mismatchModalOpen) return;
+    if (importRun.current) {
+      // The file selection and company have not changed. Retry at the saved cursor.
+      return processImport(importRun.current);
+    }
+    const run: ImportRun = {
+      companyId, files: selectedFiles, index: 0, controller: new AbortController(), holderApproved: false,
+      processing: false, skippedMonths: [],
+      result: { statementId: '', transactionCount: 0, autoCategorizedCount: 0,
+        duplicatesSkipped: 0, newAccountCreated: false, bankAccountName: '' },
+    };
+    importRun.current = run;
+    if (!isCurrentRun(run)) return;
+
+    // Pre-validate PDFs once for this batch, before any imports.
+    if (run.files.some((file) => file.name.toLowerCase().endsWith('.pdf'))) {
+      beginProcessing(run, t('bankRules.processing.validatingHolder'));
       try {
         const valData = new FormData();
-        valData.append('companyId', activeCompany.id);
-        selectedFiles.forEach((f) => valData.append('files', f));
-
+        valData.append('companyId', run.companyId);
+        run.files.forEach((file) => valData.append('files', file));
         const valRes = await fetch('/api/import/validate', {
-          method: 'POST',
-          body: valData,
+          method: 'POST', body: valData, signal: run.controller.signal,
         });
 
         if (valRes.ok) {
           const valResult = await valRes.json();
+          if (!isCurrentRun(run)) return;
+          if (valResult.results.some((r: ValidationResult) => r.suspiciousInstruction)) {
+            run.result.suspiciousInstruction = true;
+            setProfileNotice(t('importPage.suspiciousStatementWarning'));
+          }
           const mismatches = valResult.results.filter((r: ValidationResult) => r.requiresApproval);
-
           if (mismatches.length > 0) {
             setIsStrict(valResult.strictMode || false);
-            setMismatchFiles(
-              mismatches.map((m: ValidationResult) => ({
-                fileName: m.fileName,
-                extractedHolder: m.extractedHolder,
-                score: Math.round(m.score * 100),
-              })),
-            );
+            setMismatchFiles(mismatches.map((m: ValidationResult) => ({
+              fileName: m.fileName, extractedHolder: m.extractedHolder, score: Math.round(m.score * 100),
+            })));
             setMismatchModalOpen(true);
-            setUploading(false);
-            stopProcessing();
             return;
           }
         }
       } catch (err) {
-        logger.error('Validation failed:', { error: String(err) });
+        if (isCurrentRun(run)) logger.error('Validation failed:', { error: String(err) });
       } finally {
-        setUploading(false);
-        stopProcessing();
+        finishProcessing(run);
       }
     }
 
-    setUploading(true);
-    setUploadProgress(5);
+    return processImport(run);
+  }
+
+  function advanceImport(run: ImportRun) {
+    run.index++;
+    run.bankAccountId = undefined;
+    run.approvedProposalId = undefined;
+  }
+
+  async function processImport(run: ImportRun) {
+    if (!isCurrentRun(run) || run.processing) return;
     setUploadError('');
-    startProcessing(t('bankRules.processing.importingStatement'));
+    beginProcessing(run, t('bankRules.processing.importingStatement'));
 
     try {
-      let totalTransactions = 0;
-      let totalAutoCategorized = 0;
-      let totalDuplicatesSkipped = 0;
-      let newAccountCreated = false;
-      let bankAccountName = '';
-      let statementId = '';
-      const skippedMonths: string[] = [];
-
-      for (let i = 0; i < selectedFiles.length; i++) {
-        const file = selectedFiles[i];
-
-        // Progress weight for each file
-        const startProgress = (i / selectedFiles.length) * 100;
-        const endProgress = ((i + 1) / selectedFiles.length) * 100;
-        setUploadProgress(startProgress + 5);
+      const { result, skippedMonths } = run;
+      for (; run.index < run.files.length; advanceImport(run)) {
+        const file = run.files[run.index];
+        const endProgress = ((run.index + 1) / run.files.length) * 100;
+        setUploadProgress((run.index / run.files.length) * 100 + 5);
 
         const formData = new FormData();
         formData.append('file', file);
-        formData.append('companyId', activeCompany.id);
-        if (forceBypass) {
-          formData.append('bypassHolderValidation', 'true');
-        }
-        if (selectedBankAccountId) {
-          formData.append('bankAccountId', selectedBankAccountId);
-        }
+        formData.append('companyId', run.companyId);
+        if (run.approvedProposalId) formData.append('approvedProposalId', run.approvedProposalId);
+        if (run.holderApproved) formData.append('bypassHolderValidation', 'true');
+        if (run.bankAccountId) formData.append('bankAccountId', run.bankAccountId);
 
         const res = await fetch('/api/import', {
-          method: 'POST',
-          body: formData,
+          method: 'POST', body: formData, signal: run.controller.signal,
         });
+        if (!isCurrentRun(run)) return;
 
         if (!res.ok) {
           const contentType = res.headers.get('content-type');
-          if (contentType && contentType.includes('application/json')) {
-            const err = await res.json();
-
-            // Check if bank account creation is required!
-            if (err.code === 'BANK_CREATION_REQUIRED') {
-              const meta = err.details || {};
-              setFormAccountName(meta.bankName || t('importPage.defaultAccountName'));
-              setFormBankName(meta.bankName || '');
-              setFormAccountNo(meta.accountNo || '');
-              setFormRoutingNo('');
-              setFormGlAccountId(null);
-              setFormGlOption('create');
-              setFormBalance(
-                meta.openingBalance !== undefined
-                  ? formatNumberWithComas(Number(meta.openingBalance.toFixed(2)).toString())
-                  : '0.00',
-              );
-              setFormCurrency(meta.currency || 'USD');
-              setFormError('');
-              setBankModalOpen(true);
-
-              setUploading(false);
-              setUploadProgress(0);
-              stopProcessing();
-              return;
-            }
-
-            // Skip CONFLICT (existing statement) — collect and continue
-            if (err.code === 'CONFLICT') {
-              const monthMatch = err.error?.match(/período que inicia el\s+([^\s.]+)/i);
-              skippedMonths.push(monthMatch ? monthMatch[1] : file.name.replace('.pdf', ''));
-              setUploadProgress(endProgress);
-              continue;
-            }
-
-            throw new Error(
-              translateApiError(err, t, `${file.name}: ${t('banks.importFailed')}`),
-            );
-          } else {
+          if (!contentType?.includes('application/json')) {
             throw new Error(t('importPage.serverError').replace('{file}', file.name).replace('{status}', String(res.status)));
           }
+
+          const err = await res.json();
+          if (!isCurrentRun(run)) return;
+
+          if (err.code === 'BANK_PROFILE_APPROVAL_REQUIRED') {
+            const detail = err.details;
+            if (!detail || typeof detail.approvalId !== 'string' || typeof detail.digest !== 'string' ||
+              typeof detail.bankName !== 'string' || !Array.isArray(detail.warnings) ||
+              !detail.warnings.every((warning: unknown) => typeof warning === 'string') ||
+              !['transactionCount', 'openingBalance', 'closingBalance', 'inflows', 'outflows'].every((key) => typeof detail[key] === 'number' && Number.isFinite(detail[key])) ||
+              typeof detail.mathValid !== 'boolean') throw new Error(t('importPage.profileReviewFailed'));
+            const review = await fetch(`/api/import/bank-profile-proposals/${encodeURIComponent(detail.approvalId)}?companyId=${encodeURIComponent(run.companyId)}`, {
+              signal: run.controller.signal,
+            });
+            const reviewed = await review.json();
+            if (!isCurrentRun(run)) return;
+            if (!review.ok || reviewed.status !== 'OK' || reviewed.digest !== detail.digest ||
+              reviewed.proposal?.bankName !== detail.bankName || !reviewed.proposal?.config ||
+              typeof reviewed.proposal.config !== 'object' || !Array.isArray(reviewed.proposal?.fingerprints)) {
+              throw new Error(t('importPage.profileReviewFailed'));
+            }
+            setPendingProfile({ run, approvalId: detail.approvalId, digest: detail.digest,
+              preview: { bankName: detail.bankName, transactionCount: detail.transactionCount, openingBalance: detail.openingBalance,
+                closingBalance: detail.closingBalance, inflows: detail.inflows, outflows: detail.outflows, mathValid: detail.mathValid,
+                warnings: detail.warnings, proposal: reviewed.proposal } });
+            return;
+          }
+
+          if (err.code === 'BANK_CREATION_REQUIRED') {
+            const meta = err.details || {};
+            setFormAccountName(meta.bankName || t('importPage.defaultAccountName'));
+            setFormBankName(meta.bankName || '');
+            setFormAccountNo(meta.accountNo || '');
+            setFormRoutingNo('');
+            setFormGlAccountId(null);
+            setFormGlOption('create');
+            setFormBalance(
+              meta.openingBalance !== undefined
+                ? formatNumberWithComas(Number(meta.openingBalance.toFixed(2)).toString())
+                : '0.00',
+            );
+            setFormCurrency(meta.currency || 'USD');
+            setFormError('');
+            setBankGlSuggestion(null);
+            setCreatedGl(null);
+            setBankSetup({ run, index: run.index });
+            return;
+          }
+
+          // Skip CONFLICT (existing statement) — collect and continue.
+          if (err.code === 'CONFLICT') {
+            const monthMatch = err.error?.match(/período que inicia el\s+([^\s.]+)/i);
+            skippedMonths.push(monthMatch ? monthMatch[1] : file.name.replace('.pdf', ''));
+            setUploadProgress(endProgress);
+            continue;
+          }
+
+          throw new Error(translateApiError(err, t, `${file.name}: ${t('banks.importFailed')}`));
         }
 
         const data: ImportResult = await res.json();
-        statementId = data.statementId;
-        totalTransactions += data.transactionCount;
-        totalAutoCategorized += data.autoCategorizedCount;
-        totalDuplicatesSkipped += data.duplicatesSkipped;
-        if (data.newAccountCreated) newAccountCreated = true;
-        bankAccountName = data.bankAccountName;
-
+        if (!isCurrentRun(run)) return;
+        result.statementId = data.statementId;
+        result.transactionCount += data.transactionCount;
+        result.autoCategorizedCount += data.autoCategorizedCount;
+        result.duplicatesSkipped += data.duplicatesSkipped;
+        if (data.newAccountCreated) result.newAccountCreated = true;
+        if (data.suspiciousInstruction) result.suspiciousInstruction = true;
+        result.bankAccountName = data.bankAccountName;
         setUploadProgress(endProgress);
       }
 
-      // If ALL files were skipped, show a clear message
-      if (skippedMonths.length > 0 && totalTransactions === 0) {
-        setUploadError(
-          t('importPage.allMonthsSkipped').replace('{months}', skippedMonths.join(', ')),
-        );
+      // If ALL files were skipped, show a clear message.
+      if (skippedMonths.length > 0 && result.transactionCount === 0) {
+        const message = t('importPage.allMonthsSkipped').replace('{months}', skippedMonths.join(', '));
         clearFiles();
-        setUploading(false);
-        setUploadProgress(0);
-        stopProcessing();
+        setUploadError(result.suspiciousInstruction ? `${message} ${t('importPage.suspiciousStatementWarning')}` : message);
         return;
       }
 
       const skippedNote =
         skippedMonths.length > 0 ? ` ${t('importPage.skippedMonthsNote').replace('{months}', skippedMonths.join(', '))}` : '';
-
-      setImportResult({
-        statementId,
-        transactionCount: totalTransactions,
-        autoCategorizedCount: totalAutoCategorized,
-        duplicatesSkipped: totalDuplicatesSkipped,
-        newAccountCreated,
-        bankAccountName,
-        skippedNote,
-      });
+      setImportResult({ ...result, skippedNote });
       setResultOpen(true);
       clearFiles();
-      fetchBankAccounts();
-      fetchHistory();
+      void fetchBankAccounts();
+      void fetchHistory();
     } catch (err: unknown) {
-      setUploadError(err instanceof Error ? err.message : String(err));
+      if (isCurrentRun(run)) setUploadError(err instanceof Error ? err.message : String(err));
     } finally {
-      setUploading(false);
-      setUploadProgress(0);
-      stopProcessing();
+      finishProcessing(run);
     }
   }
 
   async function handleSaveBank() {
+    if (!bankSetup || savingBank) return;
+    const { run, index } = bankSetup;
+    if (!isCurrentRun(run) || run.index !== index) return;
     if (!formAccountName.trim()) {
       setFormError(t('importPage.accountNameRequired'));
       return;
@@ -404,59 +537,43 @@ export function ImportPage() {
       return;
     }
 
+    const { companyId, controller: { signal } } = run;
+    let targetGlAccountId = createdGl?.id ?? formGlAccountId;
     setSavingBank(true);
     setFormError('');
     try {
-      let targetGlAccountId = formGlAccountId;
-
-      if (formGlOption === 'create') {
-        // Fetch all accounts to find parent "1010" and next code
-        const accountsRes = await fetch(`/api/accounts?companyId=${activeCompany!.id}`);
-        if (!accountsRes.ok) throw new Error(t('importPage.fetchAccountsFailed'));
-        const data = await accountsRes.json();
-        const accounts = data.accounts ?? [];
-
-        const parentAcc = accounts.find((a: GlAccountData) => a.code === '1010');
-        if (!parentAcc)
-          throw new Error(t('importPage.parentAccountNotFound'));
-
-        const subAccounts = accounts.filter(
-          (a: GlAccountData) =>
-            a.parentId === parentAcc.id || (a.code.startsWith('101') && a.code !== '1010'),
-        );
-        let nextCode = 1011;
-        const codes = subAccounts
-          .map((a: GlAccountData) => parseInt(a.code, 10))
-          .filter((c: number) => !isNaN(c));
-        if (codes.length > 0) {
-          nextCode = Math.max(...codes) + 1;
-        }
-
-        // Create the GL Account automatically
+      if (formGlOption === 'create' && !createdGl) {
+        if (!suggestedGl) return;
+        const name = `${formBankName} - ${formAccountName}`;
         const newAccRes = await fetch('/api/accounts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal,
           body: JSON.stringify({
-            companyId: activeCompany!.id,
-            code: String(nextCode),
-            name: `${formBankName} - ${formAccountName}`,
-            accountType: 'asset',
-            normalBalance: 'debit',
-            parentId: parentAcc.id,
+            companyId, code: suggestedGl.code, name, accountType: 'asset', normalBalance: 'debit',
+            parentId: suggestedGl.parentId,
           }),
         });
+        const newAccData = await newAccRes.json();
+        if (!isCurrentRun(run)) return;
 
         if (!newAccRes.ok) {
-          const errData = await newAccRes.json();
-          throw new Error(errData.error || t('importPage.createAccountFailed'));
+          if (newAccRes.status === 409 && newAccData.error === STALE_CHILD_CODE_ERROR) {
+            const refreshed = await loadBankGlSuggestion(companyId, signal);
+            if (!isCurrentRun(run)) return;
+            setBankGlSuggestion(refreshed);
+            if ('code' in refreshed) setFormError(t('importPage.childCodeRefreshed'));
+            return;
+          }
+          throw new Error(newAccData.error || t('importPage.createAccountFailed'));
         }
 
-        const newAccData = await newAccRes.json();
         targetGlAccountId = newAccData.account.id;
+        setCreatedGl({ id: newAccData.account.id, code: suggestedGl.code, name: newAccData.account.name ?? name });
       }
 
       const body = {
-        companyId: activeCompany!.id,
+        companyId,
         accountName: formAccountName,
         bankName: formBankName,
         accountNo: formAccountNo || null,
@@ -467,39 +584,25 @@ export function ImportPage() {
       };
 
       const res = await fetch('/api/banks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body),
       });
+      const data = await res.json();
+      if (!isCurrentRun(run)) return;
+      if (!res.ok) throw new Error(data.error || t('importPage.saveBankFailed'));
+      if (typeof data.account?.id !== 'string' || !data.account.id) throw new Error(t('importPage.saveBankFailed'));
 
-      if (res.ok) {
-        setBankModalOpen(false);
-        await fetchBankAccounts();
-
-        // Auto-resume import process!
-        setTimeout(() => {
-          handleUpload();
-        }, 100);
-      } else {
-        const err = await res.json();
-        setFormError(err.error || t('importPage.saveBankFailed'));
-      }
+      run.bankAccountId = data.account.id;
+      setBankSetup(null);
+      setCreatedGl(null);
+      void fetchBankAccounts();
+      // Resume at the current cursor, with the new ID only for this file.
+      void processImport(run);
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : String(err));
+      if (isCurrentRun(run)) setFormError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSavingBank(false);
+      if (!signal.aborted) setSavingBank(false);
     }
   }
-
-  const getSuggestedCode = () => {
-    const subAccounts = assetAccounts.filter((a) => a.code.startsWith('101') && a.code !== '1010');
-    let nextCode = 1011;
-    const codes = subAccounts.map((a) => parseInt(a.code, 10)).filter((c) => !isNaN(c));
-    if (codes.length > 0) {
-      nextCode = Math.max(...codes) + 1;
-    }
-    return String(nextCode);
-  };
 
   // ─── Render ──────────────────────────────────────────────────────
 
@@ -538,6 +641,8 @@ export function ImportPage() {
                 <Progress value={uploadProgress} className="h-1.5" />
               </div>
             )}
+
+            {profileNotice && <p className="rounded-lg border p-3 text-sm" role="status">{profileNotice}</p>}
 
             {/* Upload error */}
             {uploadError && (
@@ -647,9 +752,9 @@ export function ImportPage() {
                             className={cn(
                               'text-xs font-medium',
                               stmt.autoCategorizedPercent >= 70
-                                ? 'text-emerald-600 dark:text-emerald-400'
+                                ? 'text-success-text'
                                 : stmt.autoCategorizedPercent >= 40
-                                  ? 'text-amber-600 dark:text-amber-400'
+                                  ? 'text-warning'
                                   : 'text-muted-foreground',
                             )}
                           >
@@ -665,6 +770,9 @@ export function ImportPage() {
           )}
         </CardContent>
       </Card>
+
+      {pendingProfile && <BankProfilePreviewDialog open busy={profileBusy} preview={pendingProfile.preview}
+        onClose={() => setPendingProfile(null)} onDecision={(decision) => { void handleProfileDecision(decision); }} />}
 
       {/* ─── Import Result Dialog ───────────────────────────────────── */}
       <ImportResultDialog
@@ -696,9 +804,9 @@ export function ImportPage() {
 
       {/* ─── Pre-filled Bank Account Creation Dialog ───────────────── */}
       <Dialog
-        open={bankModalOpen}
+        open={bankSetup !== null}
         onOpenChange={(open) => {
-          setBankModalOpen(open);
+          if (!open && !savingBank) clearFiles();
         }}
       >
         <DialogContent className="sm:max-w-[480px]">
@@ -755,15 +863,16 @@ export function ImportPage() {
             {/* GL Account Option Selection */}
             <div className="space-y-1.5">
               <label className="text-sm font-medium">{t('importPage.glAccountLabel')}</label>
-              <div className="grid grid-cols-2 gap-2 bg-slate-900/50 dark:bg-slate-900/80 p-1 rounded-lg border">
+              <div className="grid grid-cols-2 gap-2 bg-inverse/50 dark:bg-inverse/80 p-1 rounded-lg border">
                 <button
                   type="button"
                   onClick={() => setFormGlOption('create')}
+                  disabled={savingBank || createdGl !== null}
                   className={cn(
                     'py-1.5 text-xs font-semibold rounded-md transition-all',
                     formGlOption === 'create'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200',
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                   )}
                 >
                   {t('importPage.createNewAuto')}
@@ -771,11 +880,12 @@ export function ImportPage() {
                 <button
                   type="button"
                   onClick={() => setFormGlOption('link')}
+                  disabled={savingBank || createdGl !== null}
                   className={cn(
                     'py-1.5 text-xs font-semibold rounded-md transition-all',
                     formGlOption === 'link'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200',
+                      ? 'bg-primary text-white shadow-sm'
+                      : 'text-inverse-muted-foreground hover:text-inverse-foreground',
                   )}
                 >
                   {t('importPage.linkExisting')}
@@ -784,25 +894,31 @@ export function ImportPage() {
             </div>
 
             {formGlOption === 'create' ? (
-              <div className="rounded-lg bg-blue-500/10 border border-blue-500/20 p-3 text-xs leading-relaxed text-blue-300 space-y-2">
-                <p className="font-semibold text-blue-400">✨ {t('importPage.autoConfigTitle')}</p>
-                <p>{t('importPage.autoConfigDesc')}</p>
-                <div className="mt-1 bg-slate-950/80 p-2.5 rounded border border-white/5 font-mono text-[11px] text-white space-y-1">
+              <div className="rounded-lg bg-primary/15 border border-primary/20 p-3 text-xs leading-relaxed text-primary-text space-y-2">
+                <p className="font-semibold text-primary-text">✨ {t('importPage.autoConfigTitle')}</p>
+                <p>{t(createdGl ? 'importPage.bankRetryUsesCreatedGl' : 'importPage.autoConfigDesc')}</p>
+                <div className="mt-1 bg-inverse/80 p-2.5 rounded border border-white/5 font-mono text-[11px] text-white space-y-1">
                   <div>
-                    <span className="text-slate-400">{t('importPage.glCodeLabel')}</span>{' '}
-                    <span className="text-blue-400 font-bold">{getSuggestedCode()}</span>
+                    <span className="text-inverse-muted-foreground">{t('importPage.glCodeLabel')}</span>{' '}
+                    {createdGl || suggestedGl ? (
+                      <span className="text-primary-text font-bold">{createdGl?.code ?? suggestedGl?.code}</span>
+                    ) : currentSuggestion && 'error' in currentSuggestion ? (
+                      <span role="alert">{t(currentSuggestion.error)}</span>
+                    ) : (
+                      <span role="status">{t('common.loading')}</span>
+                    )}
                   </div>
                   <div>
-                    <span className="text-slate-400">{t('importPage.glNameLabel')}</span>{' '}
-                    <span className="text-emerald-400 font-bold">
-                      {formBankName
+                    <span className="text-inverse-muted-foreground">{t('importPage.glNameLabel')}</span>{' '}
+                    <span className="text-success-text font-bold">
+                      {createdGl?.name ?? (formBankName
                         ? `${formBankName} - ${formAccountName || t('importPage.defaultAccountName')}`
-                        : t('importPage.defaultBankAccountName')}
+                        : t('importPage.defaultBankAccountName'))}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-400">{t('importPage.parentAccountLabel')}</span> 1010 - Cash & Cash
-                    Equivalents
+                    <span className="text-inverse-muted-foreground">{t('importPage.parentAccountLabel')}</span>{' '}
+                    {BANK_GL_PARENT_CODE} - Cash & Cash Equivalents
                   </div>
                 </div>
               </div>
@@ -851,14 +967,14 @@ export function ImportPage() {
             </div>
 
             {/* Error */}
-            {formError && <p className="text-sm text-red-600 dark:text-red-400">{formError}</p>}
+            {formError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{formError}</p>}
           </div>
 
           <DialogFooter>
-            <Button variant="outline" onClick={() => setBankModalOpen(false)} disabled={savingBank}>
+            <Button variant="outline" onClick={clearFiles} disabled={savingBank}>
               {t('common.cancel')}
             </Button>
-            <Button onClick={handleSaveBank} disabled={savingBank}>
+            <Button onClick={handleSaveBank} disabled={savingBank || (formGlOption === 'create' && !createdGl && !suggestedGl)}>
               {savingBank && <Loader2 className="size-4 mr-1 animate-spin" />}
               {t('common.save')}
             </Button>
@@ -869,11 +985,11 @@ export function ImportPage() {
       {/* ─── Account Holder Mismatch Warning Dialog ───────────────── */}
       <MismatchWarningDialog
         open={mismatchModalOpen}
-        onOpenChange={setMismatchModalOpen}
+        onOpenChange={(open) => { if (!open) resetImport(); }}
         mismatches={mismatchFiles}
         isStrict={isStrict}
         companyName={activeCompany?.legalName || ''}
-        onReject={handleRejectMismatches}
+        onReject={clearFiles}
         onAccept={handleAcceptMismatch}
       />
     </div>

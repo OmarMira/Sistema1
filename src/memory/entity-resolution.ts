@@ -11,11 +11,16 @@
  *
  * Contract:
  *   KNOWN  → exactly one entityId found (exact match on canonicalName or alias)
+ *   CANDIDATE → approximate (fuzzy) match only. An approximate match yields a
+ *               candidate, NEVER a confirmed identity; confirmation still
+ *               happens only in confirmEntityIdentity. Carries evidence
+ *               provenance (source + consultedAt).
  *   UNKNOWN → no active entity matches this description
  *   ERROR  → persistence/reader failure, or ambiguous (>1 distinct entity matches)
  */
 
 import { db } from '@/lib/db';
+import { jaroWinkler } from '@/lib/utils/string-similarity';
 
 // ───────────────────────────────────────────────
 // Types
@@ -23,8 +28,20 @@ import { db } from '@/lib/db';
 
 export type EntityResolution =
   | { status: 'KNOWN'; entityId: string }
+  | {
+      status: 'CANDIDATE';
+      entityId: string;
+      score: number;
+      /** Provenance: where the evidence came from (CompanyKnowledge.source or null). */
+      source: string | null;
+      /** Provenance: when the query was evaluated (ISO 8601). */
+      consultedAt: string;
+    }
   | { status: 'UNKNOWN' }
   | { status: 'ERROR'; reason: string };
+
+/** Approximate-match threshold (same jaroWinkler cut used for clustering). */
+export const CANDIDATE_THRESHOLD = 0.85;
 
 // ───────────────────────────────────────────────
 // Normalization
@@ -59,7 +76,10 @@ export function normalizeForResolution(input: string): string {
  * Collects ALL matching entityIds (deduped). If the same entity
  * matches via both canonicalName and alias, it counts as one.
  *
- *   0 distinct entities → UNKNOWN
+ *   0 distinct exact    → CANDIDATE { entityId, score, source, consultedAt } when exactly
+ *                          one entity is approximately close (jaroWinkler >= 0.85);
+ *                          ERROR when >1 are approximately close (ambiguous, fail closed);
+ *                          otherwise UNKNOWN
  *   1 distinct entity   → KNOWN { entityId }
  *   >1 distinct entities → ERROR (ambiguous)
  *
@@ -89,6 +109,7 @@ export async function resolveEntity(
     canonicalName: string;
     aliases: string[];
     status: string;
+    source: string | null;
   }>;
 
   try {
@@ -102,6 +123,7 @@ export async function resolveEntity(
         canonicalName: true,
         aliases: true,
         status: true,
+        source: true,
       },
     });
   } catch (error) {
@@ -132,7 +154,36 @@ export async function resolveEntity(
 
   // 5. Evaluate result
   if (matchedEntityIds.size === 0) {
-    return { status: 'UNKNOWN' };
+    // 5a. Approximate match → CANDIDATE, never a confirmed identity.
+    //     0 or >1 distinct approximate entities → UNKNOWN (no confirmable
+    //     candidate); exact-match ambiguity stays ERROR (fail closed).
+    const best = new Map<string, { score: number; source: string | null }>();
+    for (const record of records) {
+      const candidates = [record.canonicalName, ...(record.aliases ?? [])];
+      let top = 0;
+      for (const alias of candidates) {
+        const score = jaroWinkler(normalized, normalizeForResolution(alias));
+        if (score > top) top = score;
+      }
+      if (top >= CANDIDATE_THRESHOLD) {
+        best.set(record.id, { score: top, source: record.source ?? null });
+      }
+    }
+
+    if (best.size === 0) {
+      return { status: 'UNKNOWN' };
+    }
+    if (best.size !== 1) {
+      return { status: 'UNKNOWN' };
+    }
+    const [[entityId, { score, source }]] = best;
+    return {
+      status: 'CANDIDATE',
+      entityId,
+      score,
+      source,
+      consultedAt: new Date().toISOString(),
+    };
   }
 
   if (matchedEntityIds.size === 1) {

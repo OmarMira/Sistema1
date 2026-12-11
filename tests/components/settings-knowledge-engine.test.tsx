@@ -11,7 +11,7 @@ import { render, screen, cleanup, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SettingsPage } from '@/components/spa/SettingsPage';
 
-afterEach(() => cleanup());
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 /* ── Mock stores (precedent: settings-diagnostics-visibility.test.tsx) ── */
 
@@ -24,6 +24,7 @@ vi.mock('@/store/language-store', () => ({
 type MockUser = { id: string; role: 'super_admin' | 'company_admin' } | null;
 let mockUser: MockUser = null;
 let mockActiveTab = 'user-profile';
+let mockCompany: { id: string; legalName: string } | null = { id: 'test-company', legalName: 'Test Co' };
 const setActiveTab = vi.fn((tab: string) => {
   mockActiveTab = tab;
 });
@@ -32,7 +33,7 @@ vi.mock('@/store/auth-store', () => ({
   useAuthStore: (selector: (s: any) => any) =>
     selector({
       user: mockUser,
-      activeCompany: { id: 'test-company', legalName: 'Test Co' },
+      activeCompany: mockCompany,
       activeCompanyId: 'test-company',
       settingsActiveTab: mockActiveTab,
       setSettingsActiveTab: setActiveTab,
@@ -94,8 +95,10 @@ function renderSettings() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   mockUser = { id: 'u1', role: 'company_admin' };
   mockActiveTab = 'user-profile';
+  mockCompany = { id: 'test-company', legalName: 'Test Co' };
 });
 
 describe('KE-NAV-INTEGRATION-001 — Settings → Knowledge Engine (T1–T6)', () => {
@@ -134,12 +137,35 @@ describe('KE-NAV-INTEGRATION-001 — Settings → Knowledge Engine (T1–T6)', (
     renderSettings();
     expect(screen.getByTestId('ke-conflicts-link')).toHaveAttribute(
       'href',
-      '/company-knowledge/conflicts',
+      '/company-knowledge/conflicts?companyId=test-company',
     );
     expect(screen.getByTestId('ke-generalization-link')).toHaveAttribute(
       'href',
-      '/company-knowledge/structural-candidates',
+      '/company-knowledge/structural-candidates?companyId=test-company',
     );
+  });
+
+  it('does not offer broken navigation without a selected company', () => {
+    mockActiveTab = 'knowledge-engine';
+    mockCompany = null;
+    renderSettings();
+    for (const id of ['ke-conflicts-link', 'ke-generalization-link']) {
+      expect(screen.getByTestId(id)).not.toHaveAttribute('href');
+      expect(screen.getByTestId(id)).toHaveAttribute('aria-disabled', 'true');
+    }
+    expect(screen.getByRole('status')).toHaveTextContent('Select a company');
+  });
+
+  it('updates both destinations when the active company changes and encodes its ID', () => {
+    mockActiveTab = 'knowledge-engine';
+    const view = renderSettings();
+    mockCompany = { id: 'company & other', legalName: 'Other' };
+    view.rerender(<SettingsPage />);
+    for (const id of ['ke-conflicts-link', 'ke-generalization-link']) {
+      const link = new URL(screen.getByTestId(id).getAttribute('href')!, 'http://localhost');
+      expect(link.searchParams.get('companyId')).toBe('company & other');
+      expect([...link.searchParams.keys()]).toEqual(['companyId']);
+    }
   });
 
   it('T5: RBAC unchanged — the entry adds no client-side role gating and no relaxed access', () => {

@@ -20,6 +20,10 @@ vi.mock('@/lib/ai-config', () => ({
   getAiConfig: vi.fn(async () => ({ apiKey: 'test-key', baseUrl: 'https://ai.test', model: 'test-model' })),
 }));
 
+vi.mock('@/lib/ai-quota', () => ({
+  assertAiCallAllowed: vi.fn(), recordAiTokenUsage: vi.fn(), extractTotalTokens: () => 0,
+}));
+
 vi.mock('@/lib/security/safe-fetch', () => ({
   // If the AI path runs, its ONLY observable external activation is safeFetch
   safeFetch: vi.fn().mockRejectedValue(new Error('network disabled in tests')),
@@ -169,7 +173,7 @@ type DbLike = typeof import('@/lib/db').db;
 async function callParse(
   prisma: MockPrisma,
   pattern: string,
-  direction?: 'debit' | 'credit',
+  direction: 'debit' | 'credit' = 'debit',
 ) {
   return parseConversationalContext(
     COMPANY,
@@ -187,6 +191,61 @@ beforeEach(() => {
 });
 
 describe('conversational structural matching (KE propagation)', () => {
+  it.each(['debit', 'credit'] as const)('exact treatments use actual %s direction; opposite never assigns', async (direction) => {
+    const { prisma } = createMockPrisma();
+    const adapter = new MemoryAdapter(prisma as MemoryPrismaClient, async (fn) => fn(prisma));
+    await learnEntityTreatment(adapter, COMPANY, ENTITY, 'gl_A', direction, 'user_correction', 'exact');
+    mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: ENTITY });
+    const compatible = await callParse(prisma, 'ZZZ', direction);
+    expect(compatible.glAccountId).toBe('gl_A');
+    expect(compatible.confidence).toBe(0.95);
+    const opposite = await callParse(prisma, 'ZZZ', direction === 'debit' ? 'credit' : 'debit');
+    expect(opposite.glAccountId).toBeNull();
+  });
+
+  it.each(['debit', 'credit'] as const)('stored any stays compatible with explicit %s', async (direction) => {
+    const { prisma } = createMockPrisma();
+    const adapter = new MemoryAdapter(prisma as MemoryPrismaClient, async (fn) => fn(prisma));
+    await learnEntityTreatment(adapter, COMPANY, ENTITY, 'gl_A', 'any', 'user_correction', 'exact');
+    mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: ENTITY });
+    expect((await callParse(prisma, 'ZZZ', direction)).glAccountId).toBe('gl_A');
+  });
+
+  it.each(['debit', 'credit'] as const)('compatible %s structural fallback retains confidence', async (direction) => {
+    const { prisma } = createMockPrisma();
+    const adapter = new MemoryAdapter(prisma as MemoryPrismaClient, async (fn) => fn(prisma));
+    await buildAuthorized(adapter, { ...KEY_ANY, direction }, ['ABC 111 XYZ', 'ABC 222 XYZ']);
+    mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: ENTITY });
+    const result = await callParse(prisma, 'ABC 999 XYZ', direction);
+    expect(result.glAccountId).toBe('gl_A');
+    expect(result.confidence).toBe(0.95);
+    expect(result.explanation).toContain('Authorized structural');
+  });
+
+  it.each([undefined, null, 'any', 'mixed', 'DEBIT', ''])('unknown/invalid %s stops before knowledge, provider or writes', async (direction) => {
+    const { prisma } = createMockPrisma();
+    mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: ENTITY });
+    const { safeFetch } = await import('@/lib/security/safe-fetch');
+    const { getAiConfig } = await import('@/lib/ai-config');
+    const { assertAiCallAllowed, recordAiTokenUsage } = await import('@/lib/ai-quota');
+    vi.mocked(safeFetch).mockClear();
+    vi.mocked(getAiConfig).mockClear();
+    vi.mocked(assertAiCallAllowed).mockClear();
+    vi.mocked(recordAiTokenUsage).mockClear();
+    const result = await parseConversationalContext(COMPANY, 'socio', 'aporte', 'user', undefined, prisma as DbLike, direction as 'debit', 'en');
+    expect(result).toMatchObject({ role: '', glAccountCode: '', glAccountId: null, confidence: 0, confidenceLabel: 'low', suggestSubAccount: false });
+    expect(result.explanation).toBe('Select debit or credit for this movement and provide its context before proposing an account.');
+    expect(result.uncertaintyReasons).toEqual([result.explanation]);
+    expect(mockResolveEntity).not.toHaveBeenCalled();
+    expect(safeFetch).not.toHaveBeenCalled();
+    expect(getAiConfig).not.toHaveBeenCalled();
+    expect(assertAiCallAllowed).not.toHaveBeenCalled();
+    expect(recordAiTokenUsage).not.toHaveBeenCalled();
+    expect(prisma.memoryItem.findMany).not.toHaveBeenCalled();
+    expect(prisma.memoryItem.create).not.toHaveBeenCalled();
+    expect(prisma.glAccount.findFirst).not.toHaveBeenCalled();
+    expect(prisma.glAccount.create).not.toHaveBeenCalled();
+  });
   it('C1: KNOWN + exact treatment FOUND keeps precedence — matcher not consulted', async () => {
     const harness = createMockPrisma();
     const adapter = new MemoryAdapter(harness.prisma as MemoryPrismaClient, async (fn) => fn(harness.prisma));
@@ -358,6 +417,7 @@ describe('conversational structural matching (KE propagation)', () => {
       'user-1',
       undefined,
       harness2.prisma as DbLike,
+      'debit',
     );
 
     expect(explanationExact).toContain('KE treatment found for entity');

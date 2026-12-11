@@ -82,12 +82,12 @@ export function FinancialAssistantPanel({ companyId }: { companyId: string }) {
   if (!data?.insights?.length)
     return (
       <div className="p-6 text-muted-foreground flex items-center gap-2">
-        <CheckCircle className="text-green-500 size-5" /> {translations.noAlerts}
+        <CheckCircle className="text-success-text size-5" /> {translations.noAlerts}
       </div>
     );
 
   const severityConfig = {
-    info: { icon: <Info className="text-blue-500 size-4 mt-0.5" />, badge: 'outline' },
+    info: { icon: <Info className="text-info size-4 mt-0.5" />, badge: 'outline' },
     warning: {
       icon: <AlertCircle className="text-yellow-500 size-4 mt-0.5" />,
       badge: 'secondary',

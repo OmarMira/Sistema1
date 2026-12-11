@@ -5,11 +5,35 @@
 // against the real test database:
 //
 //   ImportService.importFile            (classification decisions)
-//   reclassifyTransaction               (human intervention + KE learning)
+//   reclassifyTransaction               (human intervention; KE learning gated off)
 //   decideAiProposal                    (gated AI proposal acceptance)
 //   rollbackAutomationDecision          (rollback of automated decisions)
-//   resolveDecisionExplanation          (5-source explanation transport)
+//   resolveDecisionExplanation          (explanation transport from the audit trace)
 //   GET /api/transactions/[id]/explanation (RBAC + entitlement boundary)
+//
+// ─── CONTRACT UPDATE — BR-04 part 3 (implicit learning separation) ───────────
+// This suite used to certify that ONE human correction taught a reusable
+// treatment which later occurrences consumed automatically. Production now
+// DELIBERATELY DENIES that channel:
+//
+//   src/lib/services/transaction-reclassification.service.ts:302-309
+//     isTreatmentLearningAuthorized() ends in `return false;` — no
+//     server-validated human authorization channel exists, so a declared
+//     learning intent authorizes nothing.
+//   src/lib/services/transaction-reclassification.service.ts:785-796
+//     the WHOLE post-commit knowledge-engine phase (learn, promote,
+//     observation, conflict detection, rule-override evidence) is skipped
+//     when that gate is false; the accounting correction still commits.
+//   src/app/api/transactions/[id]/route.ts:138
+//     the HTTP boundary corrects ONE transaction: `learnTreatment: false`.
+//
+// The same gate is pinned green by the sibling suites
+//   tests/portable-recovery-postgres/br04-implicit-learning-separation.pg.test.ts
+//   tests/portable-recovery-postgres/br04-treatment-protection.pg.test.ts
+// so the cases below certify the CURRENT contract instead: a correction
+// changes the books and the audit, never the knowledge, and the decision
+// stays rule-based or deliberately undecided. Every case name states the
+// property it now proves.
 //
 // Nothing in src/ is mocked. The ONLY instrumentation in this file is the
 // observational passthrough call-count wrapper around CSV layout discovery
@@ -17,16 +41,20 @@
 // every call still executes the real implementation; nothing about
 // behavior is substituted.
 //
-// C2 longitudinal proof (PASO 4): harness intervention counters count REAL
-// mutating actions executed by this harness (manual classification,
-// correction, proposal decision). Reads/verifications never count. The
-// counter alone is never treated as evidence: every learned occurrence is
-// additionally correlated with persisted side effects (FINAL_DECISION_SOURCE
-// trace, GL assignment, knowledge claim, CompanyKnowledge alias).
+// C2 longitudinal proof (PASO 4) — RESTATED for the current contract: the
+// harness counters record REAL mutating actions (manual classification,
+// correction, proposal decision). Reads/verifications never count, and the
+// counter alone is never evidence: it is always correlated with persisted
+// side effects. Under this contract that correlation proves the ABSENCE of
+// learning — a later occurrence of a corrected pattern carries no KNOWLEDGE
+// trace, no treatment row and no promotion, and is decided by a rule or not
+// at all.
 //
-// Journeys covered: J1->J2, J3->J4, J5, J6, J7->J8, J9, J10 (5 sources),
-// J11 (tenant isolation), J12 (decreasing intervention, K >= 3 patterns),
-// plus an explicit SAFETY block for the PASO 6 guard properties.
+// Journeys covered: J1->J2 (no implicit teaching), J3->J4 (the rule still
+// decides), J5, J6, J7->J8, J9, J10 (truthful explanations, no fabricated
+// KNOWLEDGE source), J11 (tenant isolation), J12 (K >= 3 corrected patterns,
+// zero knowledge-derived decisions), plus an explicit SAFETY block for the
+// PASO 6 guard properties.
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -56,7 +84,7 @@ import {
   clearDatabase,
 } from '../helpers/factories';
 
-// ─── Observational call-count wrapper (real implementations, passthrough) ───
+// ─── Observational call-count wrapper (real implementations, passthrough) ────
 
 vi.mock('@/lib/csv-parser', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/csv-parser')>();
@@ -69,15 +97,23 @@ vi.mock('@/lib/csv-parser', async (importOriginal) => {
 const discoverySpy = vi.mocked(discoverCsvMapping);
 const inferenceSpy = vi.mocked(inferCsvMappingFromContent);
 
-// ─── Shared certification state (journeys are sequential by design) ─────────
+// ─── Shared certification state (journeys are sequential by design) ──────────
 
 const ACTION = 'FINAL_DECISION_SOURCE';
 
+// `first` = human decisions on the first occurrence of a pattern.
+// `repeat` = human decisions the harness still had to take on a later
+// occurrence, because the earlier correction taught nothing reusable.
+// `knowledgeDerived` = later occurrences observed to be decided from borrowed
+// knowledge. It is MEASURED from persisted traces and must stay 0.
 type PatternKey = 'P1' | 'P2' | 'P3';
-const c2: Record<PatternKey, { first: number; learned: number }> = {
-  P1: { first: 0, learned: 0 },
-  P2: { first: 0, learned: 0 },
-  P3: { first: 0, learned: 0 },
+const c2: Record<
+  PatternKey,
+  { first: number; repeat: number; knowledgeDerived: number }
+> = {
+  P1: { first: 0, repeat: 0, knowledgeDerived: 0 },
+  P2: { first: 0, repeat: 0, knowledgeDerived: 0 },
+  P3: { first: 0, repeat: 0, knowledgeDerived: 0 },
 };
 
 interface Tenant {
@@ -200,6 +236,44 @@ function traceDetails(row: { details: string | null } | null | undefined) {
 async function latestExplanationSource(transactionId: string): Promise<string | null> {
   const explanation = await resolveDecisionExplanation(A.companyId, transactionId);
   return explanation?.source ?? null;
+}
+
+interface KnowledgeSnapshot {
+  companyKnowledge: number;
+  treatment: number;
+  observation: number;
+  memoryVersion: number;
+  confidenceLog: number;
+}
+
+/**
+ * Every durable knowledge side effect a correction could write, counted for
+ * one tenant. Imports DO write `rule_execution_evidence` items, so only the
+ * reusable shapes are counted: identity, treatment, observation, promotion.
+ */
+async function knowledgeSnapshot(companyId: string = A.companyId): Promise<KnowledgeSnapshot> {
+  return {
+    companyKnowledge: await db.companyKnowledge.count({ where: { companyId } }),
+    treatment: await db.memoryItem.count({ where: { companyId, type: 'classification' } }),
+    observation: await db.memoryItem.count({
+      where: { companyId, type: 'classification_observation' },
+    }),
+    memoryVersion: await db.memoryVersion.count({
+      where: { item: { companyId, type: 'classification' } },
+    }),
+    confidenceLog: await db.confidenceLog.count({
+      where: { item: { companyId, type: 'classification' } },
+    }),
+  };
+}
+
+/** Every FINAL_DECISION_SOURCE value persisted for a tenant, oldest first. */
+async function decisionSources(companyId: string = A.companyId): Promise<string[]> {
+  const rows = await db.auditLog.findMany({
+    where: { companyId, action: ACTION, entity: 'BankTransaction' },
+    orderBy: { createdAt: 'asc' },
+  });
+  return rows.map((entry) => traceDetails(entry).source);
 }
 
 // ─── Setup ───────────────────────────────────────────────────────────────────
@@ -371,17 +445,21 @@ afterAll(async () => {
   await clearDatabase();
 });
 
-// ─── A. J1→J2 — new entity → confirmation/learning → reuse ───────────────────
+// ─── A. J1→J2 — a correction is not a reusable treatment ─────────────────────
 
 describe('GAP12 final behavior certification', () => {
-  it('J1→J2: new entity confirmed once, second/third occurrence reused automatically', async () => {
+  it('J1→J2: a human correction teaches no reusable treatment; the next occurrence is not decided from knowledge', async () => {
     // First occurrence: no knowledge, no rule → unclassified, NO trace.
     await importCsv('gap12-p1-1.csv', [row('2025-06-01', D_P1, -100)]);
     const first = await findTx(D_P1, -100);
     expect(first.glAccountId).toBeNull();
     expect(await traces(first.id)).toHaveLength(0);
 
+    const before = await knowledgeSnapshot();
+
     // REAL human intervention #1: manual classification + entity confirmation.
+    // `learnTreatment: true` DECLARES the learning intent at the domain entry
+    // point; a declaration is not authorization and must teach nothing.
     c2.P1.first += 1;
     const rc = await asTenant(A, () =>
       reclassifyTransaction({
@@ -389,47 +467,71 @@ describe('GAP12 final behavior certification', () => {
         transactionId: first.id,
         glAccountId: glExpense,
         confirmedEntity: { canonicalName: 'GAP12 Alpha Vendor', entityType: 'company' },
+        learnTreatment: true,
       }),
     );
     expect(rc.status).toBe('OK');
 
-    // Persisted learning side effects (identity + claim).
-    const ck = await db.companyKnowledge.findFirst({
-      where: { companyId: A.companyId, canonicalName: 'GAP12 Alpha Vendor' },
-    });
-    expect(ck).not.toBeNull();
-    expect(ck!.aliases).toContain(D_P1);
-    const claim = await db.memoryItem.findFirst({
-      where: {
-        companyId: A.companyId,
-        type: 'classification',
-        status: 'active',
-        content: { contains: ck!.id },
-      },
-    });
-    expect(claim).not.toBeNull();
+    // The accounting correction IS applied: GL, books and a truthful trace.
+    const corrected = await db.bankTransaction.findUnique({ where: { id: first.id } });
+    expect(corrected!.glAccountId).toBe(glExpense);
+    expect(corrected!.journalEntryId).not.toBeNull();
+    const correctedTrace = await traces(first.id);
+    expect(correctedTrace).toHaveLength(1);
+    expect(traceDetails(correctedTrace[0]).source).toBe('USER_CORRECTION');
 
-    // Learned occurrence 1: harness takes NO action → must classify itself.
+    // …and NOTHING reusable was taught: no identity, no treatment, no
+    // observation, no version, no confidence change, no alias for the entity.
+    expect(
+      await db.companyKnowledge.count({
+        where: { companyId: A.companyId, canonicalName: 'GAP12 Alpha Vendor' },
+      }),
+    ).toBe(0);
+    expect(
+      await db.companyKnowledge.count({
+        where: { companyId: A.companyId, aliases: { has: D_P1 } },
+      }),
+    ).toBe(0);
+    expect(await knowledgeSnapshot()).toEqual(before);
+    expect(await resolveEntity(A.companyId, D_P1)).toEqual({ status: 'UNKNOWN' });
+
+    // Next occurrence: nothing was learned, so the system does NOT decide.
     await importCsv('gap12-p1-2.csv', [row('2025-06-03', D_P1, -120)]);
-    const learned1 = await findTx(D_P1, -120);
-    expect(learned1.glAccountId).toBe(glExpense);
-    const learned1Trace = await traces(learned1.id);
-    expect(learned1Trace).toHaveLength(1);
-    expect(traceDetails(learned1Trace[0]).source).toBe('KNOWLEDGE');
-    expect(c2.P1.learned).toBe(0); // zero harness actions on the learned occurrence
+    const repeat = await findTx(D_P1, -120);
+    expect(repeat.glAccountId).toBeNull();
+    expect(repeat.matchedRuleId).toBeNull();
+    expect(await traces(repeat.id)).toHaveLength(0); // no fabricated provenance
+    expect(await knowledgeSnapshot()).toEqual(before);
 
-    // Learned occurrence 2 (longitudinal): still automatic, still zero actions.
+    // The human must decide again: the correction never became automation.
+    c2.P1.repeat += 1;
+    const rcRepeat = await asTenant(A, () =>
+      reclassifyTransaction({
+        companyId: A.companyId,
+        transactionId: repeat.id,
+        glAccountId: glExpense,
+      }),
+    );
+    expect(rcRepeat.status).toBe('OK');
+    const repeatRow = await db.bankTransaction.findUnique({ where: { id: repeat.id } });
+    expect(repeatRow!.glAccountId).toBe(glExpense);
+    expect(traceDetails((await traces(repeat.id))[0]).source).toBe('USER_CORRECTION');
+    // The second human decision teaches nothing either.
+    expect(await knowledgeSnapshot()).toEqual(before);
+
+    // Third occurrence stays undecided: there is nothing to reuse.
     await importCsv('gap12-p1-3.csv', [row('2025-06-05', D_P1, -140)]);
-    const learned2 = await findTx(D_P1, -140);
-    expect(learned2.glAccountId).toBe(glExpense);
-    expect(c2.P1.learned).toBe(0);
-
-    expect(c2.P1.learned).toBeLessThan(c2.P1.first);
+    const later = await findTx(D_P1, -140);
+    expect(later.glAccountId).toBeNull();
+    expect(await traces(later.id)).toHaveLength(0);
+    expect(await knowledgeSnapshot()).toEqual(before);
   });
 
-  // ─── B. J3→J4 — human correction → next occurrence respects it ────────────
+  // ─── B. J3→J4 — the correction does not override the rule ──────────────────
 
-  it('J3→J4: rule-classified transaction corrected by human, next occurrence follows the correction', async () => {
+  it('J3→J4: a human correction does not override the rule; the next occurrence stays a RULE decision and no treatment is created', async () => {
+    const before = await knowledgeSnapshot();
+
     // First occurrence classified by RULE (safe automation, not an intervention).
     await importCsv('gap12-p2-1.csv', [row('2025-06-07', D_P2, -200)]);
     const first = await findTx(D_P2, -200);
@@ -454,20 +556,42 @@ describe('GAP12 final behavior certification', () => {
     );
     expect(rc.status).toBe('OK');
 
-    // Learned occurrence: correction is respected, rule is NOT consulted.
-    await importCsv('gap12-p2-2.csv', [row('2025-06-09', D_P2, -220)]);
-    const learned = await findTx(D_P2, -220);
-    expect(learned.glAccountId).toBe(glFixed); // follows the human correction
-    expect(learned.matchedRuleId).toBeNull(); // KE took precedence over the rule
-    const learnedTrace = await traces(learned.id);
-    expect(learnedTrace).toHaveLength(1);
-    expect(traceDetails(learnedTrace[0]).source).toBe('KNOWLEDGE');
-    expect(c2.P2.learned).toBe(0);
+    // The individual correction applies and the audit stays truthful: RULE was
+    // the automated decision, USER_CORRECTION is the latest human decision.
+    const corrected = await db.bankTransaction.findUnique({ where: { id: first.id } });
+    expect(corrected!.glAccountId).toBe(glFixed);
+    const history = await traces(first.id);
+    expect(history.map((entry) => traceDetails(entry).source)).toEqual([
+      'RULE',
+      'USER_CORRECTION',
+    ]);
 
-    expect(c2.P2.learned).toBeLessThan(c2.P2.first);
+    // No reusable treatment and no identity were created by the correction.
+    expect(
+      await db.companyKnowledge.count({
+        where: { companyId: A.companyId, canonicalName: 'GAP12 Beta Vendor' },
+      }),
+    ).toBe(0);
+    expect(await knowledgeSnapshot()).toEqual(before);
+    expect(await resolveEntity(A.companyId, D_P2)).toEqual({ status: 'UNKNOWN' });
+
+    // Next occurrence: the RULE decides again. The human correction did not
+    // become a treatment, so it cannot override the rule.
+    await importCsv('gap12-p2-2.csv', [row('2025-06-09', D_P2, -220)]);
+    const repeat = await findTx(D_P2, -220);
+    expect(repeat.glAccountId).toBe(glRule);
+    expect(repeat.glAccountId).not.toBe(glFixed); // the human target is NOT reused
+    expect(repeat.matchedRuleId).toBe(ruleP2Id);
+    const repeatTrace = await traces(repeat.id);
+    expect(repeatTrace).toHaveLength(1);
+    expect(traceDetails(repeatTrace[0])).toMatchObject({
+      source: 'RULE',
+      matchedRuleId: ruleP2Id,
+    });
+    expect(await knowledgeSnapshot()).toEqual(before);
   });
 
-  // ─── C. J5 — consistent pattern → safe automation ─────────────────────────
+  // ─── C. J5 — consistent pattern → safe automation ──────────────────────────
 
   it('J5: consistent rule classifies automatically at first occurrence with full provenance', async () => {
     await importCsv('gap12-j5.csv', [row('2025-06-11', D_J5, -60)]);
@@ -485,7 +609,7 @@ describe('GAP12 final behavior certification', () => {
     expect(tx.journalEntryId ?? null).not.toBeNull(); // books produced by the automated decision
   });
 
-  // ─── D. J6 — ambiguity/conflict → NO automation ───────────────────────────
+  // ─── D. J6 — ambiguity/conflict → NO automation ────────────────────────────
 
   it('J6: ambiguous identity → import refuses to decide → zero automatic decisions', async () => {
     const statementsBefore = await db.bankStatement.count({
@@ -531,7 +655,7 @@ describe('GAP12 final behavior certification', () => {
     await db.companyKnowledge.deleteMany({ where: { id: { in: [ck1.id, ck2.id] } } });
   });
 
-  // ─── E. J7→J8 — supported format → persistence → reuse ────────────────────
+  // ─── E. J7→J8 — supported format → persistence → reuse ─────────────────────
 
   it('J7→J8: new supported layout persisted once, second import reuses it with zero discovery', async () => {
     const fingerprint = csvLayoutFingerprint(inspectCsvLayout(CSV_J7_1));
@@ -580,7 +704,7 @@ describe('GAP12 final behavior certification', () => {
     expect(Number(reused!.amount)).toBe(-65);
   });
 
-  // ─── F. J9 — rollback of an automated decision → consistent books ─────────
+  // ─── F. J9 — rollback of an automated decision → consistent books ──────────
 
   it('J9: rollback of a RULE decision moves the transaction and leaves balanced books', async () => {
     await importCsv('gap12-j9.csv', [row('2025-06-19', D_J9, -90)]);
@@ -632,15 +756,18 @@ describe('GAP12 final behavior certification', () => {
     expect(await latestExplanationSource(tx.id)).toBe('USER_CORRECTION');
   });
 
-  // ─── G. J10 — explanation for all five sources + negative control ─────────
+  // ─── G. J10 — truthful explanations, no fabricated KNOWLEDGE source ────────
 
-  it('J10: valid explanation for all 5 sources; trace-less decision yields NO explanation', async () => {
-    // a) KNOWLEDGE — automatic learned decision from J1→J2.
-    const txKnow = await findTx(D_P1, -120);
-    const eKnow = await resolveDecisionExplanation(A.companyId, txKnow.id);
-    expect(eKnow).not.toBeNull();
-    expect(eKnow!.source).toBe('KNOWLEDGE');
-    expect(eKnow!.label.length).toBeGreaterThan(0);
+  it('J10: explanations stay truthful for every reachable source; a correction never yields a KNOWLEDGE explanation', async () => {
+    // a) USER_CORRECTION — the corrected first P1 occurrence. The same
+    //    correction taught nothing, so its provenance is the HUMAN decision
+    //    and never a borrowed knowledge claim.
+    const txCorrP1 = await findTx(D_P1, -100);
+    const eUser = await resolveDecisionExplanation(A.companyId, txCorrP1.id);
+    expect(eUser).not.toBeNull();
+    expect(eUser!.source).toBe('USER_CORRECTION');
+    expect(eUser!.source).not.toBe('KNOWLEDGE');
+    expect(eUser!.label.length).toBeGreaterThan(0);
 
     // b) RULE — automatic rule decision from J5 (ruleName resolved).
     const txRule = await findTx(D_J5, -60);
@@ -749,26 +876,41 @@ describe('GAP12 final behavior certification', () => {
       },
     });
     expect(await resolveDecisionExplanation(A.companyId, noTraceTx.id)).toBeNull();
+
+    // g) NO FABRICATED KNOWLEDGE SOURCE: a human correction never produces a
+    //    KNOWLEDGE trace, so every persisted decision source in tenant A is a
+    //    real decision — and the knowledge-derived label is absent entirely.
+    const recordedSources = await decisionSources();
+    expect(recordedSources).not.toContain('KNOWLEDGE');
+    expect(new Set(recordedSources)).toEqual(
+      new Set(['USER_CORRECTION', 'RULE', 'IMPORT_CORRECTION', 'AI_HUMAN_APPROVED']),
+    );
   });
 
-  // ─── H. J11 — tenant isolation ────────────────────────────────────────────
+  // ─── H. J11 — tenant isolation ─────────────────────────────────────────────
 
   it('J11: tenant B consumes nothing from tenant A (knowledge, traces, writes, route)', async () => {
-    const txA = await findTx(D_P1, -120);
+    // A's rule-decided occurrence from J3→J4: A's human corrections taught
+    // nothing, so there is no learned provenance to leak in the first place.
+    const txA = await findTx(D_P2, -220);
+    const bBefore = await knowledgeSnapshot(B.companyId);
 
     // Knowledge is not consumed cross-tenant.
-    expect(await resolveEntity(B.companyId, D_P1)).toEqual({ status: 'UNKNOWN' });
+    expect(await resolveEntity(B.companyId, D_P2)).toEqual({ status: 'UNKNOWN' });
 
     // Explanations are tenant-scoped: B sees no provenance for A's tx.
     expect(await resolveDecisionExplanation(B.companyId, txA.id)).toBeNull();
 
-    // Reclassification refused (tenant-scoped read).
+    // Reclassification refused (tenant-scoped read) and it teaches nothing
+    // in B either: the refused attempt leaves B's knowledge untouched.
     const denied = await reclassifyTransaction({
       companyId: B.companyId,
       transactionId: txA.id,
       glAccountId: glExpense,
     });
     expect(denied.status).toBe('TRANSACTION_NOT_FOUND');
+    expect(await knowledgeSnapshot(B.companyId)).toEqual(bBefore);
+    expect(await decisionSources(B.companyId)).toEqual([]);
 
     // Rollback fails closed for the wrong tenant.
     await expect(
@@ -780,6 +922,7 @@ describe('GAP12 final behavior certification', () => {
         reason: 'GAP12 cross-tenant rollback attempt',
       }),
     ).rejects.toThrow(/ROLLBACK_FAIL_CLOSED/);
+    expect(await knowledgeSnapshot(B.companyId)).toEqual(bBefore);
 
     // Route: B's session + B's company + A's transaction → no leak.
     const req = new NextRequest(
@@ -794,13 +937,16 @@ describe('GAP12 final behavior certification', () => {
     expect(body.explanation).toBeNull();
   });
 
-  // ─── I. J12 — longitudinal decreasing intervention (K ≥ 3 patterns) ───────
+  // ─── I. J12 — no knowledge-derived decisions across K ≥ 3 corrected patterns
 
-  it('J12: LEARNED_INTERVENTION < FIRST_INTERVENTION per pattern and in SUM, correlated with persisted evidence', async () => {
+  it('J12: across K ≥ 3 corrected patterns no later occurrence is knowledge-derived; the decision stays rule-based or denied', async () => {
+    const before = await knowledgeSnapshot();
+
     // Third pattern: first occurrence → human classify + confirm.
     await importCsv('gap12-p3-1.csv', [row('2025-06-23', D_P3, -80)]);
     const p3First = await findTx(D_P3, -80);
     expect(p3First.glAccountId).toBeNull();
+    expect(await traces(p3First.id)).toHaveLength(0);
 
     c2.P3.first += 1;
     const rc = await asTenant(A, () =>
@@ -812,65 +958,110 @@ describe('GAP12 final behavior certification', () => {
       }),
     );
     expect(rc.status).toBe('OK');
+    expect(await knowledgeSnapshot()).toEqual(before);
+    expect(await resolveEntity(A.companyId, D_P3)).toEqual({ status: 'UNKNOWN' });
 
-    // Learned occurrence of P3: zero harness actions.
+    // Later occurrence of P3: no treatment exists → the system does not decide.
     await importCsv('gap12-p3-2.csv', [row('2025-06-25', D_P3, -85)]);
-    const p3Learned = await findTx(D_P3, -85);
-    expect(p3Learned.glAccountId).toBe(glFixed);
-    const p3Trace = await traces(p3Learned.id);
-    expect(p3Trace).toHaveLength(1);
-    expect(traceDetails(p3Trace[0]).source).toBe('KNOWLEDGE');
-    expect(c2.P3.learned).toBe(0);
+    const p3Repeat = await findTx(D_P3, -85);
+    expect(p3Repeat.glAccountId).toBeNull();
+    expect(await traces(p3Repeat.id)).toHaveLength(0);
+    expect(await knowledgeSnapshot()).toEqual(before);
 
     // K ≥ 3 patterns measured.
     const patterns: PatternKey[] = ['P1', 'P2', 'P3'];
     expect(patterns.length).toBeGreaterThanOrEqual(3);
 
-    let firstTotal = 0;
-    let learnedTotal = 0;
-    for (const p of patterns) {
-      // Per-pattern paired comparison (never a global aggregate alone).
-      expect(c2[p].learned).toBeLessThan(c2[p].first);
-      firstTotal += c2[p].first;
-      learnedTotal += c2[p].learned;
-    }
-    // Global SUM over the same patterns.
-    expect(learnedTotal).toBeLessThan(firstTotal);
-
-    // Correlation with PERSISTED side effects — the counter alone is never
-    // the evidence: every learned occurrence carries a real runtime decision.
-    const learnedCases = [
-      { description: D_P1, amount: -120, glId: glExpense },
-      { description: D_P2, amount: -220, glId: glFixed },
-      { description: D_P3, amount: -85, glId: glFixed },
+    // Correlation with PERSISTED side effects — the counters alone are never
+    // the evidence. Per pattern: the FIRST occurrence carries the human
+    // decision, and the LATER occurrence is never decided from knowledge — it
+    // is rule-decided (P2) or deliberately undecided (P1, P3), and in no case
+    // does it reuse the human's GL target.
+    const occurrences = [
+      {
+        key: 'P1' as const,
+        description: D_P1,
+        amount: -100,
+        humanTarget: glExpense,
+        repeatAmount: -140,
+        repeatGl: null as string | null,
+        repeatSources: [] as string[],
+      },
+      {
+        key: 'P2' as const,
+        description: D_P2,
+        amount: -200,
+        humanTarget: glFixed,
+        repeatAmount: -220,
+        repeatGl: glRule as string | null,
+        repeatSources: ['RULE'],
+      },
+      {
+        key: 'P3' as const,
+        description: D_P3,
+        amount: -80,
+        humanTarget: glFixed,
+        repeatAmount: -85,
+        repeatGl: null as string | null,
+        repeatSources: [] as string[],
+      },
     ];
-    for (const lc of learnedCases) {
-      const tx = await findTx(lc.description, lc.amount);
-      expect(tx.glAccountId).toBe(lc.glId);
-      const t = await traces(tx.id);
-      expect(t).toHaveLength(1);
-      expect(traceDetails(t[0]).source).toBe('KNOWLEDGE');
-      const ck = await db.companyKnowledge.findFirst({
-        where: { companyId: A.companyId, aliases: { has: lc.description } },
-      });
-      expect(ck).not.toBeNull();
-      const claim = await db.memoryItem.findFirst({
-        where: {
-          companyId: A.companyId,
-          type: 'classification',
-          status: 'active',
-          content: { contains: ck!.id },
-        },
-      });
-      expect(claim).not.toBeNull();
+
+    for (const entry of occurrences) {
+      const firstTx = await findTx(entry.description, entry.amount);
+      const firstSources = (await traces(firstTx.id)).map((t) => traceDetails(t).source);
+      expect(firstTx.glAccountId).toBe(entry.humanTarget);
+      expect(firstSources).toContain('USER_CORRECTION');
+      expect(firstSources[firstSources.length - 1]).toBe('USER_CORRECTION');
+
+      const repeatTx = await findTx(entry.description, entry.repeatAmount);
+      const repeatSources = (await traces(repeatTx.id)).map((t) => traceDetails(t).source);
+      expect(repeatSources).toEqual(entry.repeatSources);
+      expect(repeatTx.glAccountId).toBe(entry.repeatGl);
+      expect(repeatTx.glAccountId).not.toBe(entry.humanTarget);
+      if (repeatSources.includes('KNOWLEDGE')) c2[entry.key].knowledgeDerived += 1;
     }
 
-    // Pinned certification numbers (documented in the SALIDA contract).
-    expect(firstTotal).toBe(3);
-    expect(learnedTotal).toBe(0);
+    // The human decides again for P3: nothing was learned to do it for them.
+    c2.P3.repeat += 1;
+    const rcRepeat = await asTenant(A, () =>
+      reclassifyTransaction({
+        companyId: A.companyId,
+        transactionId: p3Repeat.id,
+        glAccountId: glFixed,
+      }),
+    );
+    expect(rcRepeat.status).toBe('OK');
+    const p3After = await db.bankTransaction.findUnique({ where: { id: p3Repeat.id } });
+    expect(p3After!.glAccountId).toBe(glFixed);
+    expect(await knowledgeSnapshot()).toEqual(before);
+
+    // Per pattern AND in SUM: zero decisions came from borrowed knowledge.
+    // The only automation on a later occurrence is P2's pre-existing RULE.
+    for (const p of patterns) expect(c2[p].knowledgeDerived).toBe(0);
+    expect(patterns.reduce((n, p) => n + c2[p].knowledgeDerived, 0)).toBe(0);
+
+    // The user's work does NOT fall because nothing became reusable: every
+    // corrected pattern without a rule needed a NEW human decision.
+    expect(c2.P1.repeat).toBe(1);
+    expect(c2.P3.repeat).toBe(1);
+    expect(c2.P2.repeat).toBe(0); // the RULE decided it, not borrowed knowledge
+    expect(patterns.reduce((n, p) => n + c2[p].repeat, 0)).toBe(2);
+    expect(patterns.reduce((n, p) => n + c2[p].first, 0)).toBe(3);
+
+    // Tenant-wide persisted proof: no treatment, no observation, no promotion,
+    // no identity, and no knowledge-derived provenance for any transaction.
+    expect(before.treatment).toBe(0);
+    expect(before.observation).toBe(0);
+    expect(
+      await db.memoryItem.count({
+        where: { companyId: A.companyId, type: 'classification' },
+      }),
+    ).toBe(0);
+    expect(await decisionSources()).not.toContain('KNOWLEDGE');
   });
 
-  // ─── PASO 6 — safety properties, asserted explicitly ──────────────────────
+  // ─── PASO 6 — safety properties, asserted explicitly ───────────────────────
 
   it('SAFETY: conflict → 0 auto, approval gated, tenant isolation, rollback consistency, RBAC+entitlement', async () => {
     // 1. Pending conflict (J6 ambiguity) → zero automatic decisions persisted.
@@ -893,9 +1084,9 @@ describe('GAP12 final behavior certification', () => {
     expect(traceDetails(aiTrace[0]).approvalId).toBe(approval!.id);
 
     // 3. Tenant B never consumes A's knowledge/traces (re-check).
-    const txA = await findTx(D_P1, -120);
+    const txA = await findTx(D_P2, -220);
     expect(await resolveDecisionExplanation(B.companyId, txA.id)).toBeNull();
-    expect(await resolveEntity(B.companyId, D_P1)).toEqual({ status: 'UNKNOWN' });
+    expect(await resolveEntity(B.companyId, D_P2)).toEqual({ status: 'UNKNOWN' });
 
     // 4. Rollback left consistent books (re-check on the J9 transaction).
     const j9Tx = await findTx(D_J9, -90);

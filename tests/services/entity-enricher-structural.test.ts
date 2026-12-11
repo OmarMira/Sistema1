@@ -3,13 +3,16 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+// Fail closed: all persistence in this suite must use the in-memory client.
+vi.mock('@/lib/db', () => ({ db: new Proxy({}, { get() { throw new Error('Offline test: database access forbidden'); } }) }));
+
 const mockResolveEntity = vi.fn();
 
 vi.mock('@/memory/entity-resolution', () => ({
   resolveEntity: (...args: unknown[]) => mockResolveEntity(...args),
 }));
 
-import { suggestGlAccount } from '../../src/lib/services/entity-enricher';
+import { suggestGlAccount, resolveKnowledgeSuggestion } from '../../src/lib/services/entity-enricher';
 import {
   recordClassificationObservation,
   discoverStructuralCandidateForGroup,
@@ -143,6 +146,38 @@ beforeEach(() => {
 });
 
 describe('entity-enricher structural suggestions (KE propagation)', () => {
+  it.each(['debit', 'credit'] as const)('incompatible exact permits only compatible authorized structural fallback (%s)', async (requested) => {
+    const harness = createMockAdapter();
+    const opposite = requested === 'debit' ? 'credit' : 'debit';
+    const patternId = await buildAuthorized(harness.adapter, { ...KEY_ANY, direction: requested }, ['ABC 111 XYZ', 'ABC 222 XYZ']);
+    await learnEntityTreatment(harness.adapter, COMPANY, ENTITY, 'gl_B', opposite, 'user_correction', 'tx_opposite');
+    mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: ENTITY });
+    const snapshot = JSON.stringify(Array.from(harness.store.values()));
+    const creates = harness.prisma.memoryItem.create.mock.calls.length;
+    const updates = harness.prisma.memoryItem.update.mock.calls.length;
+
+    const result = await resolveKnowledgeSuggestion(COMPANY, 'ABC 999 XYZ', null, requested, GL_ACCOUNTS, harness.prisma as ClientCtor);
+    expect(result).toEqual({
+      account: { name: 'Supplies Expense', code: '5000', id: 'gl_A' },
+      knowledgeKind: 'structural', knowledgeConfidence: 'certain', knowledgePatternId: patternId,
+      evidenceStats: { totalObservations: 2, matchingTreatmentObservations: 2, conflictingTreatmentObservations: 0, supportRatio: 1 },
+    });
+    expect(await suggestGlAccount(COMPANY, 'ABC 999 XYZ', null, requested, GL_ACCOUNTS.filter((a) => a.id !== 'gl_A'), harness.prisma as ClientCtor)).toBeNull();
+    expect(JSON.stringify(Array.from(harness.store.values()))).toBe(snapshot);
+    expect(harness.prisma.memoryItem.create).toHaveBeenCalledTimes(creates);
+    expect(harness.prisma.memoryItem.update).toHaveBeenCalledTimes(updates);
+  });
+
+  it('excludes incompatible structural fallback after incompatible exact treatment', async () => {
+    const harness = createMockAdapter();
+    await buildAuthorized(harness.adapter, { ...KEY_ANY, direction: 'credit' }, ['ABC 111 XYZ', 'ABC 222 XYZ']);
+    await learnEntityTreatment(harness.adapter, COMPANY, ENTITY, 'gl_B', 'credit', 'user_correction', 'tx_opposite');
+    mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: ENTITY });
+    const snapshot = JSON.stringify(Array.from(harness.store.values()));
+    expect(await resolveKnowledgeSuggestion(COMPANY, 'ABC 999 XYZ', null, 'debit', GL_ACCOUNTS, harness.prisma as ClientCtor)).toEqual({ account: null, knowledgeKind: null });
+    expect(JSON.stringify(Array.from(harness.store.values()))).toBe(snapshot);
+  });
+
   it('E1: exact treatment found keeps precedence over structural matching', async () => {
     const harness = createMockAdapter();
     await buildAuthorized(harness.adapter, KEY_ANY, ['ABC 111 XYZ', 'ABC 222 XYZ', 'ABC 333 XYZ']);

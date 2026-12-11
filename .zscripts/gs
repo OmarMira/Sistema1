@@ -1,3 +1,0 @@
-#!/bin/sh
-# Alias: gs -> gentle-shell
-exec gentle-shell "$@"

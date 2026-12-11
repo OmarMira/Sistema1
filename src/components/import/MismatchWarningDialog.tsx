@@ -55,7 +55,7 @@ export function MismatchWarningDialog({
           <DialogTitle
             className={cn(
               'flex items-center gap-2',
-              isStrict ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400',
+              isStrict ? 'text-red-600 dark:text-red-400' : 'text-warning',
             )}
           >
             <AlertCircle className="size-5 shrink-0" />
@@ -93,7 +93,7 @@ export function MismatchWarningDialog({
                         'text-xs font-semibold',
                         isStrict
                           ? 'text-red-700 dark:text-red-400'
-                          : 'text-amber-700 dark:text-amber-400',
+                          : 'text-warning',
                       )}
                     >
                       {f.extractedHolder}
@@ -118,7 +118,7 @@ export function MismatchWarningDialog({
               </p>
             </div>
           ) : (
-            <div className="rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900 p-3 text-xs text-amber-800 dark:text-amber-300 leading-relaxed space-y-2">
+            <div className="rounded-lg bg-warning/15 border border-warning/40 p-3 text-xs text-warning leading-relaxed space-y-2">
               <p className="font-semibold">⚠️ {t('importPage.integrityWarningTitle')}</p>
               <p>
                 {t('importPage.integrityWarningDesc')
@@ -144,7 +144,7 @@ export function MismatchWarningDialog({
               </Button>
               <Button
                 onClick={onAccept}
-                className="bg-amber-600 hover:bg-amber-700 text-white"
+                className="bg-primary hover:bg-primary/90 text-white"
               >
                 {t('importPage.acceptAndImport')}
               </Button>

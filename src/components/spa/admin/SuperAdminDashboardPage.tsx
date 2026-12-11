@@ -44,7 +44,7 @@ const NavBtn = ({ viewName, currentView, setCurrentView, icon: Icon, label }: Na
       className={cn(
         'flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium transition-all duration-200',
         isActive
-          ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30 font-semibold'
+          ? 'bg-primary text-white shadow-lg shadow-indigo-600/30 font-semibold'
           : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
       )}
     >
@@ -65,13 +65,16 @@ export default function SuperAdminDashboardPage() {
     systemLoad: null as string | null,
   });
   const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState(false);
 
   // Load stats from API
   useEffect(() => {
     async function loadStats() {
       setStatsLoading(true);
+      setStatsError(false);
       try {
         const res = await fetch('/api/admin/stats');
+        if (!res.ok) throw new Error('Failed to load admin statistics');
         if (res.ok) {
           const data = await res.json();
           setStats({
@@ -84,6 +87,7 @@ export default function SuperAdminDashboardPage() {
           });
         }
       } catch (err) {
+        setStatsError(true);
         logger.error('Error loading stats:', { error: String(err) });
       } finally {
         setStatsLoading(false);
@@ -103,12 +107,12 @@ export default function SuperAdminDashboardPage() {
       <aside className="w-64 border-r bg-card flex flex-col shrink-0 shadow-sm">
         {/* Logo & Header */}
         <div className="flex h-16 items-center gap-2.5 px-6 border-b">
-          <div className="flex size-9 items-center justify-center rounded-xl bg-indigo-600 text-white font-bold text-base shadow-md shadow-indigo-500/20">
+          <div className="flex size-9 items-center justify-center rounded-xl bg-primary text-white font-bold text-base shadow-md shadow-indigo-500/20">
             AE
           </div>
           <div>
             <h1 className="text-sm font-bold leading-none text-foreground">AccountExpress</h1>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-primary-text">
               Super Admin
             </span>
           </div>
@@ -161,7 +165,7 @@ export default function SuperAdminDashboardPage() {
         <div className="p-4 space-y-2 bg-muted/20">
           <button
             onClick={() => setCurrentView('select-company')}
-            className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
+            className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-sm font-semibold text-success-text hover:bg-success/15 transition-colors"
           >
             <ArrowLeft className="size-4 shrink-0" />
             {t('superAdmin.selectCompany')}
@@ -196,7 +200,7 @@ export default function SuperAdminDashboardPage() {
             <LanguageSelector />
             <ThemeToggle />
             <div className="flex items-center gap-3 border-l pl-4">
-              <div className="flex size-9 items-center justify-center rounded-full bg-indigo-500/10 text-indigo-600 font-bold text-sm">
+              <div className="flex size-9 items-center justify-center rounded-full bg-primary/15 text-primary-text font-bold text-sm">
                 {user
                   ? `${user.firstName?.[0] ?? ''}${user.lastName?.[0] ?? ''}`.toUpperCase()
                   : 'AD'}
@@ -219,21 +223,25 @@ export default function SuperAdminDashboardPage() {
             {currentView === 'admin-dashboard' && (
               <div className="space-y-8 animate-in fade-in duration-200">
                 {/* Hero / Welcome card */}
-                <div className="relative overflow-hidden rounded-3xl border bg-gradient-to-r from-indigo-900 via-indigo-950 to-slate-900 p-8 text-white shadow-xl">
+                <div className="relative overflow-hidden rounded-3xl border bg-gradient-to-r from-primary/25 via-inverse to-inverse p-8 text-white shadow-xl">
                   <div className="relative z-10 max-w-xl space-y-3">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/30 px-3 py-1 text-xs font-semibold text-indigo-200">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/30 px-3 py-1 text-xs font-semibold text-inverse-foreground">
                       <ShieldAlert className="size-3.5" />
                       {t('superAdmin.authorizedAccess')}
                     </span>
                     <h3 className="text-3xl font-extrabold tracking-tight">
                       {t('superAdmin.welcomeBack').replace('{name}', user?.firstName || '')}
                     </h3>
-                    <p className="text-sm text-indigo-200/90 leading-relaxed">{t('superAdmin.heroDesc')}</p>
+                    <p className="text-sm text-inverse-foreground/90 leading-relaxed">{t('superAdmin.heroDesc')}</p>
                   </div>
-                  <div className="absolute right-0 top-0 h-full w-1/3 bg-gradient-to-l from-indigo-500/10 to-transparent pointer-events-none" />
+                  <div className="absolute right-0 top-0 h-full w-1/3 bg-gradient-to-l from-primary/10 to-transparent pointer-events-none" />
                 </div>
 
-                <AdminStatCards t={t} stats={stats} loading={statsLoading} onNavigate={(v) => setCurrentView(v as ViewName)} />
+                {statsError ? (
+                  <p role="alert">{t('dashboard.loadError')}</p>
+                ) : (
+                  <AdminStatCards t={t} stats={stats} loading={statsLoading} onNavigate={(v) => setCurrentView(v as ViewName)} />
+                )}
 
                 <AdminQuickActions t={t} onNavigate={(v) => setCurrentView(v as ViewName)} />
               </div>

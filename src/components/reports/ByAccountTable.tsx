@@ -65,7 +65,7 @@ export function ByAccountTable({ data, loading }: ByAccountTableProps) {
                 <TableBody>
                   {data.byAccount.map((acc) => (
                     <TableRow key={acc.accountId}>
-                      <TableCell className="font-mono text-teal-600 dark:text-teal-400">
+                      <TableCell className="font-mono text-primary-text">
                         {acc.accountCode}
                       </TableCell>
                       <TableCell className="font-medium">{acc.accountName}</TableCell>
@@ -86,7 +86,7 @@ export function ByAccountTable({ data, loading }: ByAccountTableProps) {
                       <TableCell
                         className={`text-right font-mono font-semibold ${
                           acc.net >= 0
-                            ? 'text-emerald-600 dark:text-emerald-400'
+                            ? 'text-success-text'
                             : 'text-rose-600 dark:text-rose-400'
                         }`}
                       >
@@ -96,7 +96,7 @@ export function ByAccountTable({ data, loading }: ByAccountTableProps) {
                   ))}
                 </TableBody>
                 <TableFooter>
-                  <TableRow className="bg-teal-50/50 dark:bg-teal-950/20">
+                  <TableRow className="bg-primary/15">
                     <TableCell colSpan={3} className="font-bold">
                       {t('common.total')}
                     </TableCell>

@@ -99,7 +99,7 @@ describe('resolveImportRule', () => {
         expect.any(Array),
       );
       expect(mockImportAdapter.fn).toHaveBeenCalledTimes(1);
-      expect(mockImportAdapter.fn).toHaveBeenCalledWith(m, expect.any(Array));
+      expect(mockImportAdapter.fn).toHaveBeenCalledWith(m, expect.any(Array), 'credit');
       expect(result).toEqual({ matchedRuleId: 'rule-1', glAccountId: 'gl-001' });
     });
 
@@ -254,7 +254,7 @@ describe('resolveImportRule', () => {
 
       expect(mockFindMatching.fn).toHaveBeenCalledTimes(1);
       expect(mockFindMatching.fn).toHaveBeenCalledWith(
-        { description: TX_DATA.description, amount: TX_DATA.amount },
+        { description: TX_DATA.description, amount: TX_DATA.amount, bankAccountId: TX_DATA.bankAccountId },
         expect.any(Array),
         COMPANY_ID,
       );

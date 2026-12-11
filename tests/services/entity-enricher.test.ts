@@ -11,6 +11,9 @@ import type { EntityContextWithGlAccount } from '@/lib/types/entity-context';
 import type { EntityCandidate } from '@/lib/services/entity-detector';
 import type { EnrichmentInput, EnrichedCandidate, ScanEntry } from '@/lib/services/entity-enricher';
 
+// Fail closed if a supposedly offline test ever attempts database access.
+vi.mock('@/lib/db', () => ({ db: new Proxy({}, { get() { throw new Error('Offline test: database access forbidden'); } }) }));
+
 // ─── Mocks for KE modules ──────────────────────────────────────────
 const mockResolveEntity = vi.fn();
 const mockLookupTreatment = vi.fn();
@@ -221,6 +224,32 @@ describe('suggestGlAccount', () => {
     expect(result!.id).toBe('gla_1');
     expect(result!.code).toBe('6070');
     expect(result!.name).toBe('Costo de Ventas');
+  });
+
+  it.each(['debit', 'credit', null] as const)('forwards direction %s (null keeps legacy lookup)', async (direction) => {
+    mockResolveEntity.mockResolvedValue({ status: 'KNOWN', entityId: 'ent_1' });
+    mockLookupTreatment.mockResolvedValue({ status: 'FOUND', glAccountId: 'gla_1' });
+    expect(await suggestGlAccount('comp_1', 'acme corp', null, direction, mockGlAccounts, mockPrismaClient)).toEqual({ id: 'gla_1', name: 'Costo de Ventas', code: '6070' });
+    expect(mockLookupTreatment).toHaveBeenLastCalledWith(expect.anything(), 'comp_1', 'ent_1', direction ?? undefined);
+  });
+
+  it.each(['debit', 'credit', null] as const)('does not inherit a treatment from an unconfirmed CANDIDATE (%s)', async direction => {
+    vi.clearAllMocks();
+    mockResolveEntity.mockResolvedValue({
+      status: 'CANDIDATE', entityId: 'similar-entity', score: 0.99,
+      source: 'import', consultedAt: '2026-01-01T00:00:00.000Z',
+    });
+    // A usable treatment exists: the identity boundary must stop its lookup,
+    // not merely conceal an absent account after consulting another entity.
+    mockLookupTreatment.mockResolvedValue({ status: 'FOUND', glAccountId: 'gla_1' });
+    const result = await suggestGlAccount('comp_1', 'ACME VARIANT', null, direction, mockGlAccounts, mockPrismaClient);
+    expect(result).toBeNull();
+    expect(mockResolveEntity).toHaveBeenCalledExactlyOnceWith('comp_1', 'ACME VARIANT');
+    expect(mockCreateAdapter).not.toHaveBeenCalled();
+    expect(mockLookupTreatment).not.toHaveBeenCalled();
+    expect(mockMatchAuthorizedPattern).not.toHaveBeenCalled();
+    expect(mockGetByType).not.toHaveBeenCalled();
+    expect(mockAdapterCreate).not.toHaveBeenCalled();
   });
 
   it('returns null when UNKNOWN', async () => {

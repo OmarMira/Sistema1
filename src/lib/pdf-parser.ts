@@ -4,9 +4,11 @@ import path from 'path';
 import { pathToFileURL } from 'url';
 import { db } from './db';
 import { civilDateFromParts } from './accounting/civil-date';
+import { containsStatementInstruction } from './guardrails';
+import { BankProfileRegexError } from './security/bank-profile-regex';
+import { prepareProfileMatching, type ProfileMatcher } from './security/bank-profile-parse';
 import {
   getAllActiveProfiles,
-  updateRequiresReviewStatus,
   BankProfileTyped,
 } from './bank-profile-service';
 
@@ -37,6 +39,10 @@ export interface ParseOptions {
   fileName?: string;
   companyId?: string;
   userId?: string;
+  /** Server-resolved only; never construct directly from a client payload. */
+  approvedProfile?: BankProfileTyped;
+  /** Cancels isolated matching when the caller supplies a request signal. */
+  signal?: AbortSignal;
 }
 
 export interface ParsedPDFResult {
@@ -50,6 +56,18 @@ export interface ParsedPDFResult {
   accountHolder?: string;
   mathValid?: boolean;
   mismatch?: number;
+  requiresProfileApproval?: boolean;
+  suspiciousInstruction?: boolean;
+  profilePreview?: {
+    profile: BankProfileTyped;
+    transactionCount: number;
+    openingBalance: number;
+    closingBalance: number;
+    inflows: number;
+    outflows: number;
+    mathValid: boolean;
+    mismatch: number;
+  };
   warnings: string[];
 }
 
@@ -305,11 +323,10 @@ function parseAmountWithProfileFormat(
 
   const { decimalSeparator, thousandsSeparator } = format;
   if (thousandsSeparator) {
-    const escapeRegExp = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    cleaned = cleaned.replace(new RegExp(escapeRegExp(thousandsSeparator), 'g'), '');
+    cleaned = cleaned.split(thousandsSeparator).join('');
   }
   if (decimalSeparator && decimalSeparator !== '.') {
-    cleaned = cleaned.replace(new RegExp(decimalSeparator, 'g'), '.');
+    cleaned = cleaned.split(decimalSeparator).join('.');
   }
 
   const num = parseFloat(cleaned);
@@ -321,35 +338,29 @@ function parsePDFWithProfile(
   linesOfElements: LineOfElements[],
   pageWidth: number,
   profile: BankProfileTyped,
+  matcher: ProfileMatcher,
 ): ParsedTransaction[] {
   const transactions: ParsedTransaction[] = [];
   const rules = profile.config.rules;
-  const anchorRegex = new RegExp(rules.anchor.regex);
+  const anchorRegex = matcher(rules.anchor.regex);
   const anchorRange = rules.anchor.columnRange;
   const descRange = rules.columns.description;
   const layoutType = profile.config.layoutType;
   const PROFILE_CURRENCY_REGEX = /^-?\$?\s*\(?\d+(?:[.,]\d+)*\)?-?$/;
 
-  const continuationRegexes = (rules.continuationMarkers || []).map((m) => new RegExp(m, 'i'));
+  const continuationRegexes = (rules.continuationMarkers || []).map((m) => matcher(m, 'i'));
   const sectionContRegex = rules.sectionContinuationRegex
-    ? new RegExp(rules.sectionContinuationRegex, 'i')
+    ? matcher(rules.sectionContinuationRegex, 'i')
     : null;
-  const totalRegexes = (rules.totalLinePatterns || []).map((p) => new RegExp(p, 'i'));
+  const totalRegexes = (rules.totalLinePatterns || []).map((p) => matcher(p, 'i'));
 
   for (const line of linesOfElements) {
     const lineText = line.text.trim();
     if (!lineText) continue;
 
-    if (process.env.NODE_ENV === 'development') {
-      logger.info('Line text', { lineText });
-    }
-
     // Check stopSectionRegex
     if (rules.stopSectionRegex) {
-      if (new RegExp(rules.stopSectionRegex, 'i').test(line.text)) {
-        if (process.env.NODE_ENV === 'development') {
-          logger.info('STOPPED by stopSectionRegex', { regex: rules.stopSectionRegex });
-        }
+      if (matcher(rules.stopSectionRegex, 'i').test(line.text)) {
         break; // Detener parsing
       }
     }
@@ -359,18 +370,12 @@ function parsePDFWithProfile(
       continuationRegexes.some((r) => r.test(lineText)) ||
       (sectionContRegex && sectionContRegex.test(lineText));
     if (isContinuation) {
-      if (process.env.NODE_ENV === 'development') {
-        logger.info('Skipped: isContinuation');
-      }
       continue;
     }
 
     // Ignore total lines
     const isTotal = totalRegexes.some((r) => r.test(lineText));
     if (isTotal) {
-      if (process.env.NODE_ENV === 'development') {
-        logger.info('Skipped: isTotal');
-      }
       continue;
     }
 
@@ -379,24 +384,10 @@ function parsePDFWithProfile(
       const relX = el.x / pageWidth;
       const textClean = el.text.trim();
       const match = relX >= anchorRange[0] && relX <= anchorRange[1] && anchorRegex.test(textClean);
-      if (textClean.includes('/') || textClean.includes('-')) {
-        if (process.env.NODE_ENV === 'development') {
-          logger.info('Date Candidate', {
-            text: textClean,
-            relX: relX.toFixed(3),
-            range: anchorRange,
-            regex: rules.anchor.regex,
-            match,
-          });
-        }
-      }
       return match;
     });
 
     if (!dateEl) {
-      if (process.env.NODE_ENV === 'development') {
-        logger.info('Failed: No dateEl anchor');
-      }
       continue;
     }
 
@@ -414,14 +405,6 @@ function parsePDFWithProfile(
           relX <= amountRange[1] &&
           PROFILE_CURRENCY_REGEX.test(textClean) &&
           !anchorRegex.test(textClean);
-        if (process.env.NODE_ENV === 'development') {
-          logger.info('Amount Candidate', {
-            text: textClean,
-            relX: relX.toFixed(3),
-            range: amountRange,
-            match,
-          });
-        }
         return match;
       });
 
@@ -441,14 +424,6 @@ function parsePDFWithProfile(
               relX <= debitRange[1] &&
               PROFILE_CURRENCY_REGEX.test(textClean) &&
               !anchorRegex.test(textClean);
-            if (process.env.NODE_ENV === 'development') {
-              logger.info('Debit Candidate', {
-                text: textClean,
-                relX: relX.toFixed(3),
-                range: debitRange,
-                match,
-              });
-            }
             return match;
           })
         : null;
@@ -462,14 +437,6 @@ function parsePDFWithProfile(
               relX <= creditRange[1] &&
               PROFILE_CURRENCY_REGEX.test(textClean) &&
               !anchorRegex.test(textClean);
-            if (process.env.NODE_ENV === 'development') {
-              logger.info('Credit Candidate', {
-                text: textClean,
-                relX: relX.toFixed(3),
-                range: creditRange,
-                match,
-              });
-            }
             return match;
           })
         : null;
@@ -488,9 +455,6 @@ function parsePDFWithProfile(
     }
 
     if (!amountEl) {
-      if (process.env.NODE_ENV === 'development') {
-        logger.info('Failed: No amountEl');
-      }
       continue;
     }
 
@@ -537,7 +501,7 @@ function parsePDFWithProfile(
   return transactions;
 }
 
-function extractMetadataWithProfile(fullText: string, profile: BankProfileTyped) {
+function extractMetadataWithProfile(fullText: string, profile: BankProfileTyped, matcher: ProfileMatcher) {
   let accountNo: string | undefined;
   let openingBalance = 0;
   let closingBalance = 0;
@@ -545,7 +509,7 @@ function extractMetadataWithProfile(fullText: string, profile: BankProfileTyped)
   const meta = profile.config.rules.metadata;
 
   for (const rule of meta.accountNumber || []) {
-    const match = fullText.match(new RegExp(rule.regex, 'i'));
+    const match = matcher(rule.regex, 'i').exec(fullText);
     if (match && match[rule.captureGroup]) {
       accountNo = match[rule.captureGroup]!.trim().replace(/\s+/g, ' ');
       break;
@@ -553,7 +517,7 @@ function extractMetadataWithProfile(fullText: string, profile: BankProfileTyped)
   }
 
   for (const rule of meta.initialBalance || []) {
-    const match = fullText.match(new RegExp(rule.regex, 'i'));
+    const match = matcher(rule.regex, 'i').exec(fullText);
     if (match && match[rule.captureGroup]) {
       openingBalance = parseAmountWithProfileFormat(
         match[rule.captureGroup]!.trim(),
@@ -564,7 +528,7 @@ function extractMetadataWithProfile(fullText: string, profile: BankProfileTyped)
   }
 
   for (const rule of meta.finalBalance || []) {
-    const match = fullText.match(new RegExp(rule.regex, 'i'));
+    const match = matcher(rule.regex, 'i').exec(fullText);
     if (match && match[rule.captureGroup]) {
       closingBalance = parseAmountWithProfileFormat(
         match[rule.captureGroup]!.trim(),
@@ -587,17 +551,20 @@ interface ProfileParseResult {
   warnings: string[];
 }
 
-function runParseWithProfile(
+async function runParseWithProfile(
   linesOfElements: LineOfElements[],
   pageWidth: number,
   fullText: string,
   profile: BankProfileTyped,
-): ProfileParseResult {
+  signal?: AbortSignal,
+): Promise<ProfileParseResult> {
+  const matcher = await prepareProfileMatching(profile.config, linesOfElements, fullText, signal);
   const warnings: string[] = [];
-  const transactions = parsePDFWithProfile(linesOfElements, pageWidth, profile);
+  const transactions = parsePDFWithProfile(linesOfElements, pageWidth, profile, matcher);
   const { accountNo, openingBalance, closingBalance } = extractMetadataWithProfile(
     fullText,
     profile,
+    matcher,
   );
 
   const meta = profile.config.rules.metadata;
@@ -605,29 +572,16 @@ function runParseWithProfile(
   let finalMatch = false;
 
   for (const rule of meta.initialBalance || []) {
-    if (new RegExp(rule.regex, 'i').test(fullText)) {
+    if (matcher(rule.regex, 'i').test(fullText)) {
       initialMatch = true;
       break;
     }
   }
   for (const rule of meta.finalBalance || []) {
-    if (new RegExp(rule.regex, 'i').test(fullText)) {
+    if (matcher(rule.regex, 'i').test(fullText)) {
       finalMatch = true;
       break;
     }
-  }
-
-  if (process.env.NODE_ENV === 'development') {
-    logger.info('Run parse with profile', {
-      bankName: profile.bankName,
-      fullTextSample: fullText.slice(0, 500),
-      transactionCount: transactions.length,
-      accountNo,
-      openingBalance,
-      closingBalance,
-      initialMatch,
-      finalMatch,
-    });
   }
 
   if (!initialMatch || !finalMatch) {
@@ -783,14 +737,22 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
   let mathValid = false;
   let mismatch = 0;
   const warnings: string[] = [];
+  const suspiciousInstruction = containsStatementInstruction(fullText);
+  if (suspiciousInstruction) {
+    warnings.push('El extracto contiene texto que parece dar instrucciones a la IA; revisalo. El texto original se conserva.');
+    // Never log the statement, account numbers, file name, or matched text.
+    logger.warn('Potential instruction-like text detected in a bank statement');
+  }
   let accountHolder: string | undefined;
 
   try {
     // S1 (Wave 5): profiles are resolved for the importing company. Fingerprint
-    // matching sees the company's own profiles first plus the global seeds, and
-    // every learned profile is written company-scoped only.
+    // matching sees the company's own profiles first plus the global seeds.
+    // Learned profiles remain proposals until a separate human decision.
     const profileCompanyId = options?.companyId ?? null;
-    const activeProfiles = await getAllActiveProfiles(profileCompanyId);
+    const activeProfiles = options?.approvedProfile
+      ? [options.approvedProfile]
+      : await getAllActiveProfiles(profileCompanyId);
     // Sort: profiles that DON'T require review (official/verified) first
     const sorted = [...activeProfiles].sort((a, b) => {
       if (a.requiresReview === b.requiresReview) return 0;
@@ -799,15 +761,15 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
 
     const matchingProfiles: BankProfileTyped[] = [];
     for (const p of sorted) {
-      const anyMatch = p.fingerprints.some((fp) =>
-        fullText.toLowerCase().includes(fp.toLowerCase().trim()),
-      );
+      const anyMatch = options?.approvedProfile
+        ? p.isActive && !p.requiresReview
+        : p.fingerprints.some((fp) => fullText.toLowerCase().includes(fp.toLowerCase().trim()));
       if (anyMatch) matchingProfiles.push(p);
     }
 
     // Try each matching profile — first one that extracts transactions wins
     for (const p of matchingProfiles) {
-      const result = runParseWithProfile(linesOfElements, pageWidth, fullText, p);
+      const result = await runParseWithProfile(linesOfElements, pageWidth, fullText, p, options?.signal);
       if (result.transactions.length > 0) {
         matchedProfile = p;
         transactions = result.transactions;
@@ -822,7 +784,7 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
     }
 
     // If no profile extracted transactions, try LLM self-healing on the first matching one
-    if (!matchedProfile && matchingProfiles.length > 0) {
+    if (!options?.approvedProfile && !matchedProfile && matchingProfiles.length > 0) {
       try {
         const { createProfileFromPdf } = await import('./bank-profile-onboarding');
         const healedProfile = await createProfileFromPdf({
@@ -839,11 +801,12 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
         }, profileCompanyId);
 
         if (healedProfile) {
-          const parseResult = runParseWithProfile(
+          const parseResult = await runParseWithProfile(
             linesOfElements,
             pageWidth,
             fullText,
             healedProfile,
+            options?.signal,
           );
           if (parseResult.transactions.length > 0) {
             matchedProfile = healedProfile;
@@ -854,18 +817,16 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
             mathValid = parseResult.mathValid;
             mismatch = parseResult.mismatch;
             warnings.push(...parseResult.warnings);
-            if (parseResult.mathValid) {
-              await updateRequiresReviewStatus(healedProfile.bankId, false, profileCompanyId);
-            }
           }
         }
-      } catch {
-        // self-healing failed silently
+      } catch (error) {
+        if (error instanceof BankProfileRegexError) throw error;
+        // Preserve the existing handling of unrelated AI failures.
       }
     }
 
     // If still no profile found, try invisible onboarding (LLM from scratch)
-    if (!matchedProfile && matchingProfiles.length === 0) {
+    if (!options?.approvedProfile && !matchedProfile && matchingProfiles.length === 0) {
       try {
         const { createProfileFromPdf } = await import('./bank-profile-onboarding');
         const newProfile = await createProfileFromPdf({
@@ -882,7 +843,7 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
         }, profileCompanyId);
 
         if (newProfile) {
-          const parseResult = runParseWithProfile(linesOfElements, pageWidth, fullText, newProfile);
+          const parseResult = await runParseWithProfile(linesOfElements, pageWidth, fullText, newProfile, options?.signal);
           matchedProfile = newProfile;
           transactions = parseResult.transactions;
           accountNo = parseResult.accountNo;
@@ -891,18 +852,36 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
           mathValid = parseResult.mathValid;
           mismatch = parseResult.mismatch;
           warnings.push(...parseResult.warnings);
-          if (parseResult.mathValid) {
-            await updateRequiresReviewStatus(newProfile.bankId, false, profileCompanyId);
-          }
         }
       } catch (onboardErr) {
+        if (onboardErr instanceof BankProfileRegexError) throw onboardErr;
         warnings.push(
           `No se encontró un perfil bancario. El extracto requiere alineación manual — el sistema no pudo determinar el layout automáticamente.`,
         );
       }
     }
   } catch (err) {
+    // A failed safety boundary aborts this file, not a fallback or AI retry.
+    if (err instanceof BankProfileRegexError) throw err;
     logger.error('Error fetching active profiles', { error: err });
+  }
+
+  // An arithmetic match is not approval. Do not return importable movements
+  // from a learned or previously pending profile until the approval flow exists.
+  const requiresProfileApproval = matchedProfile?.requiresReview === true;
+  const profilePreview = requiresProfileApproval && matchedProfile ? {
+    profile: matchedProfile,
+    transactionCount: transactions.length,
+    openingBalance,
+    closingBalance,
+    inflows: transactions.reduce((sum, transaction) => sum + Math.max(transaction.amount, 0), 0),
+    outflows: transactions.reduce((sum, transaction) => sum + Math.max(-transaction.amount, 0), 0),
+    mathValid,
+    mismatch,
+  } : undefined;
+  if (requiresProfileApproval) {
+    transactions = [];
+    warnings.push('El formato del extracto requiere aprobación antes de importar movimientos.');
   }
 
   // Post-processing: reconstruct dates and warn on math mismatch
@@ -998,7 +977,7 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
   }
 
   // Create db audit log if mismatch is detected
-  if (!mathValid && options?.companyId && options?.userId) {
+  if (!requiresProfileApproval && !mathValid && options?.companyId && options?.userId) {
     try {
       await db.auditLog.create({
         data: {
@@ -1033,6 +1012,9 @@ export async function parsePDF(buffer: Buffer, options?: ParseOptions): Promise<
     accountHolder,
     mathValid,
     mismatch,
+    requiresProfileApproval,
+    suspiciousInstruction,
+    profilePreview,
     warnings,
   };
 }

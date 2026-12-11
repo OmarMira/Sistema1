@@ -96,29 +96,29 @@ export function ReconciliationTab({ companyId }: { companyId?: string }) {
             <div className="space-y-6">
               {/* Summary Cards */}
               <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-                <Card className="border-teal-200 dark:border-teal-800">
+                <Card className="border-primary/40">
                   <CardContent className="pt-4 pb-4">
                     <p className="text-xs text-muted-foreground">{t('reports.totalTransactions')}</p>
-                    <p className="text-2xl font-bold text-teal-600 dark:text-teal-400">{data.summary.totalTransactions}</p>
+                    <p className="text-2xl font-bold text-primary-text">{data.summary.totalTransactions}</p>
                   </CardContent>
                 </Card>
-                <Card className="border-emerald-200 dark:border-emerald-800">
+                <Card className="border-success/40">
                   <CardContent className="pt-4 pb-4">
                     <div className="flex items-center gap-1">
-                      <CheckCircle2 className="size-4 text-emerald-500" />
+                      <CheckCircle2 className="size-4 text-success-text" />
                       <p className="text-xs text-muted-foreground">{t('reports.reconciledCount')}</p>
                     </div>
-                    <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">{data.summary.reconciledCount}</p>
+                    <p className="text-2xl font-bold text-success-text">{data.summary.reconciledCount}</p>
                     <p className="text-xs text-muted-foreground">{formatCurrency(data.summary.reconciledTotal)}</p>
                   </CardContent>
                 </Card>
-                <Card className="border-amber-200 dark:border-amber-800">
+                <Card className="border-warning/40">
                   <CardContent className="pt-4 pb-4">
                     <div className="flex items-center gap-1">
-                      <AlertTriangle className="size-4 text-amber-500" />
+                      <AlertTriangle className="size-4 text-warning" />
                       <p className="text-xs text-muted-foreground">{t('reports.unreconciledCount')}</p>
                     </div>
-                    <p className="text-2xl font-bold text-amber-600 dark:text-amber-400">{data.summary.unreconciledCount}</p>
+                    <p className="text-2xl font-bold text-warning">{data.summary.unreconciledCount}</p>
                     <p className="text-xs text-muted-foreground">{formatCurrency(data.summary.unreconciledTotal)}</p>
                   </CardContent>
                 </Card>
@@ -133,7 +133,7 @@ export function ReconciliationTab({ companyId }: { companyId?: string }) {
               {/* Unreconciled Transactions */}
               <div>
                 <h3 className="text-sm font-semibold mb-3 flex items-center gap-2">
-                  <AlertTriangle className="size-4 text-amber-500" />
+                  <AlertTriangle className="size-4 text-warning" />
                   {t('reports.unreconciledCount')} ({data.unreconciledTransactions.length})
                 </h3>
                 {data.unreconciledTransactions.length > 0 ? (
@@ -153,13 +153,13 @@ export function ReconciliationTab({ companyId }: { companyId?: string }) {
                           <TableRow key={tx.id}>
                             <TableCell className="whitespace-nowrap">{formatDate(tx.date)}</TableCell>
                             <TableCell className="max-w-[250px] truncate">{tx.description}</TableCell>
-                            <TableCell className={`text-right font-mono ${tx.amount >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                            <TableCell className={`text-right font-mono ${tx.amount >= 0 ? 'text-success-text' : 'text-rose-600 dark:text-rose-400'}`}>
                               {formatCurrency(tx.amount)}
                             </TableCell>
                             <TableCell className="text-muted-foreground">{tx.reference || '—'}</TableCell>
                             <TableCell className="hidden md:table-cell text-muted-foreground">
                               {tx.glAccount ? (
-                                <span><span className="font-mono text-teal-600 dark:text-teal-400">{tx.glAccount.code}</span> — {tx.glAccount.name}</span>
+                                <span><span className="font-mono text-primary-text">{tx.glAccount.code}</span> — {tx.glAccount.name}</span>
                               ) : '—'}
                             </TableCell>
                           </TableRow>
@@ -169,7 +169,7 @@ export function ReconciliationTab({ companyId }: { companyId?: string }) {
                   </div>
                 ) : (
                   <p className="text-sm text-muted-foreground py-4 text-center">
-                    <CheckCircle2 className="inline size-4 text-emerald-500 mr-1" />
+                    <CheckCircle2 className="inline size-4 text-success-text mr-1" />
                     All transactions reconciled!
                   </p>
                 )}

@@ -305,28 +305,47 @@ describe('runRuleEngineV2', () => {
       expect(callArg.context.availableRules[0].action.glAccountId).toBe('debit-1')
     })
 
-    it('falls back to creditGlAccountId when both glAccountId and debitGlAccountId are null', async () => {
+    it('resolves creditGlAccountId for credit movements when glAccountId and debitGlAccountId are null', async () => {
       mockEvaluateRulesWithAiFallback.mockResolvedValueOnce({
         execution: { output: { candidates: [], decision: makeEngineDecision({ result: 'no_match' }) } },
         aiProposal: null,
       })
 
-      await runRuleEngineV2(makeTxn(), [makeRule({ glAccountId: null, debitGlAccountId: null, creditGlAccountId: 'credit-1' })], defaultEntityResolution, 'company-1')
+      await runRuleEngineV2(makeTxn({ amount: 500 }), [makeRule({ glAccountId: null, debitGlAccountId: null, creditGlAccountId: 'credit-1' })], defaultEntityResolution, 'company-1')
 
-      const callArg = mockEvaluateRulesWithAiFallback.mock.calls[0][0] as { context: { availableRules: Array<{ action: { glAccountId: string } }> } }
+      const callArg = mockEvaluateRulesWithAiFallback.mock.calls[0][0] as { context: { availableRules: Array<{ action: { glAccountId: string | undefined } }> } }
       expect(callArg.context.availableRules[0].action.glAccountId).toBe('credit-1')
+
+      // Debit movement with an incomplete bifurcated rule (missing debitGlAccountId) must NOT fall back to creditGlAccountId
+      mockEvaluateRulesWithAiFallback.mockResolvedValueOnce({
+        execution: { output: { candidates: [], decision: makeEngineDecision({ result: 'no_match' }) } },
+        aiProposal: null,
+      })
+      await runRuleEngineV2(makeTxn({ amount: -500 }), [makeRule({ glAccountId: null, debitGlAccountId: null, creditGlAccountId: 'credit-1' })], defaultEntityResolution, 'company-1')
+      const debitCallArg = mockEvaluateRulesWithAiFallback.mock.calls[1][0] as { context: { availableRules: Array<{ action: { glAccountId: string | undefined } }> } }
+      expect(debitCallArg.context.availableRules[0].action.glAccountId).toBeUndefined()
     })
 
-    it('prioritizes glAccountId over debitGlAccountId and creditGlAccountId', async () => {
+    it('resolves debitGlAccountId for debit and creditGlAccountId for credit even when legacy glAccountId is present', async () => {
       mockEvaluateRulesWithAiFallback.mockResolvedValueOnce({
         execution: { output: { candidates: [], decision: makeEngineDecision({ result: 'no_match' }) } },
         aiProposal: null,
       })
 
-      await runRuleEngineV2(makeTxn(), [makeRule({ glAccountId: 'gl-1', debitGlAccountId: 'debit-1', creditGlAccountId: 'credit-1' })], defaultEntityResolution, 'company-1')
+      await runRuleEngineV2(makeTxn({ amount: -500 }), [makeRule({ glAccountId: 'gl-1', debitGlAccountId: 'debit-1', creditGlAccountId: 'credit-1' })], defaultEntityResolution, 'company-1')
 
-      const callArg = mockEvaluateRulesWithAiFallback.mock.calls[0][0] as { context: { availableRules: Array<{ action: { glAccountId: string } }> } }
-      expect(callArg.context.availableRules[0].action.glAccountId).toBe('gl-1')
+      const debitCallArg = mockEvaluateRulesWithAiFallback.mock.calls[0][0] as { context: { availableRules: Array<{ action: { glAccountId: string } }> } }
+      expect(debitCallArg.context.availableRules[0].action.glAccountId).toBe('debit-1')
+
+      mockEvaluateRulesWithAiFallback.mockResolvedValueOnce({
+        execution: { output: { candidates: [], decision: makeEngineDecision({ result: 'no_match' }) } },
+        aiProposal: null,
+      })
+
+      await runRuleEngineV2(makeTxn({ amount: 500 }), [makeRule({ glAccountId: 'gl-1', debitGlAccountId: 'debit-1', creditGlAccountId: 'credit-1' })], defaultEntityResolution, 'company-1')
+
+      const creditCallArg = mockEvaluateRulesWithAiFallback.mock.calls[1][0] as { context: { availableRules: Array<{ action: { glAccountId: string } }> } }
+      expect(creditCallArg.context.availableRules[0].action.glAccountId).toBe('credit-1')
     })
 
     it('sets glAccountId to undefined when all gl account fields are null', async () => {

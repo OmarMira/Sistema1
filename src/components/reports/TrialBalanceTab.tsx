@@ -102,7 +102,7 @@ export function TrialBalanceTab({ companyId }: { companyId?: string }) {
                 <TableBody>
                   {data.accounts.map((acc) => (
                     <TableRow key={acc.code}>
-                      <TableCell className="font-mono text-teal-600 dark:text-teal-400">{acc.code}</TableCell>
+                      <TableCell className="font-mono text-primary-text">{acc.code}</TableCell>
                       <TableCell className="font-medium">{acc.name}</TableCell>
                       <TableCell>
                         <Badge variant="secondary" className={accountTypeColor(acc.accountType)}>
@@ -111,14 +111,14 @@ export function TrialBalanceTab({ companyId }: { companyId?: string }) {
                       </TableCell>
                       <TableCell className="text-right font-mono">{acc.debit > 0 ? formatCurrency(acc.debit) : '—'}</TableCell>
                       <TableCell className="text-right font-mono">{acc.credit > 0 ? formatCurrency(acc.credit) : '—'}</TableCell>
-                      <TableCell className={`text-right font-mono font-semibold ${acc.balance >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                      <TableCell className={`text-right font-mono font-semibold ${acc.balance >= 0 ? 'text-success-text' : 'text-rose-600 dark:text-rose-400'}`}>
                         {formatCurrency(acc.balance)}
                       </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
                 <TableFooter>
-                  <TableRow className="bg-teal-50/50 dark:bg-teal-950/20">
+                  <TableRow className="bg-primary/15">
                     <TableCell colSpan={3} className="font-bold">{t('common.total')}</TableCell>
                     <TableCell className="text-right font-mono font-bold">{formatCurrency(data.totalDebits)}</TableCell>
                     <TableCell className="text-right font-mono font-bold">{formatCurrency(data.totalCredits)}</TableCell>

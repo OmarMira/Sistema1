@@ -1,9 +1,14 @@
-// KE-EVOL-001 — PATCH /api/transactions/[id] Integration Tests (T13–T15)
-// T13: accounting failure → NO observation, NO conflict detection, request fails
-// T14: accounting success + divergence → observation recorded BEFORE detection,
-//      conflict detection RECORDED and REALLY persisted, accounting response 200
-// T15: accounting success + detection ERROR → logger.warn stage=conflict_detection,
-//      accounting response still 200, ERROR never converted into NO_CONFLICT
+// KE-EVOL-001 — PATCH /api/transactions/[id] Integration Tests (T15–T18, DET-ERR)
+// T15: accounting failure → NO observation, NO conflict detection, request fails
+// T16/T17/T18/DET-ERR (BR-04 part 3 — implicit learning separation): the
+// boundary passes `learnTreatment: false`, so `isTreatmentLearningAuthorized`
+// denies and `executeKnowledgeEnginePhase` returns before learn / promote /
+// observation / detection / degradation. These keep their original accounting
+// scenarios and now pin the gate: the accounting correction still applies and
+// NOTHING in the Knowledge Engine runs, so no divergence, promotion failure,
+// degradation failure or detection error can occur through this boundary.
+// The KE domain sequence itself is covered where it remains reachable
+// (tests/memory/*, tests/portable-recovery-postgres/br04-*.pg.test.ts).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -183,11 +188,7 @@ import {
   getPendingConflicts,
   evolveClassificationConfidence,
   degradeKnowledgeOnConflict,
-  recordStructuralCandidate,
-  authorizeStructuralCandidate,
-  discoverStructuralCandidateForGroup,
 } from '@/memory/classification-knowledge';
-import type { StructuralGroupKey } from '@/memory/classification-knowledge';
 import { resolveEntity } from '@/memory/entity-resolution';
 
 const COMPANY = 'company-a';
@@ -200,35 +201,23 @@ function makeAdapter() {
 }
 
 /**
- * Seed an authorized structural pattern whose shape is
- * [stable 'abc', variable, stable 'entity-1'] → GL-A
- * using the REAL observation/discovery/authorization pipeline
- * against the mocked db, so every id is real.
+ * Assert the boundary skipped the whole post-commit Knowledge Engine phase with
+ * its exact stage, and that no KE stage was invoked at all.
  */
-async function seedAuthorizedPattern(): Promise<void> {
-  const adapter = makeAdapter();
-
-  for (let i = 1; i <= 2; i++) {
-    const obs = await recordClassificationObservation(adapter, COMPANY, {
-      entityId: ENTITY,
-      originalDescription: `ABC ${i * 111} ${ENTITY}`,
-      glAccountId: 'gl-a',
-      direction: 'any',
-      source: 'user_correction',
-      transactionId: `tx-seed-${i}`,
-    });
-    if (!obs.ok) throw new Error('seed observation failed');
-  }
-
-  const groupKey: StructuralGroupKey = { companyId: COMPANY, entityId: ENTITY, glAccountId: 'gl-a', direction: 'any' };
-  const disc = await discoverStructuralCandidateForGroup(adapter, groupKey);
-  if (disc.kind !== 'candidate') throw new Error(`seed discovery failed: ${disc.reason}`);
-  const rec = await recordStructuralCandidate(adapter, disc.candidate);
-  if (!rec.ok) throw new Error('seed candidate failed');
-  const auth = await authorizeStructuralCandidate(adapter, COMPANY, rec.candidateId, 'admin');
-  if (auth.status !== 'AUTHORIZED' && auth.status !== 'ALREADY_AUTHORIZED') {
-    throw new Error(`seed authorize failed: ${auth.status}`);
-  }
+function expectKnowledgeEngineSkipped(): void {
+  expect(learnEntityTreatment).not.toHaveBeenCalled();
+  expect(evolveClassificationConfidence).not.toHaveBeenCalled();
+  expect(recordClassificationObservation).not.toHaveBeenCalled();
+  expect(detectConflictingPattern).not.toHaveBeenCalled();
+  expect(degradeKnowledgeOnConflict).not.toHaveBeenCalled();
+  expect(logger.info).toHaveBeenCalledWith(
+    '[KE] Post-commit learning skipped — no server-validated treatment-learning authorization',
+    expect.objectContaining({
+      transactionId: TX_ID,
+      companyId: COMPANY,
+      stage: 'treatment_learning_authorization',
+    }),
+  );
 }
 
 // ─── PATCH harness ────────────────────────────────────────────────
@@ -285,25 +274,10 @@ describe('KE-EVOL-001 — PATCH /api/transactions/[id] conflict integration', ()
     expect(db.store.size).toBe(0);
   });
 
-  // T16: accounting success + divergence → ORDER learn → promote →
-  // observation → detect → degrade; conflict RECORDED, REAL degradation, 200
-  it('T16: success → learn → promote → observation → detect → degrade (order) → conflict persisted → 200', async () => {
-    await seedAuthorizedPattern();
-
-    // Seeding also ran through the call-through spies —reset counters so the
-    // PATCH-specific calls are what we assert on.
-    (learnEntityTreatment as ReturnType<typeof vi.fn>).mockClear();
-    (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockClear();
-    (recordClassificationObservation as ReturnType<typeof vi.fn>).mockClear();
-    (detectConflictingPattern as ReturnType<typeof vi.fn>).mockClear();
-    (degradeKnowledgeOnConflict as ReturnType<typeof vi.fn>).mockClear();
-
-    const learnMock = learnEntityTreatment as ReturnType<typeof vi.fn>;
-    const promoteMock = evolveClassificationConfidence as ReturnType<typeof vi.fn>;
-    const recordMock = recordClassificationObservation as ReturnType<typeof vi.fn>;
-    const detectMock = detectConflictingPattern as ReturnType<typeof vi.fn>;
-    const degradeMock = degradeKnowledgeOnConflict as ReturnType<typeof vi.fn>;
-
+  // T16: accounting success → the KE phase never starts; the correction is
+  // applied and NO knowledge stage runs (no learn, promote, observation,
+  // detection, degradation).
+  it('T16: success → learn/promote/observation/detect/degrade never run; conflict untouched; 200', async () => {
     const { PATCH } = await import('@/app/api/transactions/[id]/route');
 
     const res = await PATCH(makeRequest(), patchContext());
@@ -312,55 +286,18 @@ describe('KE-EVOL-001 — PATCH /api/transactions/[id] conflict integration', ()
     const body = await res.json();
     expect(body.transaction.glaccountId ?? body.transaction.glAccountId).toBe('gl-b');
 
-    // Each stage ran exactly once
-    expect(learnMock).toHaveBeenCalledTimes(1);
-    expect(promoteMock).toHaveBeenCalledTimes(1);
-    expect(recordMock).toHaveBeenCalledTimes(1);
-    expect(detectMock).toHaveBeenCalledTimes(1);
-    expect(degradeMock).toHaveBeenCalledTimes(1);
+    expectKnowledgeEngineSkipped();
 
-    // ORDER: learn < promote < observation < detect < degrade
-    const order = [
-      learnMock.mock.invocationCallOrder[0],
-      promoteMock.mock.invocationCallOrder[0],
-      recordMock.mock.invocationCallOrder[0],
-      detectMock.mock.invocationCallOrder[0],
-      degradeMock.mock.invocationCallOrder[0],
-    ];
-    expect(order[0]).toBeLessThan(order[1]);
-    expect(order[1]).toBeLessThan(order[2]);
-    expect(order[2]).toBeLessThan(order[3]);
-    expect(order[3]).toBeLessThan(order[4]);
-
-    // Promotion arguments: human_confirmation → certain on the learned item
-    // (the call-through learn spy returns a Promise, so the linked id is
-    // verified against the real store item created by the PATCH)
-    expect(promoteMock.mock.calls[0][0]).toBeTruthy(); // adapter
-    const learnedItem = Array.from(db.store.values()).find((i) => i.type === 'classification');
-    expect(learnedItem).toBeTruthy();
-    expect(promoteMock.mock.calls[0][2]).toBe(learnedItem!.id);
-    expect(promoteMock.mock.calls[0][3]).toBe('certain');
-    expect(promoteMock.mock.calls[0][4]).toBe('human_confirmation');
-
-    // REAL persistence: conflict readable through the read contract
+    // The order the removed phase used to prove cannot be observed because no
+    // stage ran: the read contract shows no persisted conflict either.
     const conflicts = await getPendingConflicts(makeAdapter(), COMPANY, ENTITY);
-    expect(conflicts.status).toBe('FOUND');
-    if (conflicts.status !== 'FOUND') return;
-    expect(conflicts.conflicts.length).toBe(1);
-    expect(conflicts.conflicts[0].content.kind).toBe('OBSERVATION_VS_AUTHORIZED');
-    expect(conflicts.conflicts[0].content.conflictingGlAccountId).toBe('gl-b');
+    expect(conflicts.status).toBe('EMPTY');
+    expect(db.store.size).toBe(0);
   });
 
-  // T17: accounting success + promotion ERROR → secondary, logged, response 200
-  it('T17: success + promotion ERROR → logger.warn stage=confidence_promotion; response 200', async () => {
-    await seedAuthorizedPattern();
-
-    (learnEntityTreatment as ReturnType<typeof vi.fn>).mockClear();
-    (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockClear();
-    (recordClassificationObservation as ReturnType<typeof vi.fn>).mockClear();
-    (detectConflictingPattern as ReturnType<typeof vi.fn>).mockClear();
-    (degradeKnowledgeOnConflict as ReturnType<typeof vi.fn>).mockClear();
-
+  // T17: a promotion failure is unreachable — promotion never runs and no
+  // confidence-stage warning can be emitted.
+  it('T17: no promotion runs → no stage=confidence_promotion warn; response 200', async () => {
     (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'ERROR',
       error: 'PROMOTION_DOWN_FORCED',
@@ -374,36 +311,13 @@ describe('KE-EVOL-001 — PATCH /api/transactions/[id] conflict integration', ()
     const body = await res.json();
     expect(body.transaction.glaccountId ?? body.transaction.glAccountId).toBe('gl-b');
 
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Confidence promotion failed — accounting correction stands'),
-      expect.objectContaining({
-        stage: 'confidence_promotion',
-        error: 'PROMOTION_DOWN_FORCED',
-        companyId: COMPANY,
-        entityId: ENTITY,
-        transactionId: TX_ID,
-      }),
-    );
-
-    // The pipeline continued: observation + conflict detection still ran.
-    // Detection was NOT the forced error source: it ran REAL (call-through)
-    // and persisted a conflict — readable through the read contract.
-    expect(recordClassificationObservation).toHaveBeenCalledTimes(1);
-    expect(detectConflictingPattern).toHaveBeenCalledTimes(1);
-    const conflicts = await getPendingConflicts(makeAdapter(), COMPANY, ENTITY);
-    expect(conflicts.status).toBe('FOUND');
+    expectKnowledgeEngineSkipped();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 
-  // T18: accounting success + degradation ERROR → secondary, logged, response 200
-  it('T18: success + degradation ERROR → logger.warn stage=confidence_degradation; response 200', async () => {
-    await seedAuthorizedPattern();
-
-    (learnEntityTreatment as ReturnType<typeof vi.fn>).mockClear();
-    (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockClear();
-    (recordClassificationObservation as ReturnType<typeof vi.fn>).mockClear();
-    (detectConflictingPattern as ReturnType<typeof vi.fn>).mockClear();
-    (degradeKnowledgeOnConflict as ReturnType<typeof vi.fn>).mockClear();
-
+  // T18: a degradation failure is unreachable — no conflict can be persisted
+  // through this boundary, so nothing is ever degraded.
+  it('T18: no degradation runs → no stage=confidence_degradation warn, no conflict; response 200', async () => {
     (degradeKnowledgeOnConflict as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'ERROR',
       error: 'DEGRADE_DOWN_FORCED',
@@ -417,30 +331,16 @@ describe('KE-EVOL-001 — PATCH /api/transactions/[id] conflict integration', ()
     const body = await res.json();
     expect(body.transaction.glaccountId ?? body.transaction.glAccountId).toBe('gl-b');
 
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Confidence degradation failed — accounting correction stands'),
-      expect.objectContaining({
-        stage: 'confidence_degradation',
-        error: 'DEGRADE_DOWN_FORCED',
-        companyId: COMPANY,
-        entityId: ENTITY,
-        transactionId: TX_ID,
-      }),
-    );
+    expectKnowledgeEngineSkipped();
+    expect(logger.warn).not.toHaveBeenCalled();
 
-    // The conflict REALLY existed before degradation was attempted:
-    // real detection (call-through) persisted it — degradation failed AFTER.
     const conflicts = await getPendingConflicts(makeAdapter(), COMPANY, ENTITY);
-    expect(conflicts.status).toBe('FOUND');
-    if (conflicts.status !== 'FOUND') return;
-    expect(conflicts.conflicts.length).toBe(1);
-    expect(conflicts.conflicts[0].content.kind).toBe('OBSERVATION_VS_AUTHORIZED');
+    expect(conflicts.status).toBe('EMPTY');
   });
 
-  // DET-ERR: detection ERROR keeps prior behavior (EVOL-001 contract intact)
-  it('DET-ERR: success + detection ERROR → logger.warn stage=conflict_detection; response 200', async () => {
-    await seedAuthorizedPattern();
-
+  // DET-ERR: a detection error is unreachable — detection never runs, so an
+  // ERROR can never be converted into (or hidden as) a NO_CONFLICT result.
+  it('DET-ERR: no detection runs → no stage=conflict_detection warn, no conflict, no degrade', async () => {
     (detectConflictingPattern as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'ERROR',
       error: 'ADAPTER_DOWN_FORCED',
@@ -452,20 +352,10 @@ describe('KE-EVOL-001 — PATCH /api/transactions/[id] conflict integration', ()
 
     expect(res.status).toBe(200);
 
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Conflict detection failed — observation stands'),
-      expect.objectContaining({
-        stage: 'conflict_detection',
-        error: 'ADAPTER_DOWN_FORCED',
-        companyId: COMPANY,
-        entityId: ENTITY,
-        transactionId: TX_ID,
-      }),
-    );
+    expectKnowledgeEngineSkipped();
+    expect(logger.warn).not.toHaveBeenCalled();
 
-    // No conflict persisted and no degradation was asked for
     const conflicts = await getPendingConflicts(makeAdapter(), COMPANY, ENTITY);
     expect(conflicts.status).toBe('EMPTY');
-    expect(degradeKnowledgeOnConflict as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
   });
 });

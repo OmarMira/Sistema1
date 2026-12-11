@@ -173,13 +173,15 @@ export async function resolveKnowledgeSuggestion(
     throw new Error(`KE entity resolution error: ${entityResolution.reason}`);
   }
 
-  if (entityResolution.status === 'UNKNOWN') {
+  // Similarity is evidence for human identity review, not authority to read
+  // another entity's accounting treatment. Only a confirmed identity proceeds.
+  if (entityResolution.status !== 'KNOWN') {
     return resolution;
   }
 
   // Step 2: Treatment Lookup
   const keAdapter = createAdapter(prismaClient, (fn) => prismaClient.$transaction(fn));
-  const treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId);
+  const treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId, _direction ?? undefined);
 
   if (treatment.status === 'ERROR') {
     throw new Error(`KE treatment lookup error: ${treatment.reason}`);

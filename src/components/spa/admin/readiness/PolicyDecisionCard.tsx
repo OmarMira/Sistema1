@@ -33,7 +33,7 @@ const ACTION_COLORS: Record<string, 'default' | 'secondary' | 'destructive' | 'o
 function ActionIcon({ action }: { action: string }) {
   switch (action) {
     case 'ALLOW':
-      return <ShieldCheck className="size-4 text-green-600 dark:text-green-400" />;
+      return <ShieldCheck className="size-4 text-success-text" />;
     case 'WARN':
       return <ShieldAlert className="size-4 text-yellow-600 dark:text-yellow-400" />;
     case 'CONFIRM':
@@ -47,7 +47,7 @@ function ActionIcon({ action }: { action: string }) {
 
 function MatchedIcon({ matched }: { matched: boolean }) {
   if (matched) {
-    return <CheckCircle className="size-4 text-green-600 dark:text-green-400" />;
+    return <CheckCircle className="size-4 text-success-text" />;
   }
   return <Minus className="size-4 text-muted-foreground" />;
 }

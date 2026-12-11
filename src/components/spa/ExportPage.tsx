@@ -77,7 +77,7 @@ const exportOptions: ExportOption[] = [
     hasDateRange: false,
     hasAsOfDate: true,
     hasBankAccount: false,
-    color: 'text-teal-600 dark:text-teal-400',
+    color: 'text-primary-text',
   },
   {
     key: 'general_ledger',
@@ -87,7 +87,7 @@ const exportOptions: ExportOption[] = [
     hasDateRange: true,
     hasAsOfDate: false,
     hasBankAccount: false,
-    color: 'text-emerald-600 dark:text-emerald-400',
+    color: 'text-success-text',
   },
   {
     key: 'transactions',
@@ -97,7 +97,7 @@ const exportOptions: ExportOption[] = [
     hasDateRange: true,
     hasAsOfDate: false,
     hasBankAccount: false,
-    color: 'text-amber-600 dark:text-amber-400',
+    color: 'text-warning',
   },
   {
     key: 'reconciliation',
@@ -267,7 +267,7 @@ export function ExportPage() {
                       onClick={() => setFormats((prev) => ({ ...prev, [opt.key]: 'csv' }))}
                       className={`px-3 py-1.5 text-xs font-medium transition-colors rounded-l-md ${
                         formats[opt.key] === 'csv'
-                          ? 'bg-teal-600 text-white dark:bg-teal-500'
+                          ? 'bg-primary text-white'
                           : 'text-muted-foreground hover:bg-muted'
                       }`}
                     >
@@ -277,7 +277,7 @@ export function ExportPage() {
                       onClick={() => setFormats((prev) => ({ ...prev, [opt.key]: 'pdf' }))}
                       className={`px-3 py-1.5 text-xs font-medium transition-colors rounded-r-md ${
                         formats[opt.key] === 'pdf'
-                          ? 'bg-teal-600 text-white dark:bg-teal-500'
+                          ? 'bg-primary text-white'
                           : 'text-muted-foreground hover:bg-muted'
                       }`}
                     >
@@ -399,7 +399,7 @@ export function ExportPage() {
                     className="flex items-center justify-between rounded-md border px-3 py-2"
                   >
                     <div className="flex items-center gap-3">
-                      <CheckCircle2 className="size-4 text-emerald-500" />
+                      <CheckCircle2 className="size-4 text-success-text" />
                       <div>
                         <p className="text-sm font-medium">
                           {exportOptions.find((o) => o.key === exp.type)

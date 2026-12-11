@@ -152,7 +152,7 @@ export function LinkJournalModal({
               </p>
             </div>
             <p
-              className={`font-mono font-bold text-base ${bankTransaction.amount >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}
+              className={`font-mono font-bold text-base ${bankTransaction.amount >= 0 ? 'text-success-text' : 'text-rose-600'}`}
             >
               {formatCurrency(bankTransaction.amount)}
             </p>
@@ -239,7 +239,7 @@ export function LinkJournalModal({
                               >
                                 <div className="space-y-0.5">
                                   <p className="text-sm font-semibold flex items-center gap-1.5">
-                                    <span className="font-mono text-xs text-teal-600 dark:text-teal-400 bg-teal-500/10 px-1.5 py-0.5 rounded">
+                                    <span className="font-mono text-xs text-primary-text bg-primary/15 px-1.5 py-0.5 rounded">
                                       {line.glAccount.code}
                                     </span>
                                     {line.glAccount.name}

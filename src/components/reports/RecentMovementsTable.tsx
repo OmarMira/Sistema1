@@ -64,7 +64,7 @@ export function RecentMovementsTable({ data, loading }: RecentMovementsTableProp
                   <TableRow key={`${mv.id}-${mv.account}`}>
                     <TableCell className="whitespace-nowrap">{formatDate(mv.date)}</TableCell>
                     <TableCell className="max-w-[200px] truncate">{mv.description}</TableCell>
-                    <TableCell className="hidden md:table-cell font-mono text-teal-600 dark:text-teal-400 text-xs">
+                    <TableCell className="hidden md:table-cell font-mono text-primary-text text-xs">
                       {mv.account}
                     </TableCell>
                     <TableCell className="text-right font-mono">

@@ -184,68 +184,69 @@ describe('Block 5 — PDF format learning loop', () => {
     await dropCompanies();
   });
 
-  it('learns once, persists the profile, and reuses it on the second import without relearning', async () => {
+  it('learns per import and proposes a review-required profile without persisting it', async () => {
     const pdfBuffer = readFileSync(join(FIXTURE_DIR, FIXTURE_NAME));
 
-    // ── Initial state: provably no usable format knowledge ──────────────────
+    // Initial state: provably no usable format knowledge.
     const initialProfiles = await db.bankProfile.findMany({ where: { isActive: true } });
     expect(initialProfiles).toHaveLength(0);
     expect(llmCreate).toHaveBeenCalledTimes(0);
 
-    // ── First occurrence ────────────────────────────────────────────────────
+    // First occurrence.
     const first = await parsePDF(pdfBuffer, { fileName: FIXTURE_NAME, companyId });
 
     expect(llmCreate).toHaveBeenCalledTimes(1);
 
-    const firstProfiles = await db.bankProfile.findMany({ where: { isActive: true } });
-    expect(firstProfiles).toHaveLength(1);
+    // Inference cannot create or overwrite a stored profile: the answer is a
+    // transient proposal and approval is a separate action
+    // (src/lib/bank-profile-onboarding.ts:396-401; buildTransientProfile at
+    // :35-54 sets isActive:false + requiresReview:true).
+    const storedAfterFirst = await db.bankProfile.findMany({ where: { isActive: true } });
+    expect(storedAfterFirst).toHaveLength(0);
 
-    const learned = firstProfiles[0];
-    expect(learned.bankId).toMatch(/^auto-[0-9a-f]{12}$/);
-    expect(learned.bankName).toBe('Bank of America');
-    expect(learned.isActive).toBe(true);
-    expect(learned.fingerprints).toBe(JSON.stringify(EXPECTED_FINGERPRINTS));
+    // A learned format is withheld from import until a human approves it.
+    expect(first.requiresProfileApproval).toBe(true);
+    const preview = first.profilePreview;
+    expect(preview).toBeDefined();
 
-    const learnedConfig = BankProfileConfigSchema.parse(JSON.parse(learned.config));
+    const proposal = preview!.profile;
+    expect(proposal.isActive).toBe(false);
+    expect(proposal.requiresReview).toBe(true);
+    expect(proposal.id).toBe(`transient-${proposal.bankId}`);
+    expect(proposal.bankId).toMatch(/^auto-[0-9a-f]{12}$/);
+    expect(proposal.bankName).toBe('Bank of America');
+    expect(proposal.fingerprints).toEqual(EXPECTED_FINGERPRINTS);
+
+    // The proposal carries exactly the validated learning output.
+    const learnedConfig = BankProfileConfigSchema.parse(proposal.config);
     expect(learnedConfig.layoutType).toBe('SINGLE_AMOUNT_COLUMN');
     expect(learnedConfig.rules.anchor.regex).toBe('^\\d{2}/\\d{2}/\\d{2}$');
     expect(learnedConfig.rules.anchor.columnRange).toEqual([0.0, 0.18]);
     expect(learnedConfig.rules.columns.date).toEqual([0.0, 0.18]);
-    expect(learnedConfig.rules.columns.description).toEqual([0.12, 0.80]);
+    expect(learnedConfig.rules.columns.description).toEqual([0.12, 0.8]);
     expect(learnedConfig.rules.columns.amount).toEqual([0.8, 1.0]);
     expect(learnedConfig.numberFormat.negativePosition).toBe('PREFIX');
     expect(learnedConfig.numberFormat.decimalSeparator).toBe('.');
 
-    expect(first.transactions.length).toBeGreaterThan(0);
-    expect(first.mathValid).toBe(true);
-
-    // Factual observation only — no behavioural requirement is imposed here.
-    expect(typeof learned.requiresReview).toBe('boolean');
-    // The onboarding failure warning is only pushed when the L862 block throws,
-    // which is also the only path that would leave requiresReview untouched
-    // after a successful math reconciliation.
-    expect(first.warnings.join(' ')).not.toContain(
-      'No se encontr\u00f3 un perfil bancario',
+    // The learned layout really parsed the fixture — only its release into
+    // importable movements is withheld pending approval.
+    expect(preview!.transactionCount).toBeGreaterThan(0);
+    expect(preview!.mathValid).toBe(true);
+    expect(first.transactions).toHaveLength(0);
+    expect(first.warnings.join(' ')).toContain(
+      'requiere aprobación antes de importar movimientos',
     );
 
-    const firstProfileId = learned.id;
-    const persistedRequiresReview = learned.requiresReview;
-
-    // ── Second occurrence: same equivalent statement, no manual insertion ───
+    // Second occurrence: nothing was stored, so the learning boundary is
+    // reached again — the loop closes on an explicit approval, not inference.
     const second = await parsePDF(pdfBuffer, { fileName: FIXTURE_NAME, companyId });
 
-    // Load-bearing property: the learning boundary was not reached again.
-    expect(llmCreate).toHaveBeenCalledTimes(1);
+    expect(llmCreate).toHaveBeenCalledTimes(2);
+    expect(await db.bankProfile.findMany({ where: { isActive: true } })).toHaveLength(0);
 
-    const secondProfiles = await db.bankProfile.findMany({ where: { isActive: true } });
-    expect(secondProfiles).toHaveLength(1);
-    expect(secondProfiles[0].id).toBe(firstProfileId);
-
-    expect(second.transactions.length).toBeGreaterThan(0);
-    expect(second.mathValid).toBe(true);
-
-    // Evidence carrier for the report (never used as a normative requirement).
-    expect(persistedRequiresReview).toBe(secondProfiles[0].requiresReview);
-    expect(firstProfileId).toBe(secondProfiles[0].id);
+    expect(second.requiresProfileApproval).toBe(true);
+    expect(second.transactions).toHaveLength(0);
+    // Same fingerprints → same deterministic proposal identity, still unstored.
+    expect(second.profilePreview!.profile.bankId).toBe(proposal.bankId);
   });
 });

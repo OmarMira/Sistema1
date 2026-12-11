@@ -125,6 +125,13 @@ export class MemoryRepository {
   // ─── C2 — Exact Content ────────────────────────────────────────
 
   /** C2 — Find by exact content within a company */
+  async findByExactContentByType(companyId: string, type: string, content: string) {
+    return this.prisma.memoryItem.findFirst({
+      where: { companyId, type, content, status: 'active' },
+      orderBy: { id: 'asc' },
+    });
+  }
+
   async findByExactContent(companyId: string, content: string) {
     return this.prisma.memoryItem.findFirst({
       where: { companyId, content, status: 'active' },

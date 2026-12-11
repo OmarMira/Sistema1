@@ -27,8 +27,10 @@ describe('StatCard — real deltas only', () => {
   });
 
   it('colors the delta by polarity: increase good vs increase bad', () => {
+    // DashboardPageBlocks.tsx:64-65 — `isGood ? 'text-success-text' : 'text-rose-600'`
+    // (the design-token sweep replaced the literal `text-emerald-600`).
     const { rerender } = renderCard({ delta: -5, deltaUpIsGood: false });
-    expect(screen.getByText('-5%').className).toContain('text-emerald-600');
+    expect(screen.getByText('-5%').className).toContain('text-success-text');
 
     rerender(
       <StatCard

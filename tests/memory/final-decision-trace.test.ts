@@ -99,8 +99,12 @@ describe('GAP8-2E final decision source trace', () => {
         }),
         confidence: 'certain',
         status: 'active',
-        sourceAuthor: 'test',
-        sourceName: 'test',
+        // Import only grants KE authority to an ACCREDITED certain human
+        // treatment: confidence 'certain' + non-system sourceAuthor +
+        // sourceName 'correction' + content.source 'user_correction'
+        // (isAccreditedLegacyClassificationItem).
+        sourceAuthor: 'user',
+        sourceName: 'correction',
       },
     });
 

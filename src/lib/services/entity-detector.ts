@@ -56,6 +56,8 @@ export interface EntityCandidate {
     debitPct: number;
   };
   sampleDescriptions: string[];
+  /** Exact transaction IDs belonging to this cluster (populated only on demand). */
+  matchedTransactionIds?: string[];
   totalAmount?: number;
   hasContext?: boolean;
   contextRole?: string;
@@ -85,7 +87,10 @@ const DEFAULT_ENTITY_DETECTION_CONFIG: EntityDetectionConfig = {
   sanitization: {
     stripPatterns: [
       { name: 'remove_zelle_memos', regex: '\\bfor\\b.*', replacement: '', flags: 'gi' },
-      { name: 'remove_conf_ref_ids', regex: '(Conf#|Ref#|ID:|ID: Indn:|TRX)\\s*\\S*|\\b\\d{10,}\\b|\\$[\\d,]+\\.\\d{2}|\\b(?:[A-Za-z]+\\d+[A-Za-z0-9]*|\\d+[A-Za-z]+[A-Za-z0-9]*)\\b', replacement: '', flags: 'gi' },
+      // S7: solo marcadores de referencia reales, corridas de 10+ dígitos y montos; los
+      // tokens alfanuméricos mixtos (TIENDA99, FARMACIA24) se conservan porque pueden
+      // ser la identidad de la entidad, no un id de referencia.
+      { name: 'remove_conf_ref_ids', regex: '(Conf#|Ref#|ID:|ID: Indn:|TRX)\\s*\\S*|\\b\\d{10,}\\b|\\$[\\d,]+\\.\\d{2}', replacement: '', flags: 'gi' },
       { name: 'remove_dates', regex: '\\b\\d{1,2}[\\/\\-\\.]\\d{1,2}[\\/\\-\\.]\\d{2,4}\\b', replacement: '' },
       { name: 'remove_banks_prefixes', regex: '\\b(BKOFAMERICA|DEPOSIT|MOBILE|PAYMENT|TRANSFER|Zelle payment)\\b', replacement: '', flags: 'gi' },
       { name: 'remove_descriptors', regex: '(DES:|WEB|CCD|PMT INFO:[^\\s]+)', replacement: '', flags: 'gi' },
@@ -214,6 +219,7 @@ export interface ClusterOptions {
   smartFrequency?: boolean;
   extraNumberStrip?: boolean;
   requireRole?: boolean;
+  includeMatchedTransactionIds?: boolean;
 }
 
 // ========== CLUSTERING PRINCIPAL: DISPATCH BY MODE ==========
@@ -261,8 +267,10 @@ function clusterExact(
       count: number;
       credits: number;
       debits: number;
-      samples: Set<string>;
+      creditSamples: Set<string>;
+      debitSamples: Set<string>;
       totalAmount: number;
+      matchedTransactionIds?: string[];
     }
   >();
 
@@ -297,17 +305,27 @@ function clusterExact(
       cluster.names.push(name);
       cluster.count++;
       cluster.totalAmount += absAmount;
-      if (isCredit) cluster.credits++;
-      else cluster.debits++;
-      if (cluster.samples.size < 5) cluster.samples.add(tx.description);
+      if (options?.includeMatchedTransactionIds && tx.id) {
+        cluster.matchedTransactionIds ??= [];
+        cluster.matchedTransactionIds.push(tx.id);
+      }
+      if (isCredit) {
+        cluster.credits++;
+        if (cluster.creditSamples.size < MAX_SAMPLES_PER_DIRECTION) cluster.creditSamples.add(tx.description);
+      } else {
+        cluster.debits++;
+        if (cluster.debitSamples.size < MAX_SAMPLES_PER_DIRECTION) cluster.debitSamples.add(tx.description);
+      }
     } else {
       candidatesMap.set(key, {
         names: [name],
         count: 1,
         credits: isCredit ? 1 : 0,
         debits: isCredit ? 0 : 1,
-        samples: new Set([tx.description]),
+        creditSamples: isCredit ? new Set([tx.description]) : new Set(),
+        debitSamples: isCredit ? new Set() : new Set([tx.description]),
         totalAmount: absAmount,
+        ...(options?.includeMatchedTransactionIds && tx.id ? { matchedTransactionIds: [tx.id] } : {}),
       });
     }
   }
@@ -328,7 +346,8 @@ function clusterFuzzy(
       count: number;
       credits: number;
       debits: number;
-      samples: Set<string>;
+      creditSamples: Set<string>;
+      debitSamples: Set<string>;
     }
   >();
 
@@ -361,16 +380,21 @@ function clusterFuzzy(
       const cluster = candidatesMap.get(foundClusterKey)!;
       cluster.names.push(name);
       cluster.count++;
-      if (isCredit) cluster.credits++;
-      else cluster.debits++;
-      if (cluster.samples.size < 5) cluster.samples.add(tx.description);
+      if (isCredit) {
+        cluster.credits++;
+        if (cluster.creditSamples.size < MAX_SAMPLES_PER_DIRECTION) cluster.creditSamples.add(tx.description);
+      } else {
+        cluster.debits++;
+        if (cluster.debitSamples.size < MAX_SAMPLES_PER_DIRECTION) cluster.debitSamples.add(tx.description);
+      }
     } else {
       candidatesMap.set(nameUpper, {
         names: [name],
         count: 1,
         credits: isCredit ? 1 : 0,
         debits: isCredit ? 0 : 1,
-        samples: new Set([tx.description]),
+        creditSamples: isCredit ? new Set([tx.description]) : new Set(),
+        debitSamples: isCredit ? new Set() : new Set([tx.description]),
       });
     }
   }
@@ -378,9 +402,48 @@ function clusterFuzzy(
   return buildCandidatesFromMap(candidatesMap, minOccurrences);
 }
 
+// ========== MUESTRAS REPRESENTATIVAS ==========
+const MAX_SAMPLES_PER_DIRECTION = 3;
+const MAX_TOTAL_SAMPLES = 5;
+
+/**
+ * Devuelve hasta `maxTotal` muestras representativas: intercala las muestras
+ * de crédito y débito conservadas en el cluster, asegurando que la primera
+ * muestra represente cada dirección cuando ambas existen.
+ *
+ * Backward-compatible: si el cluster tiene una sola dirección, devuelve las
+ * primeras muestras de esa dirección sin cambios.
+ */
+function buildRepresentativeSamples(
+  creditSamples: Set<string>,
+  debitSamples: Set<string>,
+  maxTotal: number = MAX_TOTAL_SAMPLES,
+): string[] {
+  const credits = Array.from(creditSamples);
+  const debits = Array.from(debitSamples);
+  const result: string[] = [];
+  const limit = Math.min(maxTotal, credits.length + debits.length);
+  let ci = 0;
+  let di = 0;
+
+  while (ci + di < limit && (ci < credits.length || di < debits.length)) {
+    if (ci < credits.length) {
+      result.push(credits[ci]!);
+      ci += 1;
+    }
+    if (ci + di >= limit) break;
+    if (di < debits.length) {
+      result.push(debits[di]!);
+      di += 1;
+    }
+  }
+
+  return result;
+}
+
 // ========== CONSTRUIR RESULTADOS DESDE MAPA DE CLUSTERS (COMPARTIDO) ==========
 function buildCandidatesFromMap(
-  candidatesMap: Map<string, { names: string[]; count: number; credits: number; debits: number; samples: Set<string>; totalAmount?: number }>,
+  candidatesMap: Map<string, { names: string[]; count: number; credits: number; debits: number; creditSamples: Set<string>; debitSamples: Set<string>; totalAmount?: number; matchedTransactionIds?: string[] }>,
   minOccurrences: number,
 ): EntityCandidate[] {
   const result: EntityCandidate[] = [];
@@ -407,7 +470,12 @@ function buildCandidatesFromMap(
       canonicalName,
       occurrences: total,
       directionProfile: { creditPct, debitPct },
-      sampleDescriptions: Array.from(cluster.samples),
+      sampleDescriptions: buildRepresentativeSamples(
+        cluster.creditSamples,
+        cluster.debitSamples,
+        MAX_TOTAL_SAMPLES,
+      ),
+      ...(cluster.matchedTransactionIds ? { matchedTransactionIds: cluster.matchedTransactionIds } : {}),
       totalAmount: cluster.totalAmount,
     });
   }

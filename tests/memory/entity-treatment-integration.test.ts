@@ -14,6 +14,17 @@ import {
   type ClassificationContent,
 } from '../../src/memory/classification-knowledge';
 import { createTestCompany, clearDatabase } from '../helpers/factories';
+import { requestContext } from '@/lib/context-storage';
+
+/**
+ * Production only lets a HUMAN-CONFIRMED treatment be moved by a NEW human
+ * decision, proven from the authenticated server request context
+ * (`hasHumanSessionAuthority`) — never from `source` alone. Enter it the way
+ * the HTTP boundary does so the correction path stays exercisable.
+ */
+function asHumanSession<T>(companyId: string, fn: () => Promise<T>): Promise<T> {
+  return requestContext.run({ userId: 'test-human-reviewer', companyId }, fn);
+}
 
 const prisma = new PrismaClient();
 const runTx: TransactionRunner = (fn) => prisma.$transaction(fn);
@@ -175,10 +186,10 @@ describe('Integration — Flow E: correction updates treatment', () => {
     expect(r1.status).toBe('CREATED');
     const itemId = r1.status === 'CREATED' ? r1.itemId : null;
 
-    // Correct treatment
-    const r2 = await learnEntityTreatment(
-      adapter, company.id, entity.id, 'gl_fb_new', 'credit', 'import_correction',
-    );
+    // Correct treatment — a NEW human decision over the human-confirmed one
+    const r2 = await asHumanSession(company.id, () => learnEntityTreatment(
+      adapter, company.id, entity.id, 'gl_fb_new', 'credit', 'user_correction',
+    ));
     expect(r2.status).toBe('UPDATED');
     if (r2.status === 'UPDATED') {
       expect(r2.itemId).toBe(itemId); // stable ID

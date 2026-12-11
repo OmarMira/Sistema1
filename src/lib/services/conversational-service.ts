@@ -13,6 +13,7 @@ import { getAiConfig } from '@/lib/ai-config';
 import { assertAiCallAllowed, extractTotalTokens, recordAiTokenUsage } from '@/lib/ai-quota';
 import { AppError } from '@/lib/api-error';
 import { safeFetch } from '@/lib/security/safe-fetch';
+import { prepareAiRequestBody } from '@/lib/ai-provider-request';
 import type { RuleCondition, AssistantConfig } from '@/lib/types/shared';
 import { collectSignals } from './signal-collector';
 import { decide } from './decision-engine';
@@ -185,7 +186,7 @@ export async function parseWithAI(
           Authorization: `Bearer ${apiKey}`,
           'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
         },
-        body: JSON.stringify({
+        body: JSON.stringify(prepareAiRequestBody(baseUrl, {
           model: currentModel,
           temperature: assistantConfig.temperature ?? 0.1,
           max_tokens: assistantConfig.maxTokens ?? 300,
@@ -197,7 +198,7 @@ export async function parseWithAI(
               content: `Entity: "${pattern}"\nUser description: "${userInput}"\n\nReturn a JSON object with:\n- "role": the role of this entity (e.g. PROVEEDOR, CLIENTE, SOCIO, etc.)\n- "glAccountCode": the GL account code that best fits this transaction\n- "conditions": optional matching conditions array\n- "suggestSubAccount": true if this looks like a person who needs a sub-account\n- "subAccountName": the sub-account name if suggestSubAccount is true\n- "proposedEntity": if you can identify the real-world entity behind this description, return { "canonicalName": "the entity name", "entityType": "person|company|financial_product|platform|asset" }. If you cannot reasonably determine the identity, return null.\n\nReturn only the JSON object.`,
             },
           ],
-        }),
+        })),
         signal: controller.signal,
       });
 
@@ -349,6 +350,20 @@ export async function parseConversationalContext(
   direction?: 'debit' | 'credit',
   locale?: string,
 ): Promise<ConversationalParseResult> {
+  // Direction is a movement fact, never inferred from entity identity or 'any'.
+  // Guard before knowledge/config/provider access, including untyped callers.
+  if (direction !== 'debit' && direction !== 'credit') {
+    const clarification = serverT(locale, 'learning.movementDirectionRequired');
+    return {
+      role: '', glAccountCode: '', glAccountId: null,
+      suggestSubAccount: false, subAccountName: null,
+      account: { code: '', name: serverT(locale, 'accounts.unclassified') },
+      conditions: [{ field: 'description', operator: 'contains', value: pattern }],
+      confidence: 0, confidenceLabel: 'low',
+      explanation: clarification, uncertaintyReasons: [clarification],
+    };
+  }
+
   // Unknown structural ambiguity (added when a structural match was ambiguous)
   // appended to fallback results so a KE verdict is never falsely attributed.
   // KE-EVOL-003: questionedKnowledge carries explicit disclosure about KE
@@ -388,7 +403,7 @@ export async function parseConversationalContext(
     const keAdapter = createAdapter(prismaClient ?? db, (fn) => (prismaClient ?? db).$transaction(fn));
     let treatment;
     try {
-      treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId);
+      treatment = await lookupTreatment(keAdapter, companyId, entityResolution.entityId, direction);
     } catch (error) {
       logger.error('[KE] Treatment lookup threw in conversational path', {
         companyId,
@@ -508,7 +523,7 @@ export async function parseConversationalContext(
           companyId,
           entityResolution.entityId,
           pattern,
-          direction ?? 'any',
+          direction,
         );
       } catch (structuralError) {
         logger.error('[KE] Structural match threw in conversational path', {

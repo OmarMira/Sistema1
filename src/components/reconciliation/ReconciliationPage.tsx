@@ -44,7 +44,7 @@ export function ReconciliationPage({
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4 p-4">
       {/* Disclaimer Obligatorio */}
-      <div className="flex items-start gap-2 rounded-md bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+      <div className="flex items-start gap-2 rounded-md bg-warning/15 p-3 text-sm text-warning">
         <ShieldAlert className="size-4 mt-0.5" />
         <p>{ui.disclaimerText}</p>
       </div>

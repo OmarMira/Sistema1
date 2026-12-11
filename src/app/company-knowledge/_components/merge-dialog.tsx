@@ -309,7 +309,7 @@ export function MergeDialog({
           {sourceRecord && targetRecord && (
             <div className="space-y-4">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                <AlertTriangle className="h-4 w-4 text-warning" />
                 <p className="text-sm font-medium">
                   {hasDifferences
                     ? 'Resolve field conflicts below'
@@ -371,9 +371,9 @@ export function MergeDialog({
 
           {/* G8-1 §15 — explicit knowledge collision resolution */}
           {collisions.length > 0 && (
-            <div className="space-y-3 rounded-md border border-amber-500/50 p-3">
+            <div className="space-y-3 rounded-md border border-warning/50 p-3">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                <AlertTriangle className="h-4 w-4 text-warning" />
                 <p className="text-sm font-medium">
                   Knowledge conflicts — explicit resolution required
                 </p>

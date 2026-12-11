@@ -113,7 +113,7 @@ export function DualPaneView({
                   </TableCell>
                 ))}
                 {item.confidenceScore && (
-                  <TableCell className="text-xs text-emerald-600">
+                  <TableCell className="text-xs text-success-text">
                     💡 {Math.round(item.confidenceScore * 100)}%
                   </TableCell>
                 )}

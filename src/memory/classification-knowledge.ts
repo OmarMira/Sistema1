@@ -3,10 +3,13 @@
 // Uses existing MemoryService (C1-C11) without modifying PR2.
 // Pattern: description normalization → glAccountId mapping per company.
 
+import { createHash } from 'crypto';
 import type { ConfidenceLevel } from '@prisma/client';
 import { MemoryAdapter } from './adapter';
 import type { MemoryPrismaClient, TransactionRunner } from './prisma-types';
 import { EXPECTED_DIRECTION } from '@/lib/constants/entity-roles';
+import { TRANSACTION_INTENT_VALUES, type TransactionIntent } from '@/lib/constants/transaction-intent';
+import * as requestContextStorage from '@/lib/context-storage';
 
 // ─── Content format ─────────────────────────────────────────────
 
@@ -33,6 +36,54 @@ export interface ClassificationContent {
 }
 
 const TYPE = 'classification';
+
+// ─── G1 — authority monotonicity (BR-04 risk item 3) ────────────
+// A HUMAN-CONFIRMED treatment — an ACTIVE classification item whose stored
+// provenance is 'user_correction' — is never silently overwritten by an
+// ordinary import / AI / reclassification write. No schema change, no actor
+// column, no new endpoint (all deferred): the authority dimension available
+// today is the authenticated server request context (context-storage
+// AsyncLocalStorage, written by the HTTP boundary from the session — never by
+// a request body) combined with the declared provenance.
+//
+// Moving a human treatment therefore requires a NEW HUMAN DECISION through the
+// deferred explicit confirm-meaning path. Until it exists, the refusal is
+// explicit (ERROR + this exact reason), never a silent pass.
+export const HUMAN_CONFIRMED_TREATMENT_REQUIRES_NEW_DECISION =
+  'Human-confirmed treatment requires a new human decision';
+
+/**
+ * Read the ambient request context defensively.
+ *
+ * Some suites replace '@/lib/context-storage' with a PARTIAL mock, so the
+ * reader is looked up at call time instead of being destructured at import
+ * time: a missing export degrades to "no context" (default deny), it never
+ * throws inside a write path.
+ */
+function currentRequestContext(): { userId?: string; companyId?: string } | undefined {
+  const read = (requestContextStorage as { getRequestContext?: unknown }).getRequestContext;
+  if (typeof read !== 'function') return undefined;
+  try {
+    return (read as () => { userId?: string; companyId?: string } | undefined)();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Is this write executing inside an AUTHENTICATED server request context for
+ * the same company?
+ *
+ * The context is populated only by the HTTP boundary from the session; the
+ * 'anonymous' sentinel apiHandler writes for unauthenticated requests is NOT a
+ * human session. No context at all (in-process caller) is NOT human authority
+ * either: the guard defaults to deny.
+ */
+export function hasHumanSessionAuthority(companyId: string): boolean {
+  const context = currentRequestContext();
+  if (!context) return false;
+  return Boolean(context.userId) && context.userId !== 'anonymous' && context.companyId === companyId;
+}
 
 // ─── Adapter factory (type-safe boundary) ───────────────────────
 
@@ -114,7 +165,7 @@ export async function learnFromCorrection(
     const contentStr = JSON.stringify(content);
 
     // C2: Check if exact content already exists (same pattern + same GL)
-    const existing = await adapter.getExactContent(companyId, contentStr);
+    const existing = await adapter.getExactContentByType(companyId, TYPE, contentStr);
     if (existing) {
       return { ok: true, action: 'no_op', itemId: existing.id };
     }
@@ -194,6 +245,8 @@ export type EntityLearnResult = EntityLearnCreated | EntityLearnUnchanged | Enti
  *   0 active treatments → CREATED (C1: new MemoryItem with entityId)
  *   1 active, same GL + direction → UNCHANGED (no-op)
  *   1 active, different GL or direction → UPDATED (C4/C5: update + version)
+ *   1 active, HUMAN-CONFIRMED (content.source 'user_correction') and the
+ *     incoming write is not human-authorized → ERROR, nothing modified (G1)
  *   >1 active → ERROR (ambiguous, nothing modified)
  *
  * Treatment equality: glAccountId + direction.
@@ -294,6 +347,17 @@ export async function learnEntityTreatment(
     if (current.content.glAccountId === glAccountId && current.content.direction === direction) {
       // Same treatment → UNCHANGED
       return { status: 'UNCHANGED', itemId: current.id };
+    }
+
+    // G1 — authority monotonicity: an import / AI / ordinary reclassification
+    // write must never silently replace a human-confirmed treatment. No
+    // content write, no version row, no confidence raise, no journal effect:
+    // the human decision stands until a NEW human decision replaces it.
+    if (
+      current.content.source === 'user_correction'
+      && !(source === 'user_correction' && hasHumanSessionAuthority(companyId))
+    ) {
+      return { status: 'ERROR', reason: HUMAN_CONFIRMED_TREATMENT_REQUIRES_NEW_DECISION };
     }
 
     // Different treatment → UPDATED (C4/C5)
@@ -440,7 +504,7 @@ export async function recordClassificationObservation(
 
     // Idempotency: if same transactionId already recorded for this company, return existing
     if (observation.transactionId) {
-      const existing = await adapter.getExactContent(companyId, contentStr);
+      const existing = await adapter.getExactContentByType(companyId, OBSERVATION_TYPE, contentStr);
       if (existing) {
         return { ok: true, observationId: existing.id };
       }
@@ -567,7 +631,7 @@ export async function recordRuleExecutionEvidence(
 
     // Idempotency: same anchored event (transactionId present) is recorded once.
     if (evidence.transactionId) {
-      const existing = await adapter.getExactContent(companyId, contentStr);
+      const existing = await adapter.getExactContentByType(companyId, RULE_EVIDENCE_TYPE, contentStr);
       if (existing) {
         return { ok: true, observationId: existing.id };
       }
@@ -1589,7 +1653,7 @@ export async function recordStructuralCandidate(
       observationIds: candidate.observationIds,
     });
 
-    const existing = await adapter.getExactContent(candidate.companyId, contentStr);
+    const existing = await adapter.getExactContentByType(candidate.companyId, STRUCTURAL_CANDIDATE_TYPE, contentStr);
     if (existing) {
       return { ok: true, candidateId: existing.id };
     }
@@ -1896,6 +1960,16 @@ export type AuthorizedPatternMatch =
   | { kind: 'ambiguous'; matchedPatternIds: string[] }
   | { kind: 'error'; reason: string };
 
+export interface AuthorizedPatternAuthorityResult {
+  match: AuthorizedPatternMatch;
+  /**
+   * Multi-factor check proving every matched pattern item carries
+   * `confidence === 'certain'`, `sourceName === 'pattern_authorization'`,
+   * and a non-system actor matching `content.authorizedBy`.
+   */
+  verifiedAuthorization: boolean;
+}
+
 /**
  * Direction compatibility follows existing system semantics: 'any' on
  * either side is compatible; otherwise both must be identical.
@@ -1975,35 +2049,51 @@ function isValidAuthorizedPatternContent(content: unknown): content is Authorize
  * ERROR is explicit and distinct from NO_MATCH: a DB/adapter failure or a
  * malformed authorized pattern item NEVER degrades to "no knowledge".
  */
-export async function matchAuthorizedPattern(
+async function matchAuthorizedPatternInternal(
   adapter: MemoryAdapter,
   companyId: string,
   entityId: string,
   description: string,
   direction: 'debit' | 'credit' | 'any',
-): Promise<AuthorizedPatternMatch> {
+): Promise<AuthorizedPatternAuthorityResult> {
   if (!companyId || typeof companyId !== 'string') {
-    return { kind: 'error', reason: 'Invalid companyId' };
+    return { match: { kind: 'error', reason: 'Invalid companyId' }, verifiedAuthorization: false };
   }
   if (!entityId || typeof entityId !== 'string') {
-    return { kind: 'error', reason: 'Invalid entityId' };
+    return { match: { kind: 'error', reason: 'Invalid entityId' }, verifiedAuthorization: false };
   }
   if (direction !== 'debit' && direction !== 'credit' && direction !== 'any') {
-    return { kind: 'error', reason: 'Invalid direction' };
+    return { match: { kind: 'error', reason: 'Invalid direction' }, verifiedAuthorization: false };
   }
 
-  let items: Array<{ id: string; content: string; status: string; confidence?: ConfidenceLevel }>;
+  let items: Array<{
+    id: string;
+    content: string;
+    status: string;
+    confidence?: ConfidenceLevel;
+    sourceAuthor?: string;
+    sourceName?: string;
+  }>;
   try {
     items = await adapter.getByType(companyId, AUTHORIZED_PATTERN_TYPE);
   } catch (error) {
     return {
-      kind: 'error',
-      reason: error instanceof Error ? error.message : String(error),
+      match: {
+        kind: 'error',
+        reason: error instanceof Error ? error.message : String(error),
+      },
+      verifiedAuthorization: false,
     };
   }
 
   const tokens = normalizeTokensForStructure(description);
-  const matched: Array<{ id: string; content: AuthorizedPatternContent; confidence?: ConfidenceLevel }> = [];
+  const matched: Array<{
+    id: string;
+    content: AuthorizedPatternContent;
+    confidence?: ConfidenceLevel;
+    sourceAuthor?: string;
+    sourceName?: string;
+  }> = [];
 
   for (const item of items) {
     if (item.status !== 'active') continue;
@@ -2012,23 +2102,35 @@ export async function matchAuthorizedPattern(
     try {
       const parsed: unknown = JSON.parse(item.content);
       if (!isValidAuthorizedPatternContent(parsed)) {
-        return { kind: 'error', reason: 'Malformed authorized pattern content' };
+        return {
+          match: { kind: 'error', reason: 'Malformed authorized pattern content' },
+          verifiedAuthorization: false,
+        };
       }
       content = parsed;
     } catch {
-      return { kind: 'error', reason: 'Malformed authorized pattern content' };
+      return {
+        match: { kind: 'error', reason: 'Malformed authorized pattern content' },
+        verifiedAuthorization: false,
+      };
     }
 
     // Scope filters — valid patterns outside the scope are simply skipped
     if (content.entityId !== entityId) continue;
     if (!directionsCompatible(direction, content.direction)) continue;
     if (structuralMatch(tokens, content.segments)) {
-      matched.push({ id: item.id, content, confidence: item.confidence });
+      matched.push({
+        id: item.id,
+        content,
+        confidence: item.confidence,
+        sourceAuthor: item.sourceAuthor,
+        sourceName: item.sourceName,
+      });
     }
   }
 
   if (matched.length === 0) {
-    return { kind: 'no_match' };
+    return { match: { kind: 'no_match' }, verifiedAuthorization: false };
   }
 
   const primary = matched[0].content;
@@ -2036,20 +2138,64 @@ export async function matchAuthorizedPattern(
     (m) => m.content.glAccountId === primary.glAccountId && m.content.direction === primary.direction,
   );
   if (!compatible) {
-    return { kind: 'ambiguous', matchedPatternIds: matched.map((m) => m.id) };
+    return {
+      match: { kind: 'ambiguous', matchedPatternIds: matched.map((m) => m.id) },
+      verifiedAuthorization: false,
+    };
   }
 
+  const verifiedAuthorization = matched.every((m) => isVerifiedAuthorizedPatternItem(m, m.content));
+
   return {
-    kind: 'match',
-    authorizedPatternId: matched[0].id,
-    matchedPatternIds: matched.map((m) => m.id),
-    entityId,
-    glAccountId: primary.glAccountId,
-    direction: primary.direction,
-    sourceCandidateId: primary.sourceCandidateId,
-    observationIds: primary.observationIds,
-    confidence: matched[0].confidence,
+    match: {
+      kind: 'match',
+      authorizedPatternId: matched[0].id,
+      matchedPatternIds: matched.map((m) => m.id),
+      entityId,
+      glAccountId: primary.glAccountId,
+      direction: primary.direction,
+      sourceCandidateId: primary.sourceCandidateId,
+      observationIds: primary.observationIds,
+      confidence: matched[0].confidence,
+    },
+    verifiedAuthorization,
   };
+}
+
+export async function matchAuthorizedPattern(
+  adapter: MemoryAdapter,
+  companyId: string,
+  entityId: string,
+  description: string,
+  direction: 'debit' | 'credit' | 'any',
+): Promise<AuthorizedPatternMatch> {
+  const { match } = await matchAuthorizedPatternInternal(adapter, companyId, entityId, description, direction);
+  return match;
+}
+
+export async function matchAuthorizedPatternWithAuthority(
+  adapter: MemoryAdapter,
+  companyId: string,
+  entityId: string,
+  description: string,
+  direction: 'debit' | 'credit' | 'any',
+): Promise<AuthorizedPatternAuthorityResult> {
+  return matchAuthorizedPatternInternal(adapter, companyId, entityId, description, direction);
+}
+
+function isVerifiedAuthorizedPatternItem(
+  item: { confidence?: unknown; sourceAuthor?: unknown; sourceName?: unknown },
+  content: AuthorizedPatternContent,
+): boolean {
+  if (item.confidence !== 'certain') return false;
+  if (item.sourceName !== 'pattern_authorization') return false;
+  const author = typeof item.sourceAuthor === 'string' ? item.sourceAuthor.trim() : '';
+  if (!author || author === 'system' || author === 'anonymous') return false;
+  const authorizedBy = typeof content.authorizedBy === 'string' ? content.authorizedBy.trim() : '';
+  if (!authorizedBy || authorizedBy !== author) return false;
+  if (typeof content.authorizedAt !== 'string' || content.authorizedAt.trim().length === 0) return false;
+  if (typeof content.sourceCandidateId !== 'string' || content.sourceCandidateId.trim().length === 0) return false;
+  return true;
 }
 
 // ─── Conflicting Pattern Detection (KE-EVOL-001) ────────────────
@@ -2405,6 +2551,17 @@ export interface TreatmentFound {
   memoryItemId: string;
 }
 
+export interface TreatmentAuthorityResult {
+  treatment: TreatmentLookup;
+  /**
+   * Multi-factor human accreditation check (Alternative 1 integrity guard).
+   * Requires confidence === 'certain' combined with non-system sourceAuthor,
+   * accredited sourceName ('correction' | 'behavior_meaning_confirmation'),
+   * and content.source === 'user_correction'.
+   */
+  accreditedHumanProvenance: boolean;
+}
+
 export interface TreatmentNotFound {
   status: 'NOT_FOUND';
 }
@@ -2419,7 +2576,11 @@ export type TreatmentLookup = TreatmentFound | TreatmentNotFound | TreatmentErro
 /**
  * Look up accounting treatment for a known entity within a tenant.
  *
- * Identity: companyId + entityId = one logical treatment.
+ * Without direction, preserves the legacy companyId + entityId lookup,
+ * including old content and ambiguity. With an explicit direction, first
+ * filters active items to valid stored debit/credit/any directions compatible
+ * via directionsCompatible. Intentional 'any' is compatible with either side;
+ * missing/null/invalid stored directions are not an implicit 'any'.
  *
  * Reads ALL active classification items for the given entityId.
  *   0 matches → NOT_FOUND
@@ -2429,7 +2590,7 @@ export type TreatmentLookup = TreatmentFound | TreatmentNotFound | TreatmentErro
  * The write path (learnFromCorrection) enforces identity on
  * companyId + type + pattern, NOT companyId + entityId. Therefore
  * multiple active MemoryItems per entity IS a valid write state.
- * Any >1 active match is inherently ambiguous — even with identical GL —
+ * Any >1 eligible active match is inherently ambiguous — even with identical GL —
  * because direction, confidence, or identity may differ.
  *
  * Does NOT call AI, read EntityContext, or invoke the rule engine.
@@ -2438,19 +2599,40 @@ export type TreatmentLookup = TreatmentFound | TreatmentNotFound | TreatmentErro
  * @param adapter - MemoryAdapter for data access
  * @param companyId - Tenant scope (mandatory)
  * @param entityId - Entity identity from CompanyKnowledge (mandatory)
+ * @param direction - Optional explicit movement direction; omitted retains legacy behavior
  * @returns TreatmentLookup: FOUND, NOT_FOUND, or ERROR
  */
-export async function lookupTreatment(
+function isAccreditedLegacyClassificationItem(
+  item: { confidence?: unknown; sourceAuthor?: unknown; sourceName?: unknown },
+  content: ClassificationContent,
+): boolean {
+  if (item.confidence !== 'certain') return false;
+  const author = typeof item.sourceAuthor === 'string' ? item.sourceAuthor.trim() : '';
+  if (!author || author === 'system' || author === 'anonymous') return false;
+  if (item.sourceName !== 'correction' && item.sourceName !== 'behavior_meaning_confirmation') {
+    return false;
+  }
+  return content.source === 'user_correction';
+}
+
+async function lookupTreatmentInternal(
   adapter: MemoryAdapter,
   companyId: string,
   entityId: string,
-): Promise<TreatmentLookup> {
+  direction?: 'debit' | 'credit',
+): Promise<TreatmentAuthorityResult> {
   if (!companyId || typeof companyId !== 'string') {
-    return { status: 'ERROR', reason: 'Invalid companyId' };
+    return {
+      treatment: { status: 'ERROR', reason: 'Invalid companyId' },
+      accreditedHumanProvenance: false,
+    };
   }
 
   if (!entityId || typeof entityId !== 'string') {
-    return { status: 'ERROR', reason: 'Invalid entityId' };
+    return {
+      treatment: { status: 'ERROR', reason: 'Invalid entityId' },
+      accreditedHumanProvenance: false,
+    };
   }
 
   try {
@@ -2458,7 +2640,13 @@ export async function lookupTreatment(
     const allClassifications = await adapter.getByType(companyId, TYPE);
 
     // Collect ALL active items matching this entityId
-    const matches: Array<{ content: ClassificationContent; confidence: ConfidenceLevel; itemId: string }> = [];
+    const matches: Array<{
+      content: ClassificationContent;
+      confidence: ConfidenceLevel;
+      itemId: string;
+      sourceAuthor?: string;
+      sourceName?: string;
+    }> = [];
 
     for (const item of allClassifications) {
       if (item.status !== 'active') continue;
@@ -2466,10 +2654,18 @@ export async function lookupTreatment(
       try {
         const content = JSON.parse(item.content) as ClassificationContent;
         if (content.entityId === entityId) {
+          if (direction !== undefined) {
+            // Validate before compatibility: absent/invalid legacy data is not 'any'.
+            const storedDirection = content.direction;
+            if (storedDirection !== 'debit' && storedDirection !== 'credit' && storedDirection !== 'any') continue;
+            if (!directionsCompatible(direction, storedDirection)) continue;
+          }
           matches.push({
             content,
             confidence: item.confidence as ConfidenceLevel,
             itemId: item.id,
+            sourceAuthor: item.sourceAuthor,
+            sourceName: item.sourceName,
           });
         }
       } catch {
@@ -2478,16 +2674,23 @@ export async function lookupTreatment(
     }
 
     if (matches.length === 0) {
-      return { status: 'NOT_FOUND' };
+      return { treatment: { status: 'NOT_FOUND' }, accreditedHumanProvenance: false };
     }
 
     if (matches.length === 1) {
+      const only = matches[0];
       return {
-        status: 'FOUND',
-        glAccountId: matches[0].content.glAccountId,
-        direction: matches[0].content.direction,
-        confidence: matches[0].confidence,
-        memoryItemId: matches[0].itemId,
+        treatment: {
+          status: 'FOUND',
+          glAccountId: only.content.glAccountId,
+          direction: only.content.direction,
+          confidence: only.confidence,
+          memoryItemId: only.itemId,
+        },
+        accreditedHumanProvenance: isAccreditedLegacyClassificationItem(
+          { confidence: only.confidence, sourceAuthor: only.sourceAuthor, sourceName: only.sourceName },
+          only.content,
+        ),
       };
     }
 
@@ -2495,15 +2698,40 @@ export async function lookupTreatment(
     // The write path does not enforce entityId-level uniqueness,
     // so >1 active match means the treatment identity is undefined.
     return {
-      status: 'ERROR',
-      reason: `Ambiguous active treatment for entity ${entityId}: ${matches.length} active treatments found`,
+      treatment: {
+        status: 'ERROR',
+        reason: `Ambiguous active treatment for entity ${entityId}: ${matches.length} active treatments found`,
+      },
+      accreditedHumanProvenance: false,
     };
   } catch (error) {
     return {
-      status: 'ERROR',
-      reason: error instanceof Error ? error.message : String(error),
+      treatment: {
+        status: 'ERROR',
+        reason: error instanceof Error ? error.message : String(error),
+      },
+      accreditedHumanProvenance: false,
     };
   }
+}
+
+export async function lookupTreatment(
+  adapter: MemoryAdapter,
+  companyId: string,
+  entityId: string,
+  direction?: 'debit' | 'credit',
+): Promise<TreatmentLookup> {
+  const { treatment } = await lookupTreatmentInternal(adapter, companyId, entityId, direction);
+  return treatment;
+}
+
+export async function lookupTreatmentWithAuthority(
+  adapter: MemoryAdapter,
+  companyId: string,
+  entityId: string,
+  direction?: 'debit' | 'credit',
+): Promise<TreatmentAuthorityResult> {
+  return lookupTreatmentInternal(adapter, companyId, entityId, direction);
 }
 
 // ─── Confidence Evolution (KE-EVOL-002) ─────────────────────────
@@ -3787,14 +4015,14 @@ export async function applyEntityMergeKnowledge(
   const transferItem = async <TContent extends object>(
     item: { itemId: string; content: TContent },
     type: string,
-    guardIdempotency: boolean,
+    storedType: string | null,
   ): Promise<void> => {
     // Spread overwrite keeps the original key insertion order, so the
     // resulting content string differs from the source only in entityId.
     const nextContent = { ...item.content, entityId: targetEntityId };
     const nextStr = JSON.stringify(nextContent);
-    if (guardIdempotency) {
-      const existing = await adapter.getExactContent(companyId, nextStr);
+    if (storedType !== null) {
+      const existing = await adapter.getExactContentByType(companyId, storedType, nextStr);
       if (existing && existing.id !== item.itemId) {
         summary.skipped.push({
           itemId: item.itemId,
@@ -3824,7 +4052,7 @@ export async function applyEntityMergeKnowledge(
       await deactivateItem(sourceTreatment.itemId, 'treatment');
     } else if (isMergeSideChoice(choices.treatment) && choices.treatment === 'source') {
       // §7.D — human chose source: transfer in place, target loses.
-      await transferItem(sourceTreatment, 'treatment', false);
+      await transferItem(sourceTreatment, 'treatment', null);
       await deactivateItem(targetTreatment.itemId, 'treatment');
     } else {
       // §7.D — human chose target (validated): source loses.
@@ -3832,18 +4060,18 @@ export async function applyEntityMergeKnowledge(
     }
   } else if (sourceTreatment) {
     // §7.A — TARGET has none: transfer in place, same itemId.
-    await transferItem(sourceTreatment, 'treatment', false);
+    await transferItem(sourceTreatment, 'treatment', null);
   }
   // §7.B — only TARGET has a treatment: KEEP TARGET (no-op).
 
   // ── Observations (§8): TRANSFER_COMBINE with exact-idempotency ─
   for (const item of snapshot.sourceObservations) {
-    await transferItem(item, 'observation', true);
+    await transferItem(item, 'observation', OBSERVATION_TYPE);
   }
 
   // ── Structural candidates (§9): transfer, never auto-authorize ─
   for (const item of snapshot.sourceCandidates) {
-    await transferItem(item, 'structural_candidate', true);
+    await transferItem(item, 'structural_candidate', STRUCTURAL_CANDIDATE_TYPE);
   }
 
   // ── Authorized patterns (§10) ──────────────────────────────────
@@ -3857,14 +4085,14 @@ export async function applyEntityMergeKnowledge(
       if (isMergeSideChoice(patternChoices?.[collision.direction]) &&
           patternChoices?.[collision.direction] === 'source') {
         // AP2 resolved to source: winner transfers (AP1 now applies).
-        await transferItem(item, 'authorized_pattern', true);
+        await transferItem(item, 'authorized_pattern', AUTHORIZED_PATTERN_TYPE);
       } else {
         // AP2 resolved to target: source pattern loses.
         await deactivateItem(item.itemId, 'authorized_pattern');
       }
     } else {
       // AP1 (same GL) / AP3 / AP4 (different direction): KEEP_BOTH.
-      await transferItem(item, 'authorized_pattern', true);
+      await transferItem(item, 'authorized_pattern', AUTHORIZED_PATTERN_TYPE);
     }
   }
 
@@ -3879,4 +4107,617 @@ export async function applyEntityMergeKnowledge(
   }
 
   return summary;
+}
+
+// ─── BR-04 Phase 1 — Entity Behavior Meaning (multi-behavior KE domain) ───────
+
+export const ENTITY_BEHAVIOR_MEANING_TYPE = 'entity_behavior_meaning';
+export const ENTITY_BEHAVIOR_MEANING_SCHEMA_VERSION = 1 as const;
+export const BEHAVIOR_MEANING_SOURCE_NAME = 'behavior_meaning_confirmation';
+
+export type BehaviorDirection = 'debit' | 'credit';
+
+export type BehaviorCriterion =
+  | {
+      field: 'description';
+      operator: 'contains' | 'starts_with' | 'equals';
+      value: string;
+    }
+  | {
+      field: 'reference';
+      operator: 'contains' | 'equals';
+      value: string;
+    }
+  | {
+      field: 'amount';
+      operator: 'equals' | 'greater_than' | 'less_than';
+      value: number;
+    }
+  | {
+      field: 'amount_range';
+      operator: 'between';
+      min: number;
+      max: number;
+    };
+
+export type BehaviorScope =
+  | { level: 'company'; bankAccountId: null }
+  | { level: 'bank_account'; bankAccountId: string };
+
+export interface BehaviorEvidence {
+  transactionIds: string[];
+  observedDescriptions: string[];
+  movementGroupId?: string | null;
+}
+
+export interface BehaviorHumanAuthorization {
+  kind: 'human_meaning_confirmation';
+  confirmedBy: string;
+  confirmedAt: string;
+}
+
+export interface EntityBehaviorMeaningContent {
+  schemaVersion: typeof ENTITY_BEHAVIOR_MEANING_SCHEMA_VERSION;
+  behaviorId: string;
+  companyId: string;
+  entityId: string;
+  direction: BehaviorDirection;
+  intent: TransactionIntent;
+  scope: BehaviorScope;
+  criteria: BehaviorCriterion[];
+  glAccountId: string;
+  evidence: BehaviorEvidence;
+  authorization: BehaviorHumanAuthorization;
+}
+
+export interface EntityBehaviorIdentityInput {
+  companyId: string;
+  entityId: string;
+  direction: BehaviorDirection;
+  intent: TransactionIntent;
+  scope: { level: 'company' | 'bank_account'; bankAccountId: string | null };
+  criteria: BehaviorCriterion[];
+}
+
+export type EntityBehaviorIdentityResult =
+  | {
+      ok: true;
+      behaviorId: string;
+      canonicalPayload: string;
+      normalized: {
+        schemaVersion: typeof ENTITY_BEHAVIOR_MEANING_SCHEMA_VERSION;
+        companyId: string;
+        entityId: string;
+        direction: BehaviorDirection;
+        intent: TransactionIntent;
+        scope: BehaviorScope;
+        criteria: BehaviorCriterion[];
+      };
+    }
+  | { ok: false; error: string };
+
+export interface RecordEntityBehaviorMeaningInput extends EntityBehaviorIdentityInput {
+  glAccountId: string;
+  evidence: BehaviorEvidence;
+}
+
+export type RecordEntityBehaviorMeaningResult =
+  | { status: 'CREATED'; itemId: string; behaviorId: string }
+  | { status: 'UNCHANGED'; itemId: string; behaviorId: string }
+  | { status: 'CONFLICT'; behaviorId: string; conflictingItemIds: string[]; reason: string }
+  | { status: 'UNAUTHORIZED'; reason: string }
+  | { status: 'ERROR'; reason: string };
+
+export interface BehaviorMeaningQuery {
+  companyId: string;
+  entityId: string;
+  direction: BehaviorDirection;
+  bankAccountId?: string | null;
+  description?: string | null;
+  reference?: string | null;
+  amount?: number | null;
+}
+
+export interface ResolvedBehaviorMeaning {
+  itemId: string;
+  behaviorId: string;
+  intent: TransactionIntent;
+  direction: BehaviorDirection;
+  scope: BehaviorScope;
+  criteria: BehaviorCriterion[];
+  glAccountId: string;
+  evidence: BehaviorEvidence;
+  authorization: BehaviorHumanAuthorization;
+  confidence: ConfidenceLevel;
+}
+
+/**
+ * Additive reader result.
+ * IMPORTANT: FOUND_CONFIRMED certifies confirmed knowledge only — NEVER
+ * authorization to mutate transactions, apply movements, or post journals.
+ */
+export type BehaviorMeaningResolution =
+  | { status: 'NOT_FOUND' }
+  | { status: 'FOUND_CONFIRMED'; meaning: ResolvedBehaviorMeaning }
+  | { status: 'FOUND_TENTATIVE'; meaning: ResolvedBehaviorMeaning }
+  | { status: 'MULTIPLE_CANDIDATES'; candidates: ResolvedBehaviorMeaning[] }
+  | { status: 'CONFLICT'; conflictingItemIds: string[]; reason: string };
+
+function isValidTransactionIntent(value: unknown): value is TransactionIntent {
+  return (
+    typeof value === 'string' &&
+    (TRANSACTION_INTENT_VALUES as readonly string[]).includes(value)
+  );
+}
+
+function roundMoneyMagnitude(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function normalizeBehaviorCriterion(raw: BehaviorCriterion): BehaviorCriterion | null {
+  if (!raw || typeof raw !== 'object') return null;
+
+  if (raw.field === 'description') {
+    if (raw.operator !== 'contains' && raw.operator !== 'starts_with' && raw.operator !== 'equals') {
+      return null;
+    }
+    if (typeof raw.value !== 'string') return null;
+    const normalizedValue = normalizeDescription(raw.value);
+    if (!normalizedValue) return null;
+    return { field: 'description', operator: raw.operator, value: normalizedValue };
+  }
+
+  if (raw.field === 'reference') {
+    if (raw.operator !== 'contains' && raw.operator !== 'equals') {
+      return null;
+    }
+    if (typeof raw.value !== 'string') return null;
+    const normalizedValue = normalizeDescription(raw.value);
+    if (!normalizedValue) return null;
+    return { field: 'reference', operator: raw.operator, value: normalizedValue };
+  }
+
+  if (raw.field === 'amount') {
+    if (raw.operator !== 'equals' && raw.operator !== 'greater_than' && raw.operator !== 'less_than') {
+      return null;
+    }
+    if (typeof raw.value !== 'number' || !Number.isFinite(raw.value) || raw.value < 0) {
+      return null;
+    }
+    return { field: 'amount', operator: raw.operator, value: roundMoneyMagnitude(raw.value) };
+  }
+
+  if (raw.field === 'amount_range') {
+    if (raw.operator !== 'between') return null;
+    if (
+      typeof raw.min !== 'number' ||
+      !Number.isFinite(raw.min) ||
+      raw.min < 0 ||
+      typeof raw.max !== 'number' ||
+      !Number.isFinite(raw.max) ||
+      raw.max < raw.min
+    ) {
+      return null;
+    }
+    return {
+      field: 'amount_range',
+      operator: 'between',
+      min: roundMoneyMagnitude(raw.min),
+      max: roundMoneyMagnitude(raw.max),
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Compute deterministic canonical JSON identity and sha256 behaviorId.
+ * GL account, evidence, and actor metadata are intentionally excluded so
+ * two confirmations targeting different GL accounts for the same behavior
+ * collide deterministically as CONFLICT rather than creating duplicates.
+ */
+export function buildEntityBehaviorIdentity(
+  input: EntityBehaviorIdentityInput,
+): EntityBehaviorIdentityResult {
+  if (!input || typeof input !== 'object') {
+    return { ok: false, error: 'Invalid identity input' };
+  }
+
+  const companyId = typeof input.companyId === 'string' ? input.companyId.trim() : '';
+  const entityId = typeof input.entityId === 'string' ? input.entityId.trim() : '';
+  if (!companyId) return { ok: false, error: 'Invalid companyId' };
+  if (!entityId) return { ok: false, error: 'Invalid entityId' };
+
+  if (input.direction !== 'debit' && input.direction !== 'credit') {
+    return { ok: false, error: 'Direction must be explicitly debit or credit' };
+  }
+
+  if (!isValidTransactionIntent(input.intent)) {
+    return { ok: false, error: 'Invalid transaction intent' };
+  }
+
+  if (!input.scope || typeof input.scope !== 'object') {
+    return { ok: false, error: 'Invalid scope' };
+  }
+  let normalizedScope: BehaviorScope;
+  if (input.scope.level === 'company') {
+    if (input.scope.bankAccountId !== null && input.scope.bankAccountId !== undefined) {
+      return { ok: false, error: 'Company scope must not include bankAccountId' };
+    }
+    normalizedScope = { level: 'company', bankAccountId: null };
+  } else if (input.scope.level === 'bank_account') {
+    const bankAccountId =
+      typeof input.scope.bankAccountId === 'string' ? input.scope.bankAccountId.trim() : '';
+    if (!bankAccountId) {
+      return { ok: false, error: 'bank_account scope requires bankAccountId' };
+    }
+    normalizedScope = { level: 'bank_account', bankAccountId };
+  } else {
+    return { ok: false, error: 'Invalid scope level' };
+  }
+
+  if (!Array.isArray(input.criteria) || input.criteria.length === 0) {
+    return { ok: false, error: 'At least one observable criterion is required' };
+  }
+
+  const deduped = new Map<string, BehaviorCriterion>();
+  for (const rawCriterion of input.criteria) {
+    const normalizedCriterion = normalizeBehaviorCriterion(rawCriterion);
+    if (!normalizedCriterion) {
+      return { ok: false, error: 'Invalid behavior criterion' };
+    }
+    deduped.set(JSON.stringify(normalizedCriterion), normalizedCriterion);
+  }
+
+  const sortedEntries = [...deduped.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const normalizedCriteria = sortedEntries.map(([, criterion]) => criterion);
+
+  const normalized = {
+    schemaVersion: ENTITY_BEHAVIOR_MEANING_SCHEMA_VERSION,
+    companyId,
+    entityId,
+    direction: input.direction,
+    intent: input.intent,
+    scope: normalizedScope,
+    criteria: normalizedCriteria,
+  };
+
+  // Canonical structured JSON prevents delimiter-injection ambiguity.
+  const canonicalPayload = JSON.stringify(normalized);
+  const digest = createHash('sha256').update(canonicalPayload).digest('hex').slice(0, 32);
+  const behaviorId = `bhv_v1_${digest}`;
+
+  return { ok: true, behaviorId, canonicalPayload, normalized };
+}
+
+function resolveTrustedHumanAuthorization(companyId: string): { userId: string } | null {
+  const ctx = currentRequestContext();
+  if (!ctx || typeof ctx.userId !== 'string') return null;
+  const trimmed = ctx.userId.trim();
+  if (!trimmed || trimmed === 'anonymous') return null;
+  if (ctx.companyId !== companyId) return null;
+  return { userId: trimmed };
+}
+
+function normalizeEvidence(raw: BehaviorEvidence): BehaviorEvidence | null {
+  if (!raw || typeof raw !== 'object') return null;
+  if (!Array.isArray(raw.transactionIds) || !Array.isArray(raw.observedDescriptions)) return null;
+  const transactionIds = [
+    ...new Set(raw.transactionIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())),
+  ];
+  const observedDescriptions = [
+    ...new Set(raw.observedDescriptions.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())),
+  ];
+  if (transactionIds.length === 0 && observedDescriptions.length === 0) return null;
+  const movementGroupId =
+    typeof raw.movementGroupId === 'string' && raw.movementGroupId.trim().length > 0
+      ? raw.movementGroupId.trim()
+      : null;
+  return {
+    transactionIds,
+    observedDescriptions,
+    ...(movementGroupId ? { movementGroupId } : {}),
+  };
+}
+
+function isValidEntityBehaviorMeaningContent(raw: unknown): raw is EntityBehaviorMeaningContent {
+  if (!isRecord(raw)) return false;
+  if (raw.schemaVersion !== ENTITY_BEHAVIOR_MEANING_SCHEMA_VERSION) return false;
+  if (typeof raw.behaviorId !== 'string' || !raw.behaviorId.startsWith('bhv_v1_')) return false;
+  if (typeof raw.companyId !== 'string' || !raw.companyId) return false;
+  if (typeof raw.entityId !== 'string' || !raw.entityId) return false;
+  if (raw.direction !== 'debit' && raw.direction !== 'credit') return false;
+  if (!isValidTransactionIntent(raw.intent)) return false;
+  if (typeof raw.glAccountId !== 'string' || !raw.glAccountId) return false;
+  if (!isRecord(raw.scope) || !Array.isArray(raw.criteria) || raw.criteria.length === 0) return false;
+  if (!isRecord(raw.evidence) || !isRecord(raw.authorization)) return false;
+  const identity = buildEntityBehaviorIdentity({
+    companyId: raw.companyId,
+    entityId: raw.entityId,
+    direction: raw.direction,
+    intent: raw.intent,
+    scope: raw.scope as EntityBehaviorIdentityInput['scope'],
+    criteria: raw.criteria as BehaviorCriterion[],
+  });
+  return identity.ok && identity.behaviorId === raw.behaviorId;
+}
+
+/**
+ * Persist a human-confirmed entity behavior meaning inside a PostgreSQL transaction
+ * serialized by `pg_advisory_xact_lock` on `(companyId, entityId, behaviorId)`.
+ *
+ * Requires an accredited server session context (`requestContext`), never a
+ * caller-supplied actor. Rejects silent overwrites with CONFLICT.
+ */
+export async function recordEntityBehaviorMeaning(
+  runTx: TransactionRunner,
+  input: RecordEntityBehaviorMeaningInput,
+): Promise<RecordEntityBehaviorMeaningResult> {
+  const identity = buildEntityBehaviorIdentity(input);
+  if (!identity.ok) {
+    return { status: 'ERROR', reason: identity.error };
+  }
+
+  const glAccountId = typeof input.glAccountId === 'string' ? input.glAccountId.trim() : '';
+  if (!glAccountId) {
+    return { status: 'ERROR', reason: 'Invalid glAccountId' };
+  }
+
+  const normalizedEvidence = normalizeEvidence(input.evidence);
+  if (!normalizedEvidence) {
+    return { status: 'ERROR', reason: 'Reviewed evidence (transactionIds or observedDescriptions) is required' };
+  }
+
+  const auth = resolveTrustedHumanAuthorization(identity.normalized.companyId);
+  if (!auth) {
+    return {
+      status: 'UNAUTHORIZED',
+      reason: 'Human confirmation requires an authenticated server session for the target company',
+    };
+  }
+
+  try {
+    return await runTx(async (tx) => {
+      const lockKey = `ke:behavior_meaning:${identity.normalized.companyId}:${identity.normalized.entityId}:${identity.behaviorId}`;
+      await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+
+      const txAdapter = createAdapter(
+        tx as unknown as MemoryPrismaClient,
+        (innerFn) => innerFn(tx),
+      );
+      const existingItems = await txAdapter.getByType(
+        identity.normalized.companyId,
+        ENTITY_BEHAVIOR_MEANING_TYPE,
+      );
+
+      const matches: Array<{ id: string; content: EntityBehaviorMeaningContent }> = [];
+      for (const item of existingItems) {
+        if (item.status !== 'active') continue;
+        try {
+          const parsed: unknown = JSON.parse(item.content);
+          if (!isValidEntityBehaviorMeaningContent(parsed)) continue;
+          if (parsed.companyId !== identity.normalized.companyId) continue;
+          if (parsed.behaviorId === identity.behaviorId) {
+            matches.push({ id: item.id, content: parsed });
+          }
+        } catch {
+          // Skip malformed item safely
+        }
+      }
+
+      if (matches.length > 1) {
+        return {
+          status: 'CONFLICT',
+          behaviorId: identity.behaviorId,
+          conflictingItemIds: matches.map((m) => m.id),
+          reason: `Multiple active behaviors exist for behaviorId ${identity.behaviorId}`,
+        };
+      }
+
+      if (matches.length === 1) {
+        const current = matches[0];
+        if (current.content.glAccountId === glAccountId) {
+          return {
+            status: 'UNCHANGED',
+            itemId: current.id,
+            behaviorId: identity.behaviorId,
+          };
+        }
+        return {
+          status: 'CONFLICT',
+          behaviorId: identity.behaviorId,
+          conflictingItemIds: [current.id],
+          reason: `Behavior ${identity.behaviorId} already maps to a different GL account`,
+        };
+      }
+
+      const now = new Date();
+      const content: EntityBehaviorMeaningContent = {
+        schemaVersion: ENTITY_BEHAVIOR_MEANING_SCHEMA_VERSION,
+        behaviorId: identity.behaviorId,
+        companyId: identity.normalized.companyId,
+        entityId: identity.normalized.entityId,
+        direction: identity.normalized.direction,
+        intent: identity.normalized.intent,
+        scope: identity.normalized.scope,
+        criteria: identity.normalized.criteria,
+        glAccountId,
+        evidence: normalizedEvidence,
+        authorization: {
+          kind: 'human_meaning_confirmation',
+          confirmedBy: auth.userId,
+          confirmedAt: now.toISOString(),
+        },
+      };
+
+      const created = await txAdapter.record({
+        content: JSON.stringify(content),
+        type: ENTITY_BEHAVIOR_MEANING_TYPE,
+        companyId: identity.normalized.companyId,
+        sourceAuthor: auth.userId,
+        sourceName: BEHAVIOR_MEANING_SOURCE_NAME,
+        sourceObservedAt: now,
+        confidence: 'certain',
+      });
+
+      return {
+        status: 'CREATED',
+        itemId: created.id,
+        behaviorId: identity.behaviorId,
+      };
+    });
+  } catch (error) {
+    return {
+      status: 'ERROR',
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function matchesBehaviorCriterion(
+  criterion: BehaviorCriterion,
+  query: BehaviorMeaningQuery,
+): boolean {
+  if (criterion.field === 'description') {
+    if (typeof query.description !== 'string') return false;
+    const normDesc = normalizeDescription(query.description);
+    if (!normDesc) return false;
+    if (criterion.operator === 'contains') return normDesc.includes(criterion.value);
+    if (criterion.operator === 'starts_with') return normDesc.startsWith(criterion.value);
+    return normDesc === criterion.value;
+  }
+
+  if (criterion.field === 'reference') {
+    if (typeof query.reference !== 'string') return false;
+    const normRef = normalizeDescription(query.reference);
+    if (!normRef) return false;
+    if (criterion.operator === 'contains') return normRef.includes(criterion.value);
+    return normRef === criterion.value;
+  }
+
+  if (criterion.field === 'amount') {
+    if (typeof query.amount !== 'number' || !Number.isFinite(query.amount)) return false;
+    const mag = roundMoneyMagnitude(Math.abs(query.amount));
+    if (criterion.operator === 'equals') return mag === criterion.value;
+    if (criterion.operator === 'greater_than') return mag > criterion.value;
+    return mag < criterion.value;
+  }
+
+  if (criterion.field === 'amount_range') {
+    if (typeof query.amount !== 'number' || !Number.isFinite(query.amount)) return false;
+    const mag = roundMoneyMagnitude(Math.abs(query.amount));
+    return mag >= criterion.min && mag <= criterion.max;
+  }
+
+  return false;
+}
+
+function isAccreditedConfirmedBehaviorItem(
+  item: { confidence: ConfidenceLevel; sourceAuthor: string; sourceName: string },
+  content: EntityBehaviorMeaningContent,
+): boolean {
+  if (item.confidence !== 'certain') return false;
+  if (item.sourceName !== BEHAVIOR_MEANING_SOURCE_NAME) return false;
+  if (content.authorization.kind !== 'human_meaning_confirmation') return false;
+  const actor = content.authorization.confirmedBy?.trim();
+  if (!actor || actor === 'anonymous') return false;
+  return item.sourceAuthor === actor;
+}
+
+/**
+ * Additive multi-behavior resolver. Evaluates scope and observable criteria without
+ * guessing across candidates or promoting tentative / unaccredited items.
+ */
+export async function resolveEntityBehaviorMeaning(
+  adapter: MemoryAdapter,
+  query: BehaviorMeaningQuery,
+): Promise<BehaviorMeaningResolution> {
+  if (!query || typeof query !== 'object') {
+    return { status: 'CONFLICT', conflictingItemIds: [], reason: 'Invalid behavior query' };
+  }
+  const companyId = typeof query.companyId === 'string' ? query.companyId.trim() : '';
+  const entityId = typeof query.entityId === 'string' ? query.entityId.trim() : '';
+  if (!companyId || !entityId || (query.direction !== 'debit' && query.direction !== 'credit')) {
+    return { status: 'CONFLICT', conflictingItemIds: [], reason: 'Invalid companyId, entityId, or direction' };
+  }
+
+  const allItems = await adapter.getByType(companyId, ENTITY_BEHAVIOR_MEANING_TYPE);
+  const matching: Array<{
+    item: { id: string; confidence: ConfidenceLevel; sourceAuthor: string; sourceName: string };
+    content: EntityBehaviorMeaningContent;
+  }> = [];
+
+  for (const item of allItems) {
+    if (item.status !== 'active') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(item.content);
+    } catch {
+      continue;
+    }
+    if (!isValidEntityBehaviorMeaningContent(parsed)) continue;
+    if (parsed.companyId !== companyId) continue;
+    if (parsed.entityId !== entityId) continue;
+    if (parsed.direction !== query.direction) continue;
+    if (
+      parsed.scope.level === 'bank_account' &&
+      parsed.scope.bankAccountId !== (query.bankAccountId ?? null)
+    ) {
+      continue;
+    }
+    if (!parsed.criteria.every((criterion) => matchesBehaviorCriterion(criterion, query))) {
+      continue;
+    }
+    matching.push({ item, content: parsed });
+  }
+
+  if (matching.length === 0) {
+    return { status: 'NOT_FOUND' };
+  }
+
+  // Group by behaviorId to distinguish real storage conflicts (same behaviorId > 1)
+  // from legitimate distinct behaviors (MULTIPLE_CANDIDATES).
+  const byBehavior = new Map<string, typeof matching>();
+  for (const entry of matching) {
+    const bucket = byBehavior.get(entry.content.behaviorId) ?? [];
+    bucket.push(entry);
+    byBehavior.set(entry.content.behaviorId, bucket);
+  }
+
+  for (const [behaviorId, entries] of byBehavior.entries()) {
+    if (entries.length > 1) {
+      return {
+        status: 'CONFLICT',
+        conflictingItemIds: entries.map((e) => e.item.id),
+        reason: `Conflicting active records found for behavior ${behaviorId}`,
+      };
+    }
+  }
+
+  const resolvedCandidates: ResolvedBehaviorMeaning[] = matching.map(({ item, content }) => ({
+    itemId: item.id,
+    behaviorId: content.behaviorId,
+    intent: content.intent,
+    direction: content.direction,
+    scope: content.scope,
+    criteria: content.criteria,
+    glAccountId: content.glAccountId,
+    evidence: content.evidence,
+    authorization: content.authorization,
+    confidence: item.confidence,
+  }));
+
+  if (resolvedCandidates.length > 1) {
+    return {
+      status: 'MULTIPLE_CANDIDATES',
+      candidates: resolvedCandidates,
+    };
+  }
+
+  const only = matching[0];
+  const candidate = resolvedCandidates[0];
+  if (isAccreditedConfirmedBehaviorItem(only.item, only.content)) {
+    return { status: 'FOUND_CONFIRMED', meaning: candidate };
+  }
+  return { status: 'FOUND_TENTATIVE', meaning: candidate };
 }

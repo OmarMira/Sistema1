@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Plus, Landmark, Loader2, DollarSign, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuthStore } from '@/store/auth-store';
@@ -55,8 +55,15 @@ interface BankTransactionData {
 type ViewMode = 'grid' | 'detail';
 
 export function BanksPage() {
+  const companyId = useAuthStore((s) => s.activeCompany?.id);
+  const actorId = useAuthStore((s) => s.user?.id);
+  return <CompanyBanksPage key={JSON.stringify([companyId, actorId])} />;
+}
+
+function CompanyBanksPage() {
   const t = useLanguageStore((s) => s.t);
   const activeCompany = useAuthStore((s) => s.activeCompany);
+  const user = useAuthStore((s) => s.user);
   const setCurrentView = useAuthStore((s) => s.setCurrentView);
 
   const [accounts, setAccounts] = useState<BankAccountData[]>([]);
@@ -64,6 +71,8 @@ export function BanksPage() {
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [selectedAccount, setSelectedAccount] = useState<BankAccountData | null>(null);
   const [recentTransactions, setRecentTransactions] = useState<BankTransactionData[]>([]);
+  const detailRequest = useRef<AbortController>(null);
+  useEffect(() => () => detailRequest.current?.abort(), []);
   const [reclassifyTarget, setReclassifyTarget] = useState<BankTransactionData | null>(null);
   const [glAccounts, setGlAccounts] = useState<GlAccountOption[]>([]);
 
@@ -264,6 +273,8 @@ export function BanksPage() {
   }
 
   async function openDetail(account: BankAccountData) {
+    if (account.companyId !== activeCompany?.id) return;
+    setRecentTransactions([]);
     setSelectedAccount(account);
     setViewMode('detail');
     await fetchAccountDetail(account.id);
@@ -271,14 +282,17 @@ export function BanksPage() {
 
   async function fetchAccountDetail(accountId: string) {
     if (!activeCompany) return;
+    detailRequest.current?.abort();
+    const request = new AbortController();
+    detailRequest.current = request;
     try {
-      const res = await fetch(`/api/banks/${accountId}?companyId=${activeCompany.id}`);
+      const res = await fetch(`/api/banks/${accountId}?companyId=${activeCompany.id}`, { signal: request.signal });
       if (res.ok) {
         const data = await res.json();
-        setRecentTransactions(data.account.recentTransactions || []);
+        if (!request.signal.aborted) setRecentTransactions(data.account.recentTransactions || []);
       }
     } catch (err) {
-      logger.error('Failed to fetch account detail:', { error: String(err) });
+      if (!request.signal.aborted) logger.error('Failed to fetch account detail:', { error: String(err) });
     }
   }
 
@@ -298,7 +312,10 @@ export function BanksPage() {
         <BankDetailView
           account={selectedAccount}
           transactions={recentTransactions}
+          economicCompanyId={user && (activeCompany?.role === 'company_admin' || user.role === 'super_admin')
+            ? activeCompany?.id : undefined}
           onBack={() => {
+            detailRequest.current?.abort();
             setViewMode('grid');
             setSelectedAccount(null);
             setRecentTransactions([]);
@@ -335,7 +352,7 @@ export function BanksPage() {
         </div>
         <Button
           onClick={() => setCurrentView('import')}
-          className="bg-indigo-600 hover:bg-indigo-700 dark:bg-indigo-700 dark:hover:bg-indigo-600 text-white border-none shadow-sm hover:shadow transition-all"
+          className="bg-primary hover:bg-primary/90 dark:bg-primary/90 dark:hover:bg-primary text-white border-none shadow-sm hover:shadow transition-all"
         >
           <Upload className="size-4 mr-1.5" />
           {t('banks.uploadStatement')}
@@ -348,9 +365,9 @@ export function BanksPage() {
 
       {/* Total balance banner */}
       {activeAccounts.length > 0 && (
-        <div className="rounded-lg border bg-gradient-to-r from-teal-50 to-emerald-50 dark:from-teal-950/30 dark:to-emerald-950/30 p-4 flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-full bg-teal-100 dark:bg-teal-900/50">
-            <DollarSign className="size-5 text-teal-600 dark:text-teal-400" />
+        <div className="rounded-lg border bg-gradient-to-r from-primary/15 to-success/15 p-4 flex items-center gap-3">
+          <div className="flex size-10 items-center justify-center rounded-full bg-primary/15">
+            <DollarSign className="size-5 text-primary-text" />
           </div>
           <div>
             <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">
@@ -359,7 +376,7 @@ export function BanksPage() {
             <p
               className={`text-2xl font-bold font-mono ${
                 totalBalance >= 0
-                  ? 'text-teal-700 dark:text-teal-300'
+                  ? 'text-primary-text'
                   : 'text-red-700 dark:text-red-300'
               }`}
             >
@@ -377,8 +394,8 @@ export function BanksPage() {
       ) : accounts.length === 0 ? (
         /* Empty state */
         <div className="flex flex-col items-center justify-center py-20 text-center">
-          <div className="flex size-16 items-center justify-center rounded-2xl bg-teal-100 dark:bg-teal-900/40 mb-4">
-            <Landmark className="size-8 text-teal-600 dark:text-teal-400" />
+          <div className="flex size-16 items-center justify-center rounded-2xl bg-primary/15 mb-4">
+            <Landmark className="size-8 text-primary-text" />
           </div>
           <h3 className="text-lg font-semibold mb-1">{t('banks.noBankAccounts')}</h3>
           <p className="text-sm text-muted-foreground mb-4">

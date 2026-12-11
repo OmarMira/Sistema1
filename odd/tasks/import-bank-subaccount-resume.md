@@ -1,0 +1,24 @@
+# Bank creation during statement import
+Repair the import dialog, not the official chart of accounts. Use isolated synthetic inputs and HTTP mocks; no commits or financial writes.
+
+## Specs
+S1. “la regla es 1010-01” for dynamic children only. Display and submit the first free full child code under 1010, counting inactive occupied codes and gaps. Preserve the server contract, parent lock, official chart and existing accounts.
+S2. “no inventes cosas si ya existen no quiero codigo duplicado y basura.” Reuse the existing first-free logic and present a refreshed suggestion on a stale-code conflict without losing the file or form. Linking a valid existing asset account must skip creation of a GL account.
+S3. “lo principal es que no puedo agregar un banco desde la importacion de resumenes porque me da error.” Keep the created GL account if bank creation fails, resume only the interrupted file with the new bank ID, and continue the queue without changing other files' targets, previous totals or user approvals.
+S4. “hacelo en orden con un ToDo para controlar que el proceso se complete de punta a punta”. Verify the public UI flow with synthetic files and mock endpoints, including calls, payloads and retries; no production database, resets or live financial writes.
+
+## Tasks
+- T1 [done] S1–S4 | Define scope and locate isolated test surfaces | parent | no commit
+- T2 [done] S1–S2 | Correct GL-code suggestion/submission and stale conflicts | worker | no commit
+- T3 [done] S3 | Preserve GL creation and resume interrupted import safely | worker | no commit
+- T4 [done] S1–S4 | Independent verifier approved the isolated UI flow and API contract: 17/17 UI, 8/8 API | parent/verifier | no commit
+
+## Log
+L1. hacelo en orden con un ToDo para controlar que el proceso se complete de punta a punta
+L2. Read-only diagnosis: ImportPage computes a flat numeric code twice; accounts route requires first free hierarchical code. Linking skips the GL POST. The existing bank success timer restarts the entire upload without the bank ID. ImportPage has uncommitted profile-preview changes: preserve them. Focused API mocks: vitest.entity-suggestions.config.ts; existing ImportPage component tests mock HTTP but need offline selection without default global setup.
+L3. T2 isolated UI RED: 5 failed, 7 passed. GREEN: 12/12 across two files, including existing ImportPage tests, linking, and guidance. Server contract: 8/8 passed independently. Shared helper, full-catalog suggestion and stale-code refresh delivered. No financial writes or commits.
+L4. T3 UI RED: 5 failed, 12 passed; GREEN: 17/17. Verified retry after bank failure reuses the GL id; per-file bank ID, queue totals, approvals, cancel and company change are covered. Targeted application ESLint passed; test path was ignored. Project typecheck exits 2 on pre-existing reviewed-rule-candidate.ts:33-34, outside this change. Independent verification starts; native assess cannot isolate the dirty tree with untracked files.
+L5. Prior HEAD vs working tree: six unchanged UI/autodetection cases passed on both (exit 0). Checked actual bank endpoint returns 201 {account: result}; import consumes data.account.id. The independent verifier failed with a network error, no verdict; not retried. No live import performed. Final status: implemented and tested offline; independent sign-off unavailable, whole-project typecheck not green.
+L6. User: «termina la revision independiente». Independent reviewer traced the UI/API contract without a demonstrated runtime defect. S4 not signed: the preparation command was blocked before either suite ran (0 independent tests, no exit codes); the profile approval fixture uses `test-digest`, rejected by the real route which requires 64 lowercase hex characters. The mock also uses 409 rather than the real 400 for BANK_CREATION_REQUIRED. Prior test counts are not independent evidence.
+L7. User authorized correcting only the test and verifying without copying the project. Strict digest check with old fixture: targeted RED, 1 failed at profile approval. Corrected fixture: parent ran 17/17 UI and 8/8 account tests (exit 0). Independent verifier confirmed both mock corrections and S1–S3 by inspection; did not execute suites because its role requires isolated state, so no independent execution sign-off. No production or database access.
+L8. On the user-authorized allowlisted temporary copy with private local dependencies, the verifier independently ran `node node_modules/vitest/vitest.mjs run --config vitest.import-bank-setup.config.ts` (exit 0; 17/17) and `node node_modules/vitest/vitest.mjs run --config vitest.entity-suggestions.config.ts tests/api/subaccount-creation.test.ts` (exit 0; 8/8). Earlier UI runner startup failures were missing private dependencies (`punycode/`, `dequal/lite`), before any assertions. Final verdict APPROVED for S1–S4; not a live import, project-wide typecheck, or delivery approval.

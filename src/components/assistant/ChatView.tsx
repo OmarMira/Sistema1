@@ -85,7 +85,7 @@ export function ChatView({
               setCurrentView(viewPath as any);
               setAiAssistantOpen(false);
             }}
-            className="underline text-blue-300 hover:text-blue-100 font-medium transition-colors cursor-pointer"
+            className="underline text-primary-text hover:text-accent-foreground font-medium transition-colors cursor-pointer"
           >
             {label}
           </a>,
@@ -95,7 +95,7 @@ export function ChatView({
           <a
             href={url}
             key={match.index}
-            className="underline text-blue-300 hover:text-blue-100 font-medium transition-colors cursor-pointer"
+            className="underline text-primary-text hover:text-accent-foreground font-medium transition-colors cursor-pointer"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -130,8 +130,8 @@ export function ChatView({
                   )}
                 >
                   {msg.role === 'assistant' && (
-                    <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-blue-600/20 mt-0.5">
-                      <Bot className="size-4 text-blue-400" />
+                    <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/20 mt-0.5">
+                      <Bot className="size-4 text-primary-text" />
                     </div>
                   )}
                   <div className="flex flex-col gap-2 max-w-[80%]">
@@ -139,8 +139,8 @@ export function ChatView({
                       className={cn(
                         'rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap',
                         msg.role === 'user'
-                          ? 'bg-blue-600 text-white rounded-br-md'
-                          : 'bg-white/10 text-slate-200 rounded-bl-md',
+                          ? 'bg-primary text-white rounded-br-md'
+                          : 'bg-white/10 text-foreground rounded-bl-md',
                       )}
                     >
                       {parseMessageContent(msg.content)}
@@ -149,7 +149,7 @@ export function ChatView({
                       <Button
                         size="sm"
                         onClick={handleStartWizard}
-                        className="self-start mt-1 bg-blue-600 hover:bg-blue-500 text-white gap-1 text-xs px-3 py-1.5 rounded-lg shadow-md font-semibold border border-blue-500/30"
+                        className="self-start mt-1 bg-primary hover:bg-primary/90 text-white gap-1 text-xs px-3 py-1.5 rounded-lg shadow-md font-semibold border border-primary/30"
                       >
                         <Sparkles className="size-3.5" />
                         Te ayudo a crearla
@@ -170,45 +170,45 @@ export function ChatView({
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.95 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
-                className="p-4 rounded-xl bg-slate-800/90 border border-blue-500/40 shadow-xl space-y-4 max-w-sm ml-11 backdrop-blur-sm"
+                className="p-4 rounded-xl bg-secondary/90 border border-primary/40 shadow-xl space-y-4 max-w-sm ml-11 backdrop-blur-sm"
               >
-                <div className="flex items-center gap-2 text-blue-400 font-semibold text-xs">
-                  <Sparkles className="size-4 animate-pulse text-blue-300" />
+                <div className="flex items-center gap-2 text-primary-text font-semibold text-xs">
+                  <Sparkles className="size-4 animate-pulse text-primary-text" />
                   <span>{t('aiAssistant.accountWizardTitle')}</span>
                 </div>
 
                 <div className="space-y-3 text-xs">
                   <div className="space-y-1">
-                    <label className="text-slate-400 font-medium">Código de Cuenta:</label>
+                    <label className="text-muted-foreground font-medium">Código de Cuenta:</label>
                     <Input
                       value={wizardCode}
                       onChange={(e) => setWizardCode(e.target.value)}
                       placeholder="Ej. 1011"
-                      className="bg-slate-900 border-white/10 text-white text-xs h-8 focus:ring-blue-500/50"
+                      className="bg-card border-white/10 text-white text-xs h-8 focus:ring-ring/50"
                     />
                   </div>
 
                   <div className="space-y-1">
-                    <label className="text-slate-400 font-medium">Nombre de Cuenta:</label>
+                    <label className="text-muted-foreground font-medium">Nombre de Cuenta:</label>
                     <Input
                       value={wizardName}
                       onChange={(e) => setWizardName(e.target.value)}
                       placeholder="Ej. Banco Chase - Corriente 1234"
-                      className="bg-slate-900 border-white/10 text-white text-xs h-8 focus:ring-blue-500/50"
+                      className="bg-card border-white/10 text-white text-xs h-8 focus:ring-ring/50"
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400 bg-white/5 p-2 rounded-lg border border-white/5">
+                  <div className="grid grid-cols-2 gap-2 text-[10px] text-muted-foreground bg-white/5 p-2 rounded-lg border border-white/5">
                     <div>
-                      <span className="font-semibold block text-slate-500">TIPO:</span> Activo
+                      <span className="font-semibold block text-muted-foreground">TIPO:</span> Activo
                       (Asset)
                     </div>
                     <div>
-                      <span className="font-semibold block text-slate-500">SALDO NORMAL:</span>{' '}
+                      <span className="font-semibold block text-muted-foreground">SALDO NORMAL:</span>{' '}
                       Débito
                     </div>
                     <div className="col-span-2">
-                      <span className="font-semibold block text-slate-500">CUENTA PADRE:</span> 1010
+                      <span className="font-semibold block text-muted-foreground">CUENTA PADRE:</span> 1010
                       - Cash & Cash Equivalents
                     </div>
                   </div>
@@ -219,7 +219,7 @@ export function ChatView({
                     size="sm"
                     variant="outline"
                     onClick={() => setWizardOpen(false)}
-                    className="flex-1 text-xs border-white/10 hover:bg-white/5 text-slate-300 h-8"
+                    className="flex-1 text-xs border-white/10 hover:bg-white/5 text-foreground h-8"
                   >
                     Cancelar
                   </Button>
@@ -227,7 +227,7 @@ export function ChatView({
                     size="sm"
                     onClick={handleSaveWizardAccount}
                     disabled={!wizardCode.trim() || !wizardName.trim()}
-                    className="flex-1 bg-blue-600 hover:bg-blue-500 text-white text-xs h-8"
+                    className="flex-1 bg-primary hover:bg-primary/90 text-white text-xs h-8"
                   >
                     Crear Cuenta
                   </Button>
@@ -241,25 +241,25 @@ export function ChatView({
                 animate={{ opacity: 1, y: 0 }}
                 className="flex items-center gap-3"
               >
-                <div className="flex size-8 items-center justify-center rounded-lg bg-blue-600/20">
-                  <Bot className="size-4 text-blue-400" />
+                <div className="flex size-8 items-center justify-center rounded-lg bg-primary/20">
+                  <Bot className="size-4 text-primary-text" />
                 </div>
                 <div className="flex items-center gap-1 rounded-2xl bg-white/10 px-4 py-3 rounded-bl-md">
-                  <span className="size-2 rounded-full bg-blue-400 animate-bounce [animation-delay:-0.3s]" />
-                  <span className="size-2 rounded-full bg-blue-400 animate-bounce [animation-delay:-0.15s]" />
-                  <span className="size-2 rounded-full bg-blue-400 animate-bounce" />
+                  <span className="size-2 rounded-full bg-primary animate-bounce [animation-delay:-0.3s]" />
+                  <span className="size-2 rounded-full bg-primary animate-bounce [animation-delay:-0.15s]" />
+                  <span className="size-2 rounded-full bg-primary animate-bounce" />
                 </div>
               </motion.div>
             )}
           </div>
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-4 py-12">
-            <div className="flex size-20 items-center justify-center rounded-2xl bg-blue-600/15 shadow-lg shadow-blue-500/10">
-              <Bot className="size-10 text-blue-400" />
+            <div className="flex size-20 items-center justify-center rounded-2xl bg-primary/15 shadow-lg shadow-blue-500/10">
+              <Bot className="size-10 text-primary-text" />
             </div>
             <div className="text-center">
               <p className="text-lg font-medium text-white">{t('aiAssistant.greeting')}</p>
-              <p className="mt-1 text-sm text-slate-400">{t('aiAssistant.subtitle')}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{t('aiAssistant.subtitle')}</p>
             </div>
           </div>
         )}
@@ -308,7 +308,7 @@ export function ChatView({
               onKeyDown={handleChatKeyDown}
               placeholder={t('aiAssistant.inputPlaceholder')}
               rows={1}
-              className="w-full resize-none rounded-xl bg-white/5 border border-white/10 px-4 py-3 pr-12 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500/50 transition-all"
+              className="w-full resize-none rounded-xl bg-white/5 border border-white/10 px-4 py-3 pr-12 text-sm text-white placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/50 focus:border-primary/50 transition-all"
               style={{ maxHeight: '120px' }}
               onInput={(e) => {
                 const el = e.target as HTMLTextAreaElement;
@@ -320,13 +320,13 @@ export function ChatView({
               size="icon"
               onClick={handleChatSubmit}
               disabled={!chatInput.trim() || isLoading}
-              className="absolute right-2 bottom-2 size-8 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-30 text-white"
+              className="absolute right-2 bottom-2 size-8 rounded-lg bg-primary hover:bg-primary/90 disabled:opacity-30 text-white"
             >
               <Send className="size-4" />
             </Button>
           </div>
         </div>
-        <p className="mt-1.5 text-center text-[11px] text-slate-500">
+        <p className="mt-1.5 text-center text-[11px] text-muted-foreground">
           {t('aiAssistant.shiftEnterHint')}
         </p>
       </div>

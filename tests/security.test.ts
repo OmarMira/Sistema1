@@ -252,10 +252,13 @@ describe('Security Layer - Unit & Integration Tests', () => {
     });
 
     it('debe generar condiciones de tipo contains para el rol SOCIO en conversational-service', async () => {
+      // Direction is a validated movement fact: without it the service returns a
+      // clarification, never a classification (conversational-service.ts:352-366).
       const result = await parseConversationalContext(
         'company-1',
         'Juan Perez',
         'socio retiro capital',
+        undefined, undefined, undefined, 'debit',
       );
       expect(result.role).toBe('SOCIO');
       expect(result.conditions).toEqual([

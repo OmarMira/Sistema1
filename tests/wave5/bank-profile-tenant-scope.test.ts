@@ -7,8 +7,9 @@
  * overwrite the parsing profile every other tenant used.
  *
  * These tests pin the new contract on the real fixture database:
- *  (a) a crafted PDF learned for tenant A creates a company-A-scoped profile only —
- *      tenant B's parsing and the global seed row stay byte-identical;
+ *  (a) a crafted PDF learned for tenant A yields a transient, inactive proposal
+ *      and stores nothing — tenant B's parsing and the global seed row stay
+ *      byte-identical;
  *  (b) a company-scoped profile wins over the global fallback for the same bankId;
  *  (c) a company without a profile falls back to the global read-only seed;
  *  (d) no write ever targets companyId NULL;
@@ -153,7 +154,7 @@ afterAll(async () => {
 });
 
 describe('S1 — BankProfile tenant scoping', () => {
-  it('(a) a PDF learned for tenant A creates a company-A-scoped profile only', async () => {
+  it('(a) a PDF learned for tenant A is a transient proposal that stores nothing', async () => {
     const companyA = await makeCompany('A');
     const before = await globalProfileSnapshot();
 
@@ -170,18 +171,19 @@ describe('S1 — BankProfile tenant scoping', () => {
       companyA,
     );
 
-    const companyRows = await db.bankProfile.findMany({ where: { companyId: companyA } });
-    expect(companyRows).toHaveLength(1);
-    expect(companyRows[0]!.bankId).toBe(learned.bankId);
-    // The write is scoped to the importing company, never to the global seed space
-    expect(companyRows[0]!.companyId).toBe(companyA);
+    // Inference returns an inactive proposal; persisting it is a separate approval.
+    expect(learned.id).toBe(`transient-${learned.bankId}`);
+    expect(learned.isActive).toBe(false);
+    expect(learned.requiresReview).toBe(true);
 
-    const globalRowsForBank = await db.bankProfile.findMany({
-      where: { bankId: learned.bankId, companyId: null },
-    });
-    expect(globalRowsForBank).toHaveLength(0);
+    // Nothing lands in the importing company's scope...
+    expect(await db.bankProfile.findMany({ where: { companyId: companyA } })).toHaveLength(0);
+    // ...and nothing lands in the global seed space either
+    expect(
+      await db.bankProfile.findMany({ where: { bankId: learned.bankId, companyId: null } }),
+    ).toHaveLength(0);
 
-    // Tenant B never receives tenant A's learned row
+    // Tenant B never receives tenant A's learned proposal
     const companyB = await makeCompany('B');
     const tenantBProfiles = await getAllActiveProfiles(companyB);
     expect(tenantBProfiles.some((p) => p.bankId === learned.bankId)).toBe(false);

@@ -48,6 +48,25 @@ vi.mock('@/lib/services/single-rule-apply.service', async (importOriginal) => {
   };
 });
 
+// §8 write-time gate harness: the route's match-time exclusion is mocked above;
+// the write-time gate is the dedicated revalidateAutoMatchCandidate primitive.
+// Counting it is what proves both gates ran, so wrap it and delegate for real.
+const mockWriteTimeGate = vi.hoisted(() => ({ calls: 0 }));
+
+vi.mock('../../src/app/api/reconciliation/auto/helpers', async (importOriginal) => {
+  const mod =
+    await importOriginal<typeof import('../../src/app/api/reconciliation/auto/helpers')>();
+  return {
+    ...mod,
+    revalidateAutoMatchCandidate: async (
+      ...args: Parameters<typeof mod.revalidateAutoMatchCandidate>
+    ) => {
+      mockWriteTimeGate.calls += 1;
+      return mod.revalidateAutoMatchCandidate(...args);
+    },
+  };
+});
+
 // clearDatabase() does not purge PendingApproval (known factories gap) — this
 // ledger removes ONLY the rows this file created (targeted deleteMany).
 const createdPendingApprovalIds: string[] = [];
@@ -57,6 +76,7 @@ describe('H4 — POST /api/reconciliation/auto', () => {
     mockCreateAuditLog.mockClear();
     mockExcludeMode.mode = 'real';
     mockExcludeMode.calls = 0;
+    mockWriteTimeGate.calls = 0;
     if (createdPendingApprovalIds.length > 0) {
       await db.pendingApproval.deleteMany({ where: { id: { in: createdPendingApprovalIds } } });
       createdPendingApprovalIds.length = 0;
@@ -573,12 +593,14 @@ describe('H4 — POST /api/reconciliation/auto', () => {
     // (every subsequent call) reads the real pending decision.
     mockExcludeMode.mode = 'blind-once';
     mockExcludeMode.calls = 0;
+    mockWriteTimeGate.calls = 0;
 
     const res = await postAutoReconcile(company.id, s.bankAccount.id);
 
     expect(res.status).toBe(200);
     // Both gates executed: match-time load + write-time revalidation.
-    expect(mockExcludeMode.calls).toBeGreaterThanOrEqual(2);
+    expect(mockExcludeMode.calls).toBeGreaterThanOrEqual(1);
+    expect(mockWriteTimeGate.calls).toBeGreaterThanOrEqual(1);
 
     // Stale candidate: NO classification/reconciliation/journal write persisted.
     const row = await db.bankTransaction.findUnique({ where: { id: s.bankTx.id } });

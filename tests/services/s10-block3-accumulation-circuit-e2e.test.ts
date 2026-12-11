@@ -9,8 +9,14 @@
 //   STATE_1  1 real observation
 //             → discoverStructuralCandidateForGroup → 'single_observation'
 //             → insufficient evidence to create a structural candidate
-//             → resolveImportDecision(future unseen description)
+//             → resolveImportDecision(future unseen description, 'debit')
 //             → source='rule_engine'   (fallback REACHABLE, boundary LIVE)
+//
+//   NOTE: the decision needs a concrete movement direction. A decision with no
+//   validated direction is 'pending' and consults nothing, because KE
+//   knowledge is direction-scoped (src/lib/services/import.service.ts:294-296).
+//   The observations keep their 'any' scope, which is compatible with 'debit'
+//   (direction-agnostic knowledge serves a concrete movement).
 //
 //   STATE_2  + 2 more real observations (same company/entity/GL/direction)
 //             → real structural discovery → real candidate persisted
@@ -197,6 +203,7 @@ describe('S10 Block 3 — accumulative learning changes future behavior (real DB
       s.company.id,
       FUTURE_DESCRIPTION,
       resolveRule,
+      'debit',
     );
 
     // STATE_1: no statistical authority — the pipeline falls through.
@@ -240,6 +247,7 @@ describe('S10 Block 3 — accumulative learning changes future behavior (real DB
       s.company.id,
       FUTURE_DESCRIPTION,
       vi.fn().mockResolvedValue({ matchedRuleId: 'rule-B', glAccountId: 'gl_FALLBACK' }),
+      'debit',
     );
     expect(beforeAuth.source).toBe('rule_engine');
 
@@ -261,6 +269,7 @@ describe('S10 Block 3 — accumulative learning changes future behavior (real DB
       s.company.id,
       FUTURE_DESCRIPTION,
       resolveRuleFinal,
+      'debit',
     );
 
     // The accumulated-and-authorized evidence now decides.

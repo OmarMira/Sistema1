@@ -65,10 +65,13 @@ describe('parseConversationalContext — full contract integration', () => {
     });
     (resolveEntity as ReturnType<typeof vi.fn>).mockResolvedValue({ status: 'UNKNOWN' });
 
+    // Direction is a validated movement fact (src/lib/services/conversational-service.ts:351-366):
+    // omitting it returns the clarification result, never a classification.
     const result = await parseConversationalContext(
       'comp_1',
       'gastos de oficina',
       'gasto de oficina para suministros',
+      undefined, undefined, undefined, 'debit',
     );
 
     expect(result.role).toBe('GASTO_OPERATIVO');
@@ -93,6 +96,7 @@ describe('parseConversationalContext — full contract integration', () => {
       'comp_1',
       'zxqwmklp acbd',
       'qbrxzn wyvkm pld',
+      undefined, undefined, undefined, 'debit',
     );
 
     expect(result.role).toBe('');
@@ -115,6 +119,7 @@ describe('parseConversationalContext — full contract integration', () => {
       'comp_1',
       'algo',
       'descripción',
+      undefined, undefined, undefined, 'debit',
     );
 
     const expectedFields = [
@@ -145,6 +150,7 @@ describe('parseConversationalContext — full contract integration', () => {
       'comp_1',
       'aporte de socio',
       'aporte de socio juan perez',
+      undefined, undefined, undefined, 'debit',
     );
 
     expect(result.role).toBe('SOCIO');
@@ -161,6 +167,7 @@ describe('parseConversationalContext — full contract integration', () => {
       'comp_1',
       'un gasto',
       'gasto de oficina',
+      undefined, undefined, undefined, 'debit',
     );
 
     expect(result.role).toBe('GASTO_OPERATIVO');
@@ -186,6 +193,7 @@ describe('parseConversationalContext — full contract integration', () => {
       'comp_1',
       'gastos de oficina',
       'gasto de oficina',
+      undefined, undefined, undefined, 'debit',
     );
 
     // KE path returns 0.95 (high) when treatment is FOUND

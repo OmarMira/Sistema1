@@ -1,15 +1,16 @@
 // §GAP8-2B — productive rule feedback channel (ROADMAP GAP #8)
 // The REAL rule path in importFile must feed statistical memory as
 // advisory evidence: matched outcomes carry rule identity + provenance,
-// no-match outcomes never invent a rule, and the KE-first hierarchy is
-// unchanged (when a KNOWN treatment decides, the rules never run and no
-// evidence is recorded).
+// no-match outcomes never invent a rule, and rule precedence is explicit —
+// when a rule covers the movement it decides even over an authoritative
+// legacy treatment, and that divergence is audited rather than silent.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { ImportService } from '@/lib/services/import.service';
 import {
   createAdapter,
   learnEntityTreatment,
+  evolveClassificationConfidence,
   RULE_EVIDENCE_TYPE,
 } from '@/memory/classification-knowledge';
 import { db } from '@/lib/db';
@@ -140,11 +141,11 @@ describe('§GAP8-2B — import rule execution feeds statistical memory', () => {
     expect(confidenceLogs).toBe(0);
   });
 
-  it('T9: KNOWN treatment stays authoritative — rules never run, so no evidence is recorded', async () => {
-    const { company, cashGl, revenueGl, bankAccount } = await setupImport();
+  it('T9: an authoritative treatment decides the uncovered row, a matching rule takes precedence on the covered one', async () => {
+    const { company, cashGl, revenueGl, bankAccount, rule } = await setupImport();
 
     // Identity known with an authoritative treatment for BOTH descriptions
-    // (the rule would have matched the VENDOR one had it been consulted).
+    // (the rule matches the VENDOR one, so precedence is what decides it).
     const entity = await db.companyKnowledge.create({
       data: {
         companyId: company.id,
@@ -166,27 +167,75 @@ describe('§GAP8-2B — import rule execution feeds statistical memory', () => {
       'user_correction',
     );
     expect(learned.status).not.toBe('ERROR');
+    if (learned.status === 'ERROR') throw new Error(`unexpected: ${learned.reason}`);
+
+    // A learned treatment starts tentative and only the explicit
+    // human-confirmation channel promotes it. KE authority is reserved for
+    // confidence 'certain' WITH accredited human provenance — provisional or
+    // unaccredited items never auto-assign a GL
+    // (src/lib/services/import.service.ts:357-362).
+    const confidence = await evolveClassificationConfidence(
+      keAdapter,
+      company.id,
+      learned.itemId,
+      'certain',
+      'human_confirmation',
+    );
+    expect(confidence.status).toBe('UPDATED');
 
     const result = await importCsv(company.id, bankAccount.id, CSV_TWO_ROWS);
 
-    // KE decides: both rows classified by treatment, rules never consulted.
+    // Rule precedence over a legacy certain treatment: the rule IS consulted
+    // first, and when it matches, its execution decides while the KE/rule
+    // divergence is recorded instead of silently applying the treatment
+    // (src/lib/services/import.service.ts:371-409). Row 2 is the only row a
+    // rule covers, so exactly one row is rule-categorized.
     expect(result.transactionCount).toBe(2);
-    expect(result.autoCategorizedCount).toBe(0);
+    expect(result.autoCategorizedCount).toBe(1);
 
+    // Row 1 (`ACME SUPPLY`) matches no rule → the authoritative treatment wins.
     const treated = await db.bankTransaction.findMany({
       where: { statement: { bankAccountId: bankAccount.id }, glAccountId: cashGl.id },
+      select: { description: true, matchedRuleId: true },
     });
-    expect(treated).toHaveLength(2);
+    expect(treated).toHaveLength(1);
+    expect(treated[0]!.description).toBe('ACME SUPPLY');
+    expect(treated[0]!.matchedRuleId).toBeNull();
 
-    // No rule ran → zero rule evidence (and the rule target is untouched).
+    // Row 2 (`ACME SUPPLY VENDOR PAYMENT`) matches the rule → the rule decides
+    // and carries its own attribution.
+    const ruleClassified = await db.bankTransaction.findMany({
+      where: { statement: { bankAccountId: bankAccount.id }, glAccountId: revenueGl.id },
+      select: { description: true, matchedRuleId: true, importHash: true },
+    });
+    expect(ruleClassified).toHaveLength(1);
+    expect(ruleClassified[0]!.description).toBe('ACME SUPPLY VENDOR PAYMENT');
+    expect(ruleClassified[0]!.matchedRuleId).toBe(rule.id);
+
+    // The precedence is explicit evidence, never a silent swap.
+    expect(
+      await db.auditLog.count({
+        where: {
+          companyId: company.id,
+          action: 'IMPORT_RULE_OVER_LEGACY_KE_DIVERGENCE',
+        },
+      }),
+    ).toBe(1);
+
+    // §GAP8-2B: the productive rule match still feeds advisory evidence.
     const evidenceRows = await db.memoryItem.findMany({
       where: { type: RULE_EVIDENCE_TYPE, companyId: company.id },
     });
-    expect(evidenceRows).toHaveLength(0);
-
-    const ruleClassified = await db.bankTransaction.count({
-      where: { statement: { bankAccountId: bankAccount.id }, glAccountId: revenueGl.id },
+    expect(evidenceRows).toHaveLength(1);
+    expect(JSON.parse(evidenceRows[0]!.content)).toMatchObject({
+      kind: 'RULE_MATCHED',
+      ruleId: rule.id,
+      glAccountId: revenueGl.id,
+      originalDescription: 'ACME SUPPLY VENDOR PAYMENT',
+      direction: 'credit',
+      transactionId: ruleClassified[0]!.importHash,
     });
-    expect(ruleClassified).toBe(0);
+    // Advisory only — never promoted.
+    expect(evidenceRows[0]!.confidence).toBe('tentative');
   });
 });

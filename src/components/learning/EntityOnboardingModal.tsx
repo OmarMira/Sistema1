@@ -906,7 +906,7 @@ function renderAutomationSection(
           {/* Rule preview */}
           {intentValues[name] && glAccountCodes[name] && (
             <div className="p-2 border rounded text-xs text-muted-foreground bg-muted/30">
-              {t(rentReceipt && intentValues[name] === 'RENT_PAYMENT' ? 'learning.rentReceipt' : 'transactionIntent.' + intentValues[name])} → {(() => { const account = glAccounts.find(account => account.code === glAccountCodes[name]); return account ? `${account.name} (${account.code})` : glAccountCodes[name]; })()}
+              {t(rentReceipt && intentValues[name] === 'RENT_PAYMENT' ? 'learning.rentReceipt' : `transactionIntent.${intentValues[name]}`)} → {(() => { const account = glAccounts.find(account => account.code === glAccountCodes[name]); return account ? `${account.name} (${account.code})` : glAccountCodes[name]; })()}
             </div>
           )}
         </div>
@@ -2547,7 +2547,7 @@ function CompanyOnboarding({
                     <p>{es ? 'Grupo para preparar' : 'Group to prepare'}: {group?.description || (es ? 'Pendiente' : 'Pending')}</p>
                     <p>{es ? 'Cuenta para preparar' : 'Account to prepare'}: {groupAccounts[key] || (es ? 'Pendiente' : 'Pending')}</p>
                     {group && <p>{group.members.map(member => member.transactionId || '—').join(', ')}</p>}
-                    {group && intentValues[name] && <label><input type="checkbox" checked={!!concept} onChange={event => { const value = event.target.checked ? intentValues[name] : ''; setConfirmedConcept(prev => ({ ...prev, [key]: value })); }} /> {es ? 'Confirmar concepto para este grupo' : 'Confirm meaning for this group'}: {t('transactionIntent.' + intentValues[name])}</label>}
+                    {group && intentValues[name] && <label><input type="checkbox" checked={!!concept} onChange={event => { const value = event.target.checked ? intentValues[name] : ''; setConfirmedConcept(prev => ({ ...prev, [key]: value })); }} /> {es ? 'Confirmar concepto para este grupo' : 'Confirm meaning for this group'}: {t(`transactionIntent.${intentValues[name]}`)}</label>}
                     <div className="flex flex-wrap gap-2">
                       {(() => {
                         const matchedAccounts = glAccounts.filter(

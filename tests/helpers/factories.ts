@@ -202,6 +202,13 @@ export async function clearDatabase() {
   const testStatementIds = testStatements.map((s) => s.id);
   const testEntryIds = testEntries.map((e) => e.id);
 
+  // NOTE on the remaining `.catch(() => {})` calls below: each pre-existing
+  // delete targets a table whose FK to Company is `onDelete: Cascade`, so a
+  // leftover row is removed by the company cascade itself and cannot be what
+  // blocks the company delete. AuditLog has no FK to Company at all (evidence
+  // rows outlive the tenant), and `session` / the final `user` delete are
+  // User-scoped only. The deletes that CAN block the company delete (the
+  // knowledge family and the company delete itself) are NOT swallowed.
   if (testStatementIds.length > 0) {
     await db.bankTransaction.deleteMany({ where: { statementId: { in: testStatementIds } } }).catch(() => {});
   }
@@ -216,8 +223,26 @@ export async function clearDatabase() {
   await db.bankAccount.deleteMany({ where: companyFilter }).catch(() => {});
   await db.glAccount.deleteMany({ where: companyFilter }).catch(() => {});
   await db.fiscalPeriod.deleteMany({ where: companyFilter }).catch(() => {});
+
+  // CompanyKnowledge is the only tenant table whose FK to Company has NO
+  // `onDelete: Cascade` (see prisma/schema.prisma), and KnowledgeAudit's own FK
+  // to CompanyKnowledge is RESTRICT as well. Neither is removed by the company
+  // cascade, so both must be deleted explicitly, in the FK-safe order the
+  // production company deletion already uses
+  // (src/app/api/admin/companies/[id]/route.ts), BEFORE `company`.
+  // These are deliberately loud: swallowing the failure here is what silently
+  // left stale companies behind for every later test file in a run.
+  await db.knowledgeAudit.deleteMany({
+    where: { companyKnowledge: { companyId: { in: testCompanyIds } } },
+  });
+  // PendingApproval has no FK to Company (its companyId is historical scope) and
+  // its FK to CompanyKnowledge is ON DELETE SET NULL, so it cannot block the
+  // company delete — but leaving it behind leaks tenant rows into later files.
+  await db.pendingApproval.deleteMany({ where: { companyId: { in: testCompanyIds } } });
+  await db.companyKnowledge.deleteMany({ where: companyFilter });
+
   await db.companyMember.deleteMany({ where: { companyId: { in: testCompanyIds } } }).catch(() => {});
-  await db.company.deleteMany({ where: { id: { in: testCompanyIds } } }).catch(() => {});
+  await db.company.deleteMany({ where: { id: { in: testCompanyIds } } });
 
   // Finally delete test users
   await db.user.deleteMany({ where: { id: { in: testUserIds } } }).catch(() => {});

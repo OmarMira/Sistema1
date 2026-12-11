@@ -135,11 +135,16 @@ describe('S10 1B.2A — route delegates to the single reclassification authority
     // The route must not re-implement the sequence: every request crosses
     // the authority exactly once with companyId/transactionId/glAccountId.
     expect(reclassifySpy).toHaveBeenCalledTimes(1);
+    // BR-04 part 3 — the route never authorizes reusable entity knowledge:
+    // `learnTreatment: false` is the declared intent it forwards
+    // (src/app/api/transactions/[id]/route.ts:138).
     expect(reclassifySpy).toHaveBeenCalledWith({
       companyId: company.id,
       transactionId: tx.id,
       glAccountId: counterpartyGl.id,
       confirmedEntity: undefined,
+      source: 'user_correction',
+      learnTreatment: false,
     });
 
     const body = await res.json();
@@ -178,6 +183,8 @@ describe('S10 1B.2A — route delegates to the single reclassification authority
       transactionId: tx.id,
       glAccountId: counterpartyGl.id,
       confirmedEntity: { canonicalName: 'ACME SRL', entityType: 'company' },
+      source: 'user_correction',
+      learnTreatment: false,
     });
   });
 });
@@ -339,7 +346,7 @@ describe('S10 1B.2B.1 — autonomous mode (no options.tx) preserves certified be
     resolveEntitySpy.mockClear();
   });
 
-  it('TEST A: commits books on the real client, runs KE before returning, hook replays are no-ops', async () => {
+  it('TEST A: commits books on the real client; the KE phase is denied, hook replays are no-ops', async () => {
     const { company, counterpartyGl, tx } = await setupCompanyWithTransaction({
       companyEmail: 'step1b2b1-autonomous@example.com',
       companyName: 'Step1B2B1 Autonomous Co',
@@ -353,8 +360,12 @@ describe('S10 1B.2B.1 — autonomous mode (no options.tx) preserves certified be
     });
 
     expect(outcome.status).toBe('OK');
-    // KE ran inside the call (certified autonomous order: commit → learn)
-    expect(resolveEntitySpy).toHaveBeenCalledTimes(1);
+    // BR-04 part 3 — the declared intent never authorizes learning:
+    // `isTreatmentLearningAuthorized` returns false for every declaration
+    // (src/lib/services/transaction-reclassification.service.ts:302-308), so
+    // `executeKnowledgeEnginePhase` returns before resolving any identity
+    // (:785-796). The books are committed; nothing reusable is taught.
+    expect(resolveEntitySpy).not.toHaveBeenCalled();
 
     const realRow = await db.bankTransaction.findUnique({
       where: { id: tx.id },
@@ -364,9 +375,9 @@ describe('S10 1B.2B.1 — autonomous mode (no options.tx) preserves certified be
     expect(realRow?.journalEntryId).not.toBeNull();
 
     if (outcome.status !== 'OK') return;
-    // once-guard: replaying the hook must not re-run KE
+    // once-guard: replaying the hook never re-runs the (denied) KE phase
     await outcome.runPostCommitLearning();
-    expect(resolveEntitySpy).toHaveBeenCalledTimes(1);
+    expect(resolveEntitySpy).not.toHaveBeenCalled();
   });
 });
 
@@ -419,7 +430,7 @@ describe('S10 1B.2B.1 — external-tx mode (options.tx joins caller transaction)
     expect(resolveEntitySpy).not.toHaveBeenCalled();
   });
 
-  it('TEST C: KE deferred — runs only when caller awaits runPostCommitLearning after commit', async () => {
+  it('TEST C: KE deferred — awaiting runPostCommitLearning after commit still teaches nothing', async () => {
     const { company, counterpartyGl, tx, bankAccount } = await setupCompanyWithTransaction({
       companyEmail: 'ext-tx-c@example.com',
       companyName: 'External Tx C Co',
@@ -442,11 +453,14 @@ describe('S10 1B.2B.1 — external-tx mode (options.tx joins caller transaction)
     if (outcome.status !== 'OK') throw new Error(`expected OK, got ${outcome.status}`);
 
     expect(resolveEntitySpy).not.toHaveBeenCalled();
+    // BR-04 part 3 — the hook is consumed exactly once and the whole KE phase
+    // stays skipped, because no server-validated authorization exists
+    // (transaction-reclassification.service.ts:785-796).
     await outcome.runPostCommitLearning();
-    expect(resolveEntitySpy).toHaveBeenCalledTimes(1);
+    expect(resolveEntitySpy).not.toHaveBeenCalled();
   });
 
-  it('TEST D: once-guard — awaiting runPostCommitLearning twice runs KE exactly once', async () => {
+  it('TEST D: once-guard — awaiting runPostCommitLearning twice never runs the KE phase', async () => {
     const { company, counterpartyGl, tx, bankAccount } = await setupCompanyWithTransaction({
       companyEmail: 'ext-tx-d@example.com',
       companyName: 'External Tx D Co',
@@ -470,7 +484,7 @@ describe('S10 1B.2B.1 — external-tx mode (options.tx joins caller transaction)
 
     await outcome.runPostCommitLearning();
     await outcome.runPostCommitLearning();
-    expect(resolveEntitySpy).toHaveBeenCalledTimes(1);
+    expect(resolveEntitySpy).not.toHaveBeenCalled();
   });
 
   it('TEST E: reads, fiscal guard and journal creation all receive the caller tx', async () => {
@@ -529,7 +543,7 @@ describe('S10 1B.2B.1 — external-tx mode (options.tx joins caller transaction)
     }
   });
 
-  it('TEST F: KE phase failure never rejects the post-commit hook (books stand)', async () => {
+  it('TEST F: the post-commit hook never rejects even when the KE dependency would throw', async () => {
     const { company, counterpartyGl, tx, bankAccount } = await setupCompanyWithTransaction({
       companyEmail: 'ext-tx-f@example.com',
       companyName: 'External Tx F Co',
@@ -556,17 +570,22 @@ describe('S10 1B.2B.1 — external-tx mode (options.tx joins caller transaction)
     await expect(outcome.runPostCommitLearning()).resolves.toBeUndefined();
     // Latch already consumed — replay returns the same settled promise
     await expect(outcome.runPostCommitLearning()).resolves.toBeUndefined();
-    expect(resolveEntitySpy).toHaveBeenCalledTimes(1);
+    // BR-04 part 3: the phase returns before touching identity resolution, so
+    // the injected failure is never even reached (transaction-reclassification
+    // .service.ts:785-796).
+    expect(resolveEntitySpy).not.toHaveBeenCalled();
   });
 });
 
 // ─── §GAP8-2A — correction provenance in the KE circuit ───────────────────
-// A correction's `source` is pure provenance: it must reach
-// learnEntityTreatment + recordClassificationObservation unchanged, keep
-// post-commit ordering, stay company-scoped, and never introduce a
-// repetition-driven confidence change (C11 policy untouched).
+// A correction's `source` is pure provenance: it never reaches
+// learnEntityTreatment / recordClassificationObservation on this boundary,
+// because BR-04 part 3 denies the whole post-commit learning phase. These
+// cases pin the denial for BOTH provenance values, keep post-commit ordering,
+// stay company-scoped, and prove that no repetition-driven confidence change
+// becomes reachable (C11 policy untouched).
 
-describe('§GAP8-2A — correction provenance reaches the KE circuit', () => {
+describe('§GAP8-2A — correction provenance never opens the KE circuit', () => {
   beforeEach(async () => {
     await clearDatabase();
     reclassifySpy.mockClear();
@@ -603,7 +622,7 @@ describe('§GAP8-2A — correction provenance reaches the KE circuit', () => {
     });
   }
 
-  it('T1: a normal correction records user_correction by default', async () => {
+  it('T1: a normal correction writes no treatment and no observation by default', async () => {
     const { company, counterpartyGl, tx } = await setupCompanyWithTransaction({
       companyEmail: 'gap82a-default-source@example.com',
       companyName: 'Gap82A Default Source Co',
@@ -618,15 +637,18 @@ describe('§GAP8-2A — correction provenance reaches the KE circuit', () => {
     });
     expect(outcome.status).toBe('OK');
 
-    // learnEntityTreatment(adapter, companyId, entityId, glAccountId, direction, source, …)
-    expect(learnSpy).toHaveBeenCalledTimes(1);
-    expect(learnSpy.mock.calls[0][5]).toBe('user_correction');
-    // recordClassificationObservation(adapter, companyId, { …source… })
-    expect(observationSpy).toHaveBeenCalledTimes(1);
-    expect(observationSpy.mock.calls[0][2].source).toBe('user_correction');
+    // BR-04 part 3: `isTreatmentLearningAuthorized` denies by default and
+    // rejects even a declared `true` (transaction-reclassification.service.ts:302
+    // -308), so `executeKnowledgeEnginePhase` returns before any write (:785-796)
+    // even though the entity above is already KNOWN.
+    expect(learnSpy).not.toHaveBeenCalled();
+    expect(observationSpy).not.toHaveBeenCalled();
+    expect(evolveSpy).not.toHaveBeenCalled();
+    const adapter = createAdapter(db, (fn) => db.$transaction(fn));
+    expect(await adapter.getByType(company.id, 'classification')).toHaveLength(0);
   });
 
-  it('T3+T4: source import_correction reaches learnEntityTreatment and the observation', async () => {
+  it('T3+T4: source import_correction is declined exactly like user_correction', async () => {
     const { company, counterpartyGl, tx } = await setupCompanyWithTransaction({
       companyEmail: 'gap82a-import-source@example.com',
       companyName: 'Gap82A Import Source Co',
@@ -642,16 +664,15 @@ describe('§GAP8-2A — correction provenance reaches the KE circuit', () => {
     });
     expect(outcome.status).toBe('OK');
 
-    expect(learnSpy).toHaveBeenCalledTimes(1);
-    expect(learnSpy.mock.calls[0][5]).toBe('import_correction');
-    expect(observationSpy).toHaveBeenCalledTimes(1);
-    expect(observationSpy.mock.calls[0][2].source).toBe('import_correction');
-    // T6: both writes stay scoped to the caller's company
-    expect(learnSpy.mock.calls[0][1]).toBe(company.id);
-    expect(observationSpy.mock.calls[0][1]).toBe(company.id);
+    // Provenance is never authorization: the same denial holds for both values.
+    expect(learnSpy).not.toHaveBeenCalled();
+    expect(observationSpy).not.toHaveBeenCalled();
+    // T6: nothing is written in ANY scope, so no tenant leak is possible.
+    const adapter = createAdapter(db, (fn) => db.$transaction(fn));
+    expect(await adapter.getByType(company.id, 'classification')).toHaveLength(0);
   });
 
-  it('T5: import_correction learning still runs post-commit (external mode defers KE)', async () => {
+  it('T5: import_correction learning stays denied after the deferred post-commit hook runs', async () => {
     const { company, counterpartyGl, tx, bankAccount } = await setupCompanyWithTransaction({
       companyEmail: 'gap82a-post-commit@example.com',
       companyName: 'Gap82A Post Commit Co',
@@ -684,12 +705,13 @@ describe('§GAP8-2A — correction provenance reaches the KE circuit', () => {
     expect(observationSpy).not.toHaveBeenCalled();
 
     await outcome.runPostCommitLearning();
-    expect(learnSpy).toHaveBeenCalledTimes(1);
-    expect(learnSpy.mock.calls[0][5]).toBe('import_correction');
-    expect(observationSpy.mock.calls[0][2].source).toBe('import_correction');
+    expect(learnSpy).not.toHaveBeenCalled();
+    expect(observationSpy).not.toHaveBeenCalled();
+    const adapter = createAdapter(db, (fn) => db.$transaction(fn));
+    expect(await adapter.getByType(company.id, 'classification')).toHaveLength(0);
   });
 
-  it('T7: repetition never changes confidence — only human_confirmation evolves it', async () => {
+  it('T7: repetition never changes confidence — no observation and no evolution is reachable', async () => {
     const { company, counterpartyGl, tx } = await setupCompanyWithTransaction({
       companyEmail: 'gap82a-no-repetition@example.com',
       companyName: 'Gap82A No Repetition Co',
@@ -708,14 +730,17 @@ describe('§GAP8-2A — correction provenance reaches the KE circuit', () => {
     const second = await reclassifyTransaction(input);
     expect(second.status).toBe('OK');
 
-    // Observations accumulated on both runs, yet confidence evolved ONLY
-    // through the explicit human-confirmation path — no repetition reason.
-    expect(observationSpy).toHaveBeenCalledTimes(2);
-    expect(evolveSpy.mock.calls.length).toBeGreaterThan(0);
+    // Nothing accumulated on either run, yet confidence never evolved through
+    // the repetition path (BR-04 part 3 denies the phase entirely): the ONLY
+    // channel that may evolve confidence stays `human_confirmation`.
+    expect(observationSpy).not.toHaveBeenCalled();
+    expect(evolveSpy).not.toHaveBeenCalled();
     for (const call of evolveSpy.mock.calls) {
       expect(call[3]).toBe('certain');
       expect(call[4]).toBe('human_confirmation');
     }
+    const adapter = createAdapter(db, (fn) => db.$transaction(fn));
+    expect(await adapter.getByType(company.id, 'classification')).toHaveLength(0);
   });
 
   it('T2(server): PATCH forwards a typed source and rejects unknown values', async () => {
@@ -749,6 +774,8 @@ describe('§GAP8-2A — correction provenance reaches the KE circuit', () => {
       glAccountId: counterpartyGl.id,
       confirmedEntity: undefined,
       source: 'import_correction',
+      // BR-04 part 3 — provenance never authorizes learning either.
+      learnTreatment: false,
     });
 
     // Unknown provenance → 400, authority never invoked
@@ -775,9 +802,11 @@ describe('§GAP8-2A — correction provenance reaches the KE circuit', () => {
 
 // ─── §GAP8-2B — human override of a rule-attributed classification ───────
 // Rule history stays as evidence; the human correction goes through the
-// normal reclassify authority and wins. The override itself is recorded
-// as advisory statistical evidence (never as authority, never promoted).
-describe('§GAP8-2B — rule override feeds statistical memory', () => {
+// normal reclassify authority and wins. BR-04 part 3 denies the WHOLE
+// post-commit phase — "learn, promote, observation, conflict detection and
+// rule-override evidence" (transaction-reclassification.service.ts:783-796) —
+// so the override reaches the books and writes no advisory evidence at all.
+describe('§GAP8-2B — rule override stays advisory-free on this boundary', () => {
   beforeEach(async () => {
     await clearDatabase();
   });
@@ -827,9 +856,8 @@ describe('§GAP8-2B — rule override feeds statistical memory', () => {
     return { company, counterpartyGl, tx, priorGl, rule };
   }
 
-  it('T5: a human override reaches the normal correction authority and records override evidence', async () => {
-    const { company, counterpartyGl, tx, priorGl, rule } =
-      await setupRuleAttributedTransaction('override');
+  it('T5: a human override reaches the normal correction authority and writes no override evidence', async () => {
+    const { company, counterpartyGl, tx } = await setupRuleAttributedTransaction('override');
 
     const outcome = await reclassifyTransaction({
       companyId: company.id,
@@ -843,27 +871,21 @@ describe('§GAP8-2B — rule override feeds statistical memory', () => {
     expect(updated?.glAccountId).toBe(counterpartyGl.id);
     expect(updated?.journalEntryId).toBeTruthy();
 
-    // The override is represented as advisory evidence with full provenance.
+    // BR-04 part 3: the post-commit phase returns before the override evidence
+    // block, so no RULE_OVERRIDDEN item exists — not even advisory.
     const a = createAdapter(db, (fn) => db.$transaction(fn));
     const evidence = await getRuleExecutionEvidence(a, company.id, { kind: 'RULE_OVERRIDDEN' });
-    expect(evidence).toHaveLength(1);
-    expect(evidence[0]!.evidence).toMatchObject({
-      kind: 'RULE_OVERRIDDEN',
-      ruleId: rule.id,
-      previousGlAccountId: priorGl.id,
-      glAccountId: counterpartyGl.id,
-      transactionId: tx.id,
-      direction: 'any',
-    });
+    expect(evidence).toHaveLength(0);
 
-    // Advisory: evidence itself stays tentative — no confidence evolution.
-    const item = await db.memoryItem.findUnique({ where: { id: evidence[0]!.itemId } });
-    expect(item?.confidence).toBe('tentative');
-    const logs = await db.confidenceLog.count({ where: { itemId: evidence[0]!.itemId } });
-    expect(logs).toBe(0);
+    // Nothing was written: no evidence item exists in this tenant, so no
+    // confidence evolution could follow from one.
+    const scoped = await db.memoryItem.findMany({
+      where: { type: RULE_EVIDENCE_TYPE, companyId: company.id },
+    });
+    expect(scoped).toHaveLength(0);
   });
 
-  it('T6: the prior rule execution audit survives — evidence coexists, nothing is erased', async () => {
+  it('T6: the prior rule execution audit survives and no evidence row is added', async () => {
     const { company, counterpartyGl, tx, rule } = await setupRuleAttributedTransaction('audit');
 
     // Prior rule execution history for this exact decision.
@@ -892,11 +914,12 @@ describe('§GAP8-2B — rule override feeds statistical memory', () => {
       await db.ruleExecutionAudit.count({ where: { companyId: company.id, winnerRuleId: rule.id } }),
     ).toBe(1);
 
-    // Both records coexist: prior audit + new override evidence.
+    // Both records would coexist if evidence existed; because the KE phase is
+    // skipped, the prior audit is simply the ONLY record — nothing erased, and
+    // nothing new written either.
     const a = createAdapter(db, (fn) => db.$transaction(fn));
     const evidence = await getRuleExecutionEvidence(a, company.id, { ruleId: rule.id });
-    expect(evidence).toHaveLength(1);
-    expect(evidence[0]!.evidence.kind).toBe('RULE_OVERRIDDEN');
+    expect(evidence).toHaveLength(0);
   });
 
   it('T7b: evidence never leaks across tenants on override', async () => {

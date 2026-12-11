@@ -481,7 +481,7 @@ it('preserves EntityAccountGuidance preview and creation under its selected pare
   const user = userEvent.setup();
   const onCreated = vi.fn();
   const onSelect = vi.fn();
-  render(<EntityAccountGuidance accounts={[revenue, first, third]} selectedCode={first.code} locale="en"
+  render(<EntityAccountGuidance accounts={[revenue, first, third]} companyId={companyId} selectedCode={first.code} locale="en"
     clarification="" rentReceipt={false} onClarify={vi.fn()} onSelect={onSelect} onCreated={onCreated}
     onBusyChange={vi.fn()} t={t} />);
 
@@ -493,7 +493,7 @@ it('preserves EntityAccountGuidance preview and creation under its selected pare
 
   await waitFor(() => expect(onCreated).toHaveBeenCalledWith(created));
   expect(onSelect).toHaveBeenCalledWith('4100-02');
-  expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/accounts', {
+  expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/accounts?companyId=${companyId}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-locale': 'en' }, body: JSON.stringify(payload),
   });
 });

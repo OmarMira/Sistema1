@@ -2,8 +2,13 @@
 // A reconciled transaction WITHOUT a GL account (isReconciled=true,
 // glAccountId=null, journalEntryId=null) is visible in the review queue and
 // classifiable through the EXISTING PATCH /api/transactions/[id] authority:
-// real accounting/journal/KE behavior, no double journal, isReconciled
+// real accounting/journal behavior, no double journal, isReconciled
 // preserved, queue exit after classification.
+//
+// BR-04 part 3 (implicit learning separation) — correcting ONE transaction is
+// not an authorization to teach a reusable entity treatment, so the boundary
+// passes `learnTreatment: false` and the post-commit Knowledge Engine phase is
+// skipped explicitly (T19 pins the skip, not the removed learning).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -247,6 +252,7 @@ vi.mock('@/memory/entity-resolution', () => ({
 }));
 
 import { db } from '@/lib/db';
+import { logger } from '@/lib/logger';
 import { GET as GET_QUEUE } from '@/app/api/transactions/route';
 import { PATCH } from '@/app/api/transactions/[id]/route';
 import { createAdapter, learnEntityTreatment } from '@/memory/classification-knowledge';
@@ -342,8 +348,19 @@ describe('RECONCILED-UNCLASSIFIED-001 — reconciled uncategorized recovery (rea
     // T18: no double journal (the transaction had no prior entry to void).
     expect(mockDb.journalEntry.update).not.toHaveBeenCalled();
 
-    // T19: KE learning runs exactly through the PATCH authority.
-    expect(learnEntityTreatment).toHaveBeenCalled();
+    // T19: BR-04 part 3 — no reusable knowledge is learned from a
+    // per-transaction correction. The skip is explicit, never silent:
+    // transaction-reclassification.service.ts returns from
+    // executeKnowledgeEnginePhase with stage 'treatment_learning_authorization'
+    // when `!ctx.treatmentLearningAuthorized`.
+    expect(learnEntityTreatment).not.toHaveBeenCalled();
+    expect(mockDb._store.size).toBe(0);
+    expect(
+      vi.mocked(logger.info).mock.calls.find(
+        ([, meta]) =>
+          (meta as { stage?: string } | undefined)?.stage === 'treatment_learning_authorization',
+      ),
+    ).toBeDefined();
 
     // T20: after classification the transaction leaves the queue.
     const after = await listQueue();

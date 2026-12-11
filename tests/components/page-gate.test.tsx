@@ -36,18 +36,34 @@ vi.mock('@/components/onboarding/OnboardingWizard', () => ({
 const mockHydrate = vi.fn().mockResolvedValue(undefined);
 let mockAuthState: any = {};
 
-vi.mock('@/store/auth-store', () => ({
-  useAuthStore: (selector?: (s: any) => any) => {
-    const state = {
-      isAuthenticated: false,
-      activeCompany: null,
-      currentView: 'landing',
-      hydrate: mockHydrate,
-      ...mockAuthState,
-    };
-    return selector ? selector(state) : state;
-  },
-}));
+vi.mock('@/store/auth-store', () => {
+  // The real store is a zustand store: callable with a selector AND exposing the
+  // static store API. `getState` must see the same state the hook path builds.
+  const getState = () => ({
+    isAuthenticated: false,
+    activeCompany: null,
+    currentView: 'landing',
+    hydrate: mockHydrate,
+    ...mockAuthState,
+  });
+
+  const useAuthStore = Object.assign(
+    (selector?: (s: any) => any) => {
+      const state = getState();
+      return selector ? selector(state) : state;
+    },
+    {
+      getState,
+      setState: (partial: any) => {
+        const next = typeof partial === 'function' ? partial(getState()) : partial;
+        mockAuthState = { ...mockAuthState, ...next };
+      },
+      subscribe: () => () => {},
+    },
+  );
+
+  return { useAuthStore };
+});
 
 // ── Mock fetch for /api/bootstrap/check ──
 const mockFetch = vi.fn();

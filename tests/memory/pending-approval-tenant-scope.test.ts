@@ -392,8 +392,8 @@ describe('§GAP8-2D — PendingApproval tenant scope (T1–T12)', () => {
     expect(await db.journalEntry.count({ where: { companyId: a.company.id } })).toBe(1);
   });
 
-  // ── T8: post-commit learning stays under company A ───────────────────────
-  it('T8: learning after ACCEPT lands exclusively under company A', async () => {
+  // ── T8: post-commit learning is deny-by-default and tenant-scoped ────────
+  it('T8: ACCEPT learns no reusable knowledge at all — nothing reaches B', async () => {
     const a = await createTenant(`t8a-${RUN}`);
     const b = await createTenant(`t8b-${RUN}`);
     const knowledge = await seedKnowledge(a);
@@ -407,40 +407,35 @@ describe('§GAP8-2D — PendingApproval tenant scope (T1–T12)', () => {
     });
     expect(res.status).toBe('OK');
 
-    // resolveEntity is NEVER called with B's tenant.
-    expect(resolveEntitySpy.mock.calls.length).toBeGreaterThan(0);
-    for (const call of resolveEntitySpy.mock.calls) {
-      expect(call[0]).toBe(a.company.id);
-    }
+    // The accounting decision itself still commits under A.
+    const tx = await db.bankTransaction.findUniqueOrThrow({
+      where: { id: a.tx.id },
+    });
+    expect(tx.glAccountId).toBe(a.aiGl.id);
 
-    // Treatment learned under A with the accepted GL.
+    // BR-04 part 3: accepting an AI proposal declares no treatment-learning
+    // intent, and even a declared intent is never an authorization — the
+    // whole post-commit KE phase is skipped, so no entity is resolved at all
+    // (in particular never with B's tenant).
+    expect(resolveEntitySpy).not.toHaveBeenCalled();
+
+    // No treatment and no observation were learned under A.
     const treatment = await lookupTreatment(
       adapter(),
       a.company.id,
       knowledge.id,
     );
-    expect(treatment.status).toBe('FOUND');
-    if (treatment.status === 'FOUND') {
-      expect(treatment.glAccountId).toBe(a.aiGl.id);
-    }
+    expect(treatment.status).toBe('NOT_FOUND');
+    expect(
+      await getClassificationObservations(adapter(), a.company.id, knowledge.id),
+    ).toHaveLength(0);
 
-    // Observation recorded under A for that entity.
-    const observations = await getClassificationObservations(
-      adapter(),
-      a.company.id,
-      knowledge.id,
-    );
-    expect(observations.length).toBeGreaterThan(0);
-
-    // No memory row of THIS run belongs to B — learning stayed under A.
+    // No memory row of THIS run exists for either tenant.
     const scopedMemory = await db.memoryItem.findMany({
       where: { companyId: { in: [a.company.id, b.company.id] } },
       select: { companyId: true },
     });
-    expect(scopedMemory.length).toBeGreaterThan(0);
-    for (const item of scopedMemory) {
-      expect(item.companyId).toBe(a.company.id);
-    }
+    expect(scopedMemory).toHaveLength(0);
     expect(b.company.id).not.toBe(a.company.id);
   });
 

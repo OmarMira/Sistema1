@@ -34,8 +34,6 @@ vi.mock('@/lib/import-ai-client', () => ({
 const FIXTURE_DIR = join(__dirname, '../fixtures/boa-statements');
 const FIXTURE_NAME = 'eStmt_2025-03-31.pdf';
 const BUDGET = 100;
-const EXAMPLES_MARKER = 'FEW-SHOT EXAMPLES:';
-const SAMPLE_HEADER = 'MUESTRA DE COORDENADAS';
 const DATE_ANCHOR = /^\d{2}\/\d{2}\/\d{2}$/;
 
 // Deterministic provider-equivalent answer: the same product-valid config
@@ -163,14 +161,22 @@ function tupleOfSample(entry: SampleEntry): string {
   return `${entry.page}|${entry.text}|${entry.relativeX}|${entry.y}`;
 }
 
+/**
+ * The learning prompt is a JSON envelope whose `coordinateSample` field is the
+ * product's real sampling output (src/lib/bank-profile-onboarding.ts:340-345).
+ * Reading that field — instead of slicing prose — is what makes every geometry
+ * expectation below a measurement of the product's sampler.
+ */
 function parseCoordinateSample(userPrompt: string): SampleEntry[] {
-  const headerAt = userPrompt.indexOf(SAMPLE_HEADER);
-  expect(headerAt).toBeGreaterThanOrEqual(0);
-  const arrayStart = userPrompt.indexOf('[', headerAt);
-  const arrayEnd = userPrompt.indexOf('\n\nCRITICAL:', arrayStart);
-  expect(arrayStart).toBeGreaterThan(headerAt);
-  expect(arrayEnd).toBeGreaterThan(arrayStart);
-  return JSON.parse(userPrompt.slice(arrayStart, arrayEnd)) as SampleEntry[];
+  const envelope = JSON.parse(userPrompt) as {
+    statementText?: unknown;
+    coordinateSample?: unknown;
+    pageWidth?: unknown;
+  };
+  expect(typeof envelope.pageWidth).toBe('number');
+  expect(typeof envelope.statementText).toBe('string');
+  expect(Array.isArray(envelope.coordinateSample)).toBe(true);
+  return envelope.coordinateSample as SampleEntry[];
 }
 
 async function resetFormatState(): Promise<void> {
@@ -366,37 +372,39 @@ describe('Block 5 — Phase 1H.1 coordinate sampling (physical fixture)', () => 
     expect(fullySampledAnchorLines.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('prompt prescribes deriving bounds from the sample, with no fixed range repeated across examples', async () => {
+  it('prompt prescribes deriving bounds from the sample and fixes no universal range', async () => {
     const { systemPrompt, userPrompt } = await runOnboarding();
 
-    const examplesAt = systemPrompt.indexOf(EXAMPLES_MARKER);
-    expect(examplesAt).toBeGreaterThan(0);
-    const normative = systemPrompt.slice(0, examplesAt);
+    // NO_{FIXED_DESCRIPTION,UNIVERSAL_FIXED_DATE,UNIVERSAL_FIXED_AMOUNT}_BOUND:
+    // the prompt prescribes deriving bounds from the sample and contains no
+    // bracketed decimal range anywhere. The prompt ships no worked examples at
+    // all, so no example can prescribe a universal range either
+    // (src/lib/bank-profile-onboarding.ts:318-330: "Derive boundary estimates
+    // from the coordinateSample provided; do NOT apply fixed universal
+    // ranges").
+    expect(systemPrompt).not.toMatch(/\[\s*\d+\.\d+\s*,\s*\d+\.\d+\s*\]/);
+    expect(systemPrompt).toContain('Derive boundary estimates from the coordinateSample provided');
+    expect(systemPrompt).toContain('do NOT apply fixed universal ranges');
 
-    // NO_{FIXED_DESCRIPTION,UNIVERSAL_FIXED_DATE,UNIVERSAL_FIXED_AMOUNT}_BOUND
-    // _IN_NORMATIVE_PROMPT: no bracketed decimal range outside the few-shot
-    // examples, while the derive-from-sample contract stays in force.
-    expect(normative).not.toMatch(/\[\s*\d+\.\d+\s*,\s*\d+\.\d+\s*\]/);
-    expect(normative).toContain('Derive boundary estimates from the coordinateSample provided');
-    expect(normative).toContain('do NOT apply fixed universal ranges');
-
-    // NO_PRESCRIPTIVE_FIXED_BOUND_PATTERN_IN_ALL_EXAMPLES: for every bound,
-    // the three few-shot examples must show three distinct ranges.
-    const exampleChunks = systemPrompt.slice(examplesAt).split(/EXAMPLE \d/).slice(1);
-    expect(exampleChunks.length).toBe(3);
-    const extractBound = (chunk: string, key: string): string | undefined =>
-      chunk.match(new RegExp(`"${key}"\\s*:\\s*\\[([^\\]]+)\\]`))?.[1]?.trim();
-    for (const key of ['columnRange', 'date', 'description', 'amount']) {
-      const values = exampleChunks.map((chunk) => extractBound(chunk, key));
-      expect(values.every((value) => value !== undefined)).toBe(true);
-      expect(new Set(values).size).toBe(3);
+    // The sample reaches the model as structured data together with the page
+    // width it was normalized against, so a bound is computed from observed
+    // relativeX values rather than copied from a universal range.
+    const envelope = JSON.parse(userPrompt) as {
+      coordinateSample: SampleEntry[];
+      pageWidth: number;
+    };
+    expect(envelope.pageWidth).toBeGreaterThan(0);
+    expect(envelope.coordinateSample.length).toBeGreaterThan(0);
+    for (const entry of envelope.coordinateSample) {
+      const relativeX = Number(entry.relativeX);
+      expect(Number.isFinite(relativeX)).toBe(true);
+      expect(relativeX).toBeGreaterThanOrEqual(0);
+      expect(relativeX).toBeLessThanOrEqual(1);
     }
 
-    // The coordinate-sample section must not claim a prefix of the blocks.
-    const sampleHeader =
-      userPrompt.split('\n').find((line) => line.includes(SAMPLE_HEADER)) ?? '';
-    expect(sampleHeader.length).toBeGreaterThan(0);
-    expect(sampleHeader).not.toMatch(/primeros/i);
+    // The prompt never claims a prefix of the blocks.
+    expect(userPrompt).not.toMatch(/primeros/i);
+    expect(systemPrompt).not.toMatch(/first \d+ (?:blocks|lines)/i);
   });
 
   it('DETERMINISTIC_SAMPLING: two independent onboarding runs send the identical sample', async () => {

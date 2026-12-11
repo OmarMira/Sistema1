@@ -20,8 +20,10 @@ import { db } from '@/lib/db';
 //     post: the generated journal entries stay 'draft' (reviewable/postable via
 //     POST /api/journal/[id] { action: 'post' }). Without a review requirement
 //     entries keep posting exactly as today.
-// (c) Reconciliation 'complete' requires difference == 0 AND zero unmatched
-//     (unreconciled, non-ignored) transactions for the bank account.
+// (c) Reconciliation 'complete' is allowed with pending items: a non-zero
+//     difference and unmatched (unreconciled, non-ignored) transactions are
+//     recorded as blockers in the audit trail instead of refusing the close
+//     (S22e — "cierre de período conciliado con pendientes").
 // (d) Unreconcile is refused for transactions belonging to a COMPLETED period.
 // (e) Batch RuleApplyRecord rows carry ruleId provenance.
 // (f) Deleting a rule records RULE_DELETED provenance in the audit trail and
@@ -300,27 +302,43 @@ describe('S22 — rules and reconciliation guards', () => {
       return { ...seed, counterGl, period };
     }
 
-    it('rejects completion with 400 and lists the blockers when unmatched transactions remain', async () => {
+    it('completes the period and records the unmatched blockers in the audit trail', async () => {
       const seed = await seedBalancedPeriod('c1');
       const tx = await createTransaction(seed, 'UNMATCHED PAYMENT');
 
       const res = await postComplete(seed.company.id, seed.bankAccount.id, seed.period.id);
       const body = await res.json();
 
-      expect(res.status).toBe(400);
-      expect(body.success).toBe(false);
-      expect(body.blockers.unmatchedCount).toBe(1);
-      expect(body.blockers.unmatchedTransactionIds).toContain(tx.id);
-      expect(body.blockers.difference).toBe(0);
-      expect(String(body.error)).toMatch(/unmatched|no conciliad/i);
+      // Unmatched transactions are a recorded blocker, not a refusal.
+      expect(res.status).toBe(200);
+      expect(body.success).toBe(true);
+      expect(body.period.status).toBe('completed');
+
+      const audit = await db.auditLog.findFirstOrThrow({
+        where: {
+          companyId: seed.company.id,
+          action: 'complete_reconciliation_period',
+          entityId: seed.period.id,
+        },
+      });
+      const details = JSON.parse(audit.details ?? '{}');
+      expect(details.blockers.unmatchedCount).toBe(1);
+      expect(details.blockers.unmatchedTransactionIds).toContain(tx.id);
+      expect(details.blockers.difference).toBe('0.00');
+      expect(details.blockers.periodCanClose).toBe(true);
+
+      // Recording the blocker never reconciles the pending transaction.
+      const txAfter = await db.bankTransaction.findUniqueOrThrow({ where: { id: tx.id } });
+      expect(txAfter.isReconciled).toBe(false);
+      expect(txAfter.reconciliationPeriodId).toBeNull();
 
       const periodAfter = await db.reconciliationPeriod.findUniqueOrThrow({
         where: { id: seed.period.id },
       });
-      expect(periodAfter.status).toBe('open');
+      expect(periodAfter.status).toBe('completed');
     });
 
-    it('rejects completion with 400 when the difference is not zero', async () => {
+    it('completes the period and records a non-zero difference blocker in the audit trail', async () => {
       const seed = await seedBalancedPeriod('c2');
       // Break the balance: book balance 2000 vs statement 2500.
       await db.bankStatement.update({
@@ -331,16 +349,29 @@ describe('S22 — rules and reconciliation guards', () => {
       const res = await postComplete(seed.company.id, seed.bankAccount.id, seed.period.id);
       const body = await res.json();
 
-      expect(res.status).toBe(400);
-      expect(body.success).toBe(false);
-      expect(body.blockers.difference).toBe(500);
-      expect(body.blockers.unmatchedCount).toBe(0);
-      expect(String(body.error)).toMatch(/difference|diferencia/i);
+      // A non-zero difference is a recorded blocker, not a refusal.
+      expect(res.status).toBe(200);
+      expect(body.success).toBe(true);
+      expect(body.period.status).toBe('completed');
+      expect(Number(body.period.difference)).toBe(500);
+
+      const audit = await db.auditLog.findFirstOrThrow({
+        where: {
+          companyId: seed.company.id,
+          action: 'complete_reconciliation_period',
+          entityId: seed.period.id,
+        },
+      });
+      const details = JSON.parse(audit.details ?? '{}');
+      expect(details.blockers.difference).toBe('500.00');
+      expect(details.blockers.differenceInCents).toBe(50000);
+      expect(details.blockers.unmatchedCount).toBe(0);
 
       const periodAfter = await db.reconciliationPeriod.findUniqueOrThrow({
         where: { id: seed.period.id },
       });
-      expect(periodAfter.status).toBe('open');
+      expect(periodAfter.status).toBe('completed');
+      expect(Number(periodAfter.difference)).toBe(500);
     });
 
     it('completes the period when difference == 0 and nothing is unmatched', async () => {

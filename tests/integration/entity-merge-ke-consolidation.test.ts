@@ -659,12 +659,23 @@ describe('T7A — direct-decision treatment keeps KE authority after merge', () 
     const source = await createEntity(company.id, 'Sherwin Williams');
     const target = await createEntity(company.id, 'Sherwin Williams Depot');
 
-    await learnEntityTreatment(
+    const learn = await learnEntityTreatment(
       adapter, company.id, source.id, 'gl-t7a-paint', 'debit', 'user_correction', 'tx-t7a',
     );
+    if (learn.status !== 'CREATED') throw new Error(`treatment learn failed: ${learn.status}`);
+    // A direct decision requires confidence 'certain' plus accredited human
+    // provenance; a freshly learned treatment is 'tentative' and never decides
+    // (src/lib/services/import.service.ts:365-370, same fixture as
+    // tests/memory/authorized-pattern-match.test.ts T14).
+    const promoted = await evolveClassificationConfidence(
+      adapter, company.id, learn.itemId, 'certain', 'human_confirmation',
+    );
+    expect(promoted.status).toBe('UPDATED');
 
     const ruleSpy = makeRuleSpy();
-    const pre = await resolveImportDecision(adapter, company.id, 'Sherwin Williams', ruleSpy);
+    // Movement direction is validated input: omitting it yields source 'pending'
+    // without lookup or fallback (src/lib/services/import.service.ts:301-303).
+    const pre = await resolveImportDecision(adapter, company.id, 'Sherwin Williams', ruleSpy, 'debit');
     expect(pre).toEqual({ source: 'ke', glAccountId: 'gl-t7a-paint', matchedRuleId: null });
     expect(ruleSpy).not.toHaveBeenCalled();
 
@@ -676,7 +687,7 @@ describe('T7A — direct-decision treatment keeps KE authority after merge', () 
     });
 
     const ruleSpy2 = makeRuleSpy();
-    const post = await resolveImportDecision(adapter, company.id, 'Sherwin Williams', ruleSpy2);
+    const post = await resolveImportDecision(adapter, company.id, 'Sherwin Williams', ruleSpy2, 'debit');
     expect(post).toEqual({ source: 'ke', glAccountId: 'gl-t7a-paint', matchedRuleId: null });
     expect(ruleSpy2).not.toHaveBeenCalled();
   });
@@ -701,7 +712,7 @@ describe('T7B — uncertain treatment keeps rule-engine fallback after merge', (
 
     const preSpy = makeRuleSpy();
     const pre = await resolveImportDecision(
-      adapter, company.id, 'Burger King Caballito', preSpy,
+      adapter, company.id, 'Burger King Caballito', preSpy, 'debit',
     );
     expect(pre.source).toBe('rule_engine');
     expect(pre.glAccountId).toBe('gl-rule-engine');
@@ -725,7 +736,7 @@ describe('T7B — uncertain treatment keeps rule-engine fallback after merge', (
     // Fallback behavior preserved: still decides via rule engine.
     const postSpy = makeRuleSpy();
     const post = await resolveImportDecision(
-      adapter, company.id, 'Burger King Caballito', postSpy,
+      adapter, company.id, 'Burger King Caballito', postSpy, 'debit',
     );
     expect(post.source).toBe('rule_engine');
     expect(post.glAccountId).toBe('gl-rule-engine');
@@ -762,7 +773,7 @@ describe('T7C — conflict-degraded behavior recovers after resolve + rehabilita
 
     const fallbackSpy = makeRuleSpy();
     const degraded = await resolveImportDecision(
-      adapter, company.id, 'Mostro Pizza', fallbackSpy,
+      adapter, company.id, 'Mostro Pizza', fallbackSpy, 'debit',
     );
     expect(degraded.source).toBe('rule_engine');
     expect(fallbackSpy).toHaveBeenCalledTimes(1);
@@ -784,7 +795,7 @@ describe('T7C — conflict-degraded behavior recovers after resolve + rehabilita
 
     const ruleSpy = makeRuleSpy();
     const recovered = await resolveImportDecision(
-      adapter, company.id, 'Mostro Pizza', ruleSpy,
+      adapter, company.id, 'Mostro Pizza', ruleSpy, 'debit',
     );
     expect(recovered).toEqual({
       source: 'ke',

@@ -1,16 +1,26 @@
-// KE-WRITE-001 — Promotion NOT_FOUND observability tests
+// KE-WRITE-001 — Promotion NOT_FOUND observability (BR-04 part 3 gate)
 //
-// Contract: when evolveClassificationConfidence returns NOT_FOUND inside
-// promoteConfirmedTreatment (an internal anomaly: itemId comes from a
-// successful learnEntityTreatment in the same request and no delete path
-// exists), the anomaly must be EXPLICITLY OBSERVABLE at error severity:
-//   - log identifies stage='confidence_promotion', error='item_not_found'
-//   - no throw, no retry, no rollback; accounting transaction stands
-//   - HTTP response contract unchanged (200 with the corrected transaction)
-//   - NO ConfidenceLog and NO TraceabilityLog created (no fabricated evidence)
-//   - confidence not mutated
-// UNCHANGED remains a legitimate silent no-op; ERROR keeps its existing
-// warn behavior; KE-EVOL-005 pending-conflict promotion gate is untouched.
+// The promotion anomaly contract below used to be observable through
+// PATCH /api/transactions/[id]: when evolveClassificationConfidence returned
+// NOT_FOUND inside promoteConfirmedTreatment, the anomaly was logged at error
+// severity with stage='confidence_promotion', error='item_not_found'.
+//
+// BR-04 part 3 (implicit learning separation) made that phase unreachable from
+// this boundary: the route passes `learnTreatment: false`, so
+// `isTreatmentLearningAuthorized` denies and `executeKnowledgeEnginePhase`
+// returns before learn/promote/observe/detect/degrade. The promotion-anomaly
+// code path therefore cannot run here any more, and this file no longer claims
+// it does. What it pins instead, on the same real-accounting wiring:
+//   - the accounting correction still commits exactly once (no throw, no retry)
+//   - NO promotion attempt is made, so no confidence-stage log is emitted and
+//     no ConfidenceLog / confidence_changed TraceabilityLog / MemoryItem row
+//     is fabricated
+//   - the skip itself is explicit (stage='treatment_learning_authorization')
+//   - a pending conflict implicating the learned treatment changes nothing,
+//     because nothing is learned here
+// The NOT_FOUND/fail-closed mapping inside promoteConfirmedTreatment is still
+// implemented (transaction-reclassification.service.ts) and must be re-pinned
+// here if a server-validated treatment-learning authorization is ever added.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -237,7 +247,7 @@ async function runPatch(): Promise<Response> {
   return PATCH(makeRequest(), patchContext());
 }
 
-describe('KE-WRITE-001 — promotion NOT_FOUND observability', () => {
+describe('KE-WRITE-001 — promotion NOT_FOUND observability (gated at the boundary)', () => {
   beforeEach(() => {
     db.reset();
     vi.clearAllMocks();
@@ -257,36 +267,38 @@ describe('KE-WRITE-001 — promotion NOT_FOUND observability', () => {
     } as never);
   });
 
-  // T1+T2+T3: NOT_FOUND → observable error-level log with stage=confidence_promotion,
-  // error=item_not_found, unambiguous identifiers.
-  it('NOT_FOUND → logger.error stage=confidence_promotion error=item_not_found', async () => {
+  function expectLearningGated(): void {
+    expect(evolveClassificationConfidence).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith(
+      '[KE] Post-commit learning skipped — no server-validated treatment-learning authorization',
+      expect.objectContaining({
+        transactionId: TX_ID,
+        companyId: COMPANY,
+        stage: 'treatment_learning_authorization',
+      }),
+    );
+  }
+
+  // A NOT_FOUND promotion can never be produced: promotion never runs, so no
+  // confidence_promotion / item_not_found log can be emitted either.
+  it('armed NOT_FOUND → no promotion attempt, no stage=confidence_promotion log', async () => {
     (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'NOT_FOUND',
     });
 
     const res = await runPatch();
 
-    expect(logger.error).toHaveBeenCalledTimes(1);
-    expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining('Confidence promotion failed — accounting correction stands'),
-      expect.objectContaining({
-        stage: 'confidence_promotion',
-        error: 'item_not_found',
-        companyId: COMPANY,
-        entityId: ENTITY,
-        transactionId: TX_ID,
-      }),
-    );
+    expect(res.status).toBe(200);
+    expectLearningGated();
+    expect(logger.error).not.toHaveBeenCalled();
     expect(logger.warn).not.toHaveBeenCalledWith(
       expect.stringContaining('Confidence promotion failed'),
       expect.anything(),
     );
   });
 
-  // T4+T5+T6+T7+T8: NOT_FOUND → accounting PATCH succeeds, response contract
-  // unchanged (200 + corrected transaction), no throw, no retry
-  // (evolve called exactly once).
-  it('NOT_FOUND → HTTP 200, accounting committed, no throw, no retry', async () => {
+  // Accounting stands: 200 + corrected transaction, committed once, no retry.
+  it('armed NOT_FOUND → HTTP 200, accounting committed once, no throw, no retry', async () => {
     (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'NOT_FOUND',
     });
@@ -296,19 +308,14 @@ describe('KE-WRITE-001 — promotion NOT_FOUND observability', () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.transaction.glaccountId ?? body.transaction.glAccountId).toBe('gl-b');
-    // T5: accounting mutation really persisted through the mock db pipeline
-    expect(db.bankTransaction.update).toHaveBeenCalled();
-    // T7: exactly one promotion attempt — no retry
-    expect(evolveClassificationConfidence).toHaveBeenCalledTimes(1);
+    // The only GL write is the accounting one, and there is exactly one.
+    expect(db.bankTransaction.update).toHaveBeenCalledTimes(1);
     // No fabricated HTTP error / contract change
     expect(body.error).toBeUndefined();
   });
 
-  // T9+T10: NOT_FOUND → NO ConfidenceLog and NO confidence-related
-  // TraceabilityLog row (no fabricated C11 evidence for a mutation that
-  // never happened). Observation evidence traceability rows from the
-  // separate observation stage are legitimate and expected.
-  it('NOT_FOUND → no ConfidenceLog, no confidence_changed TraceabilityLog', async () => {
+  // No fabricated C11 evidence for a promotion that never happened.
+  it('armed NOT_FOUND → no ConfidenceLog, no confidence_changed TraceabilityLog', async () => {
     (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'NOT_FOUND',
     });
@@ -321,23 +328,23 @@ describe('KE-WRITE-001 — promotion NOT_FOUND observability', () => {
       (row) => (row.action as string | undefined) === 'confidence_changed',
     );
     expect(confidenceChanged).toHaveLength(0);
+    // Not even an observation traceability row: the whole phase is skipped.
+    expect(db.traceabilityLogs).toHaveLength(0);
   });
 
-  // T11: NOT_FOUND → confidence not mutated (nothing to mutate; the item
-  // cannot be found — no update call happened for any knowledge item).
-  it('NOT_FOUND → no knowledge item mutation', async () => {
+  // No knowledge item is mutated by this boundary at all.
+  it('armed NOT_FOUND → no knowledge item mutation', async () => {
     (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'NOT_FOUND',
     });
 
     await runPatch();
 
-    // The mock db update is only hit by the bankTransaction accounting path;
-    // no memoryItem mutation occurred.
     expect(db.memoryItem.update).not.toHaveBeenCalled();
+    expect(db.store.size).toBe(0);
   });
 
-  // T12: UNCHANGED remains a legitimate silent no-op (no error log).
+  // UNCHANGED remains a legitimate silent no-op (no error log).
   it('UNCHANGED → silent no-op, no error-level log', async () => {
     (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'UNCHANGED',
@@ -356,8 +363,8 @@ describe('KE-WRITE-001 — promotion NOT_FOUND observability', () => {
     expect(db.confidenceLog.create).not.toHaveBeenCalled();
   });
 
-  // T13: existing ERROR behavior unchanged — still warn (not error).
-  it('ERROR → still logger.warn, not logger.error', async () => {
+  // An ERROR promotion is equally unreachable — no warn, no error.
+  it('armed ERROR → neither warn nor error level promotion log', async () => {
     (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       status: 'ERROR',
       error: 'PROMOTION_DOWN_FORCED',
@@ -366,62 +373,53 @@ describe('KE-WRITE-001 — promotion NOT_FOUND observability', () => {
     const res = await runPatch();
 
     expect(res.status).toBe(200);
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Confidence promotion failed — accounting correction stands'),
-      expect.objectContaining({
-        stage: 'confidence_promotion',
-        error: 'PROMOTION_DOWN_FORCED',
-        companyId: COMPANY,
-        entityId: ENTITY,
-        transactionId: TX_ID,
-      }),
-    );
+    expect(evolveClassificationConfidence).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  // T14: KE-EVOL-005 pending-conflict gate unchanged — when the learned item
-  // is implicated by a pending conflict, promotion is skipped entirely
-  // (evolve never called; gate log preserved).
-  it('pending conflict implicated → promotion skipped, evolve NOT called', async () => {
-    await seedPendingConflictImplication();
+  // A genuinely implicated pending conflict cannot change the outcome here:
+  // the promotion gate is never consulted because promotion never starts.
+  it('pending conflict implicated → nothing is promoted and no gate log is emitted', async () => {
+    const implicatedItemId = await seedPendingConflictImplication();
 
     const res = await runPatch();
 
     expect(res.status).toBe(200);
+    expectKnowledgeImplicatedTrue(implicatedItemId);
     expect(evolveClassificationConfidence).not.toHaveBeenCalled();
-    expect(logger.info).toHaveBeenCalledWith(
-      expect.stringContaining('Promotion skipped — exact treatment implicated by pending conflict'),
-      expect.objectContaining({
-        stage: 'confidence_promotion',
-        companyId: COMPANY,
-        entityId: ENTITY,
-        transactionId: TX_ID,
-      }),
-    );
+    expectLearningGated();
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  // T15-adjacent: foreign files untouched is verified by git reconciliation,
-  // not by a test. This test proves the real (non-mocked gate) path still
-  // reaches evolve when NOT implicated — i.e., the gate wiring is intact
-  // end-to-end with the REAL isKnowledgeImplicatedByPendingConflict.
-  it('real gate not implicated → evolve called exactly once with promotion args', async () => {
+  // Real gate wiring: even when NOT implicated, this boundary never reaches
+  // evolve — the authorization gate sits before the KE-EVOL-005 gate.
+  it('real gate not implicated → evolve still not called (authorization gate first)', async () => {
     await runPatch();
 
-    expect(evolveClassificationConfidence).toHaveBeenCalledTimes(1);
-    const call = (evolveClassificationConfidence as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(call[3]).toBe('certain');
-    expect(call[4]).toBe('human_confirmation');
+    expect(evolveClassificationConfidence).not.toHaveBeenCalled();
+    expectLearningGated();
     expect(logger.error).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * The seeded conflict really implicates the learned exact treatment, so the
+ * assertion above cannot pass for the wrong reason (a seed that quietly failed
+ * to create the knowledge state).
+ */
+function expectKnowledgeImplicatedTrue(implicated: boolean): void {
+  if (!implicated) {
+    throw new Error('seed failed: the pending conflict no longer implicates the learned treatment');
+  }
+}
 
 /**
  * Seed a persisted pending conflict implicating the exact treatment, using
  * the REAL KE pipeline (observation + authorization + detection) so the
  * KE-EVOL-005 gate genuinely fires through production logic.
  */
-async function seedPendingConflictImplication(): Promise<void> {
+async function seedPendingConflictImplication(): Promise<string> {
   const {
     createAdapter,
     recordClassificationObservation,
@@ -467,7 +465,5 @@ async function seedPendingConflictImplication(): Promise<void> {
   // The gate must genuinely implicate the learned exact treatment now.
   const { isKnowledgeImplicatedByPendingConflict } = await import('@/memory/classification-knowledge');
   const implicated = await isKnowledgeImplicatedByPendingConflict(adapter, COMPANY, exactItemId);
-  if (!implicated.implicated) {
-    throw new Error('seed failed: pending conflict does not implicate the learned exact treatment');
-  }
+  return implicated.implicated;
 }

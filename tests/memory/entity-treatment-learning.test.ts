@@ -15,6 +15,17 @@ import {
   learnEntityTreatment,
 } from '../../src/memory/classification-knowledge';
 import type { ClassificationContent } from '../../src/memory/classification-knowledge';
+import { requestContext } from '@/lib/context-storage';
+
+/**
+ * Moving a HUMAN-CONFIRMED treatment is a NEW human decision, and production
+ * only accepts it from the authenticated server request context
+ * (`hasHumanSessionAuthority`), never from `source` alone. These tests enter
+ * the context exactly as the HTTP boundary does, so UPDATED stays reachable.
+ */
+function asHumanSession<T>(companyId: string, fn: () => Promise<T>): Promise<T> {
+  return requestContext.run({ userId: 'test-human-reviewer', companyId }, fn);
+}
 
 // ─── Mock MemoryAdapter ─────────────────────────────────────────
 
@@ -195,40 +206,40 @@ describe('learnEntityTreatment', () => {
 
   // ─── UPDATED ─────────────────────────────────────────────────
 
-  // Test 8: same entity + changed GL → UPDATED
+  // Test 8: same entity + changed GL → UPDATED (new human decision)
   it('returns UPDATED when GL changes', async () => {
-    await learnEntityTreatment(
+    await asHumanSession('company_A', () => learnEntityTreatment(
       adapter, 'company_A', 'entity_005', 'gl_100', 'debit', 'user_correction',
-    );
+    ));
 
-    const result = await learnEntityTreatment(
+    const result = await asHumanSession('company_A', () => learnEntityTreatment(
       adapter, 'company_A', 'entity_005', 'gl_999', 'debit', 'user_correction',
-    );
+    ));
     expect(result.status).toBe('UPDATED');
   });
 
-  // Test 9: same entity + changed direction → UPDATED
+  // Test 9: same entity + changed direction → UPDATED (new human decision)
   it('returns UPDATED when direction changes', async () => {
-    await learnEntityTreatment(
+    await asHumanSession('company_A', () => learnEntityTreatment(
       adapter, 'company_A', 'entity_006', 'gl_100', 'debit', 'user_correction',
-    );
+    ));
 
-    const result = await learnEntityTreatment(
+    const result = await asHumanSession('company_A', () => learnEntityTreatment(
       adapter, 'company_A', 'entity_006', 'gl_100', 'credit', 'user_correction',
-    );
+    ));
     expect(result.status).toBe('UPDATED');
   });
 
-  // Test 10: UPDATED preserves MemoryItem.id
+  // Test 10: UPDATED preserves MemoryItem.id (new human decision)
   it('preserves MemoryItem.id on UPDATE', async () => {
-    const createResult = await learnEntityTreatment(
+    const createResult = await asHumanSession('company_A', () => learnEntityTreatment(
       adapter, 'company_A', 'entity_007', 'gl_100', 'debit', 'user_correction',
-    );
+    ));
     const originalId = (createResult as { itemId: string }).itemId;
 
-    const updateResult = await learnEntityTreatment(
+    const updateResult = await asHumanSession('company_A', () => learnEntityTreatment(
       adapter, 'company_A', 'entity_007', 'gl_999', 'credit', 'user_correction',
-    );
+    ));
     expect(updateResult.status).toBe('UPDATED');
     if (updateResult.status === 'UPDATED') {
       expect(updateResult.itemId).toBe(originalId);
@@ -237,14 +248,14 @@ describe('learnEntityTreatment', () => {
 
   // Test 11: UPDATED preserves previous content in MemoryVersion
   it('creates version with previous content on UPDATE', async () => {
-    await learnEntityTreatment(
+    await asHumanSession('company_A', () => learnEntityTreatment(
       adapter, 'company_A', 'entity_008', 'gl_100', 'debit', 'user_correction',
-    );
+    ));
     const itemId = mockItems[mockItems.length - 1].id;
 
-    await learnEntityTreatment(
+    await asHumanSession('company_A', () => learnEntityTreatment(
       adapter, 'company_A', 'entity_008', 'gl_999', 'credit', 'user_correction',
-    );
+    ));
 
     // Should have 2 versions: initial (v1) and previous (v2)
     const versions = mockVersions.filter((v) => v.itemId === itemId);

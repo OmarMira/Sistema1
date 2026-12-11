@@ -55,12 +55,22 @@ let slowQueryDiagnosticReported = false;
 
 function reportSlowQueryDiagnostic(error: unknown) {
   if (slowQueryDiagnosticReported) return;
-  slowQueryDiagnosticReported = true;
-  // Never the logger: the logger is exactly what may have failed.
-  console.error(
-    '[db] slow-query observability failed; further observability errors will not be reported:',
-    error,
-  );
+  try {
+    // Never the logger: the logger is exactly what may have failed.
+    console.error(
+      '[db] slow-query observability failed; further observability errors will not be reported:',
+      error,
+    );
+  } catch {
+    // A wrapped or instrumented stderr can throw from console.error itself.
+    // There is nowhere left to report that, and letting it escape would
+    // re-enter the Prisma query emitter (or reject the alert promise) — exactly
+    // the failure this guard exists to prevent.
+  } finally {
+    // Recorded only after the attempt: at most one attempt per process, whether
+    // or not the sink survived it.
+    slowQueryDiagnosticReported = true;
+  }
 }
 
 // Register event listeners on the BASE client (they are NOT available on the

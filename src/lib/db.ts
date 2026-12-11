@@ -61,17 +61,23 @@ if (!globalForPrisma.isListenerRegistered) {
 
         trackQueryDuration(query, duration);
 
-        if (duration > 100) {
-          logger.slowQuery(query, duration);
-        }
+        // Observability must never break the data path: anything the logger or
+        // the alert dispatcher throws is swallowed here, because an error
+        // escaping this event handler surfaces as an uncaught exception inside
+        // the Prisma query emitter (and breaks the caller's query in production).
+        try {
+          if (duration > 100) {
+            logger.slowQuery(query, duration);
+          }
 
-        if (duration > 500) {
-          import('./alerts')
-            .then(({ alertIfSlowQuery }) => {
-              alertIfSlowQuery(duration, query);
-            })
-            .catch(() => {});
-        }
+          if (duration > 500) {
+            import('./alerts')
+              .then(({ alertIfSlowQuery }) => {
+                alertIfSlowQuery(duration, query);
+              })
+              .catch(() => {});
+          }
+        } catch {}
       },
     );
   }

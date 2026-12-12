@@ -63,6 +63,22 @@ function resolveStageTimeout(value = process.env.CI_STAGE_TIMEOUT_MS) {
   }
   return Number(value);
 }
+const defaultDockerTimeoutMs = 180_000;
+// Docker commands used to inherit the stage budget (30 s for every captured
+// command), so on a runner with a cold image cache `docker run` was killed
+// mid-pull with SIGTERM and surfaced as `Docker run failed (exit 143)` -- an
+// infrastructure stall that looked like a product failure. Docker therefore has
+// its own, larger budget, and exceeding it is reported as a timeout.
+function resolveDockerTimeout(value = process.env.CI_DOCKER_TIMEOUT_MS) {
+  if (value === undefined || value === '') return defaultDockerTimeoutMs;
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
+    throw new Error(`CI_DOCKER_TIMEOUT_MS must be a positive integer number of milliseconds, got "${value}"`);
+  }
+  if (Number(value) > maxStageTimeoutMs) {
+    throw new Error(`CI_DOCKER_TIMEOUT_MS must be a positive integer number of milliseconds no greater than ${maxStageTimeoutMs}, got "${value}"`);
+  }
+  return Number(value);
+}
 function exec(command, args, env, capture = false, timeoutMs = capture ? 30_000 : defaultStageTimeoutMs) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: root, env, windowsHide: true,
@@ -84,6 +100,7 @@ function exec(command, args, env, capture = false, timeoutMs = capture ? 30_000 
 }
 async function run(args) {
   const stageTimeoutMs = resolveStageTimeout(); // Fail fast before any Docker invocation.
+  const dockerTimeoutMs = resolveDockerTimeout(); // Same fail-fast rule for the Docker budget.
   const host = localDockerHost(); // Refuse remote contexts before any Docker invocation.
   const owner = `proof-${randomBytes(16).toString('hex')}`;
   const name = `sistema1-ci-${randomBytes(12).toString('hex')}`;
@@ -91,7 +108,8 @@ async function run(args) {
   const env = { ...process.env, DOCKER_HOST: host, DOCKER_CONTEXT: '',
     NODE_ENV: 'test', HMAC_SECRET: 'ci-isolated-hmac-not-production', SESSION_SECRET: 'ci-isolated-session-not-production' };
   const docker = async (params, capture = true) => {
-    const result = await exec('docker', ['--host', host, ...params], env, capture);
+    const result = await exec('docker', ['--host', host, ...params], env, capture, dockerTimeoutMs);
+    if (result.timedOut) throw new Error(`Docker ${params[0]} timed out after ${dockerTimeoutMs} ms (CI_DOCKER_TIMEOUT_MS); a cold image pull is the usual cause`);
     if (result.code !== 0) throw new Error(`Docker ${params[0]} failed (exit ${result.code})`);
     return result.stdout.trim();
   };

@@ -52,7 +52,7 @@ import { ConfirmedRelationshipNotice } from './ConfirmedRelationshipNotice';
 import type { ConfirmedRelationshipFact } from '@/lib/services/confirmed-relationship';
 import { ROLE_LABELS } from '@/lib/constants/entity-roles';
 import type { EntityRole } from '@/lib/constants/entity-roles';
-import { TRANSACTION_INTENT_VALUES } from '@/lib/constants/transaction-intent';
+import { TRANSACTION_INTENT_VALUES, transactionIntentSchema } from '@/lib/constants/transaction-intent';
 import { classifyDirection } from '@/lib/services/direction-filter';
 import { EntityAccountGuidance } from './EntityAccountGuidance';
 import type { AccountGuidance, GuidanceAccount } from '@/lib/services/entity-account-guidance';
@@ -1571,8 +1571,13 @@ function CompanyOnboarding({
         setState(name, 'saved');
         // A successful save belongs to the reviewed group on screen, never to the whole entity.
         const savedGroupId = reviewGroup[candidateKey(name)] ?? activeReviewGroup?.id;
+        const savedIntent = extra?.intent;
         if (savedGroupId) {
           setSavedGroupDecisions((prev) => ({ ...prev, [decisionKey(name, savedGroupId)]: true }));
+          if (savedIntent) {
+            const groupIntentKey = decisionKey(name, savedGroupId);
+            setGroupIntents((prev) => ({ ...prev, [groupIntentKey]: savedIntent }));
+          }
         }
         const resolution = evaluateCandidateResolution(candidate, outcome, glAccounts, language === 'es');
         if (resolution.complete) {
@@ -1728,6 +1733,9 @@ function CompanyOnboarding({
         );
         setRememberedKeys((prev) => ({ ...prev, [key]: true }));
         setSavedGroupDecisions((prev) => ({ ...prev, [key]: true }));
+        // The group's chosen intent belongs to that group: keep it on the same per-group
+        // record the reviewed rule reads, so switching groups never loses it.
+        setGroupIntents((prev) => ({ ...prev, [key]: intent }));
         // Keep reviewing the group whose decision was just saved: moving to a sibling group is
         // the user's choice, and the saved account never leaks into that sibling's card.
         setReviewGroup((prev) => ({ ...prev, [candidateKey(candidate.id)]: group.id }));
@@ -3198,6 +3206,9 @@ function CompanyOnboarding({
                           const matches = glAccounts.filter(
                             (account) => account.code === groupAccounts[activeGroupKey],
                           );
+                          // The reviewed group's already-chosen intent travels into the rule;
+                          // an unusable value is omitted rather than sent as garbage.
+                          const groupIntent = transactionIntentSchema.safeParse(groupIntents[activeGroupKey]);
                           setPrepared({
                             companyId,
                             candidateId: name,
@@ -3207,6 +3218,7 @@ function CompanyOnboarding({
                               group: activeReviewGroup,
                               meaning: concept,
                               account: matches.length === 1 ? matches[0] : undefined,
+                              ...(groupIntent.success ? { intent: groupIntent.data } : {}),
                             },
                           });
                         }}

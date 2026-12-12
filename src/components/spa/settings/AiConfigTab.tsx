@@ -391,7 +391,7 @@ export default function AiConfigTab() {
                 status.includes('✅')
                   ? 'bg-success/15 border-success/40 text-success-text'
                   : status.includes('⚠️')
-                    ? 'bg-yellow-50 border-yellow-200 text-yellow-800'
+                    ? 'bg-warning/15 border-warning/40 text-warning'
                     : 'bg-red-50 border-red-200 text-red-800'
               }`}
             >

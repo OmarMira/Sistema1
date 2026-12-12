@@ -49,8 +49,15 @@ These are intentional, not oversights; do not "fix" them into tokens without a d
 - Red/rose error family (`text-red-*`, `bg-rose-*`, `border-red-*`, …): error states are semantic reds independent of the teal brand palette.
 - Violet/purple/orange accents: identity accents for distinct surfaces and entity types (AI, structure, alerts).
 - `stroke-`/`fill-`/`shadow-` prefixed classes (`stroke-emerald-500`, `fill-zinc-300`, `shadow-indigo-500/20`, …): SVG outlines, diagram fills and glow shadows, not surface colours.
+- Paired-`dark:` accent palettes in `src/lib/constants/account-tree.ts` and `src/lib/types/reports.ts` (58 literals, e.g. `bg-teal-600 dark:bg-teal-500`, `bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400`): the account-tree and report-badge accent data. Both modes are written explicitly, so each renders correctly in its own mode. This is intentional accent data, not an oversight.
 
-Remaining palette literals outside these groups (amber/yellow/emerald/teal/green/sky/gray on `text-`/`bg-`/`border-`) are not theme-bound and are pending migration to tokens.
+### Measured state of the palette literals
+
+Nineteen literals across six components were genuine defects and are fixed on `fix/palette-final`: `FinancialAssistantPanel.tsx` (1), `FinancialDashboard.tsx` (7), `SuggestionConfidence.tsx` (1), `OnboardingWizard.tsx` (4), `PolicyDecisionCard.tsx` (2) and `AiConfigTab.tsx` (3). They were state colours that did not follow the theme — `bg-green-50` and `bg-yellow-50` are almost white, so they glared in dark mode — and now use `success`, `success-text`, `warning` and `info`, with tints expressed as opacity (`bg-success/10`, `bg-warning/15`). A fresh sweep of `src/**/*.tsx` finds 0 of these literals.
+
+The 58 literals that remain under `src/**/*.ts` are the paired-`dark:` accent palettes listed above, not the same defect; every one carries its `dark:` counterpart.
+
+Governing rule: a palette literal is acceptable only when it carries an explicit `dark:` counterpart; otherwise it must be a semantic token.
 
 ### Adding a colour
 

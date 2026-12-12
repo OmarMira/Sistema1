@@ -89,7 +89,7 @@ export function FinancialAssistantPanel({ companyId }: { companyId: string }) {
   const severityConfig = {
     info: { icon: <Info className="text-info size-4 mt-0.5" />, badge: 'outline' },
     warning: {
-      icon: <AlertCircle className="text-yellow-500 size-4 mt-0.5" />,
+      icon: <AlertCircle className="text-warning size-4 mt-0.5" />,
       badge: 'secondary',
     },
     critical: {

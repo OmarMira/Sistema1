@@ -35,7 +35,7 @@ function ActionIcon({ action }: { action: string }) {
     case 'ALLOW':
       return <ShieldCheck className="size-4 text-success-text" />;
     case 'WARN':
-      return <ShieldAlert className="size-4 text-yellow-600 dark:text-yellow-400" />;
+      return <ShieldAlert className="size-4 text-warning" />;
     case 'CONFIRM':
       return <HelpCircle className="size-4 text-orange-600 dark:text-orange-400" />;
     case 'BLOCK':

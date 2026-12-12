@@ -126,32 +126,32 @@ export function FinancialDashboard({ companyId }: { companyId: string }) {
         </CardHeader>
         <CardContent className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div
-            className={`p-3 rounded ${alerts.pendingReconciliation > 0 ? 'bg-yellow-50' : 'bg-green-50'}`}
+            className={`p-3 rounded ${alerts.pendingReconciliation > 0 ? 'bg-warning/10' : 'bg-success/10'}`}
           >
             <p className="text-sm text-muted-foreground">Conciliaciones Pendientes</p>
             <p className="text-xl font-bold">{alerts.pendingReconciliation}</p>
           </div>
           <div
-            className={`p-3 rounded ${alerts.unlockedPastPeriods > 0 ? 'bg-red-50' : 'bg-green-50'}`}
+            className={`p-3 rounded ${alerts.unlockedPastPeriods > 0 ? 'bg-red-50' : 'bg-success/10'}`}
           >
             <p className="text-sm text-muted-foreground">Períodos Pasados Abiertos</p>
             <p className="text-xl font-bold">{alerts.unlockedPastPeriods}</p>
           </div>
           <div
-            className={`p-3 rounded ${alerts.draftsInLockedPeriods > 0 ? 'bg-red-50' : 'bg-green-50'}`}
+            className={`p-3 rounded ${alerts.draftsInLockedPeriods > 0 ? 'bg-red-50' : 'bg-success/10'}`}
           >
             <p className="text-sm text-muted-foreground">Borradores en Período Cerrado</p>
             <p className="text-xl font-bold">{alerts.draftsInLockedPeriods}</p>
           </div>
           <div
-            className={`p-3 rounded ${alerts.status === 'HEALTHY' ? 'bg-green-50' : 'bg-yellow-50'}`}
+            className={`p-3 rounded ${alerts.status === 'HEALTHY' ? 'bg-success/10' : 'bg-warning/10'}`}
           >
             <p className="text-sm text-muted-foreground">Estado General</p>
             <p className="text-xl font-bold flex items-center gap-2">
               {alerts.status === 'HEALTHY' ? (
                 <CheckCircle aria-hidden="true" className="w-5 h-5 text-success-text" />
               ) : (
-                <AlertTriangle aria-hidden="true" className="w-5 h-5 text-yellow-600" />
+                <AlertTriangle aria-hidden="true" className="w-5 h-5 text-warning" />
               )}
               {alerts.status}
             </p>

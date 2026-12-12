@@ -279,9 +279,9 @@ export function OnboardingWizard() {
       case 4:
         return (
           <div className="text-center space-y-4 py-8">
-            <AlertCircle className="mx-auto h-12 w-12 text-yellow-500" />
+            <AlertCircle className="mx-auto h-12 w-12 text-warning" />
             <p className="text-sm text-muted-foreground">{t('onboarding.step4.description')}</p>
-            <p className="text-xs text-yellow-600 font-semibold">{t('onboarding.step4.note')}</p>
+            <p className="text-xs text-warning font-semibold">{t('onboarding.step4.note')}</p>
           </div>
         );
       case 5:
@@ -305,8 +305,8 @@ export function OnboardingWizard() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-teal-50/40 via-background to-indigo-50/20 p-4">
-      <Card className="w-full max-w-lg shadow-2xl border-t-4 border-t-teal-600">
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-info/10 via-background to-info/5 p-4">
+      <Card className="w-full max-w-lg shadow-2xl border-t-4 border-t-info">
         <CardHeader>
           <CardTitle className="text-2xl font-bold tracking-tight text-foreground">
             {t('onboarding.title')}

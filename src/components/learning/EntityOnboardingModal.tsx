@@ -3209,6 +3209,8 @@ function CompanyOnboarding({
                           // The reviewed group's already-chosen intent travels into the rule;
                           // an unusable value is omitted rather than sent as garbage.
                           const groupIntent = transactionIntentSchema.safeParse(groupIntents[activeGroupKey]);
+                          // Same for the name role already established for this candidate.
+                          const observedNameRole = provisionalIdentities[name]?.nameRole;
                           setPrepared({
                             companyId,
                             candidateId: name,
@@ -3219,6 +3221,7 @@ function CompanyOnboarding({
                               meaning: concept,
                               account: matches.length === 1 ? matches[0] : undefined,
                               ...(groupIntent.success ? { intent: groupIntent.data } : {}),
+                              ...(observedNameRole ? { observedNameRole } : {}),
                             },
                           });
                         }}

@@ -4,6 +4,19 @@ import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 type Condition = { field: string; operator: string; value: string };
 const present = (s: unknown): s is string => typeof s === 'string' && !!s.trim();
 
+// The bank rule stores the name role as an uppercase enum (prisma/schema.prisma).
+// The reviewed context carries the ObservedNameRole union, so the value is
+// translated here and an unrecognised role is dropped instead of sent.
+export type PersistedObservedNameRole = 'PAYER' | 'PAYEE' | 'MENTIONED_ONLY' | 'MIXED' | 'UNKNOWN';
+const PERSISTED_NAME_ROLES: Record<string, PersistedObservedNameRole> = {
+  payer: 'PAYER', payee: 'PAYEE', mentioned_only: 'MENTIONED_ONLY', mixed: 'MIXED', unknown: 'UNKNOWN',
+};
+
+export function persistedObservedNameRole(value: unknown): PersistedObservedNameRole | null {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(PERSISTED_NAME_ROLES, value)
+    ? PERSISTED_NAME_ROLES[value] : null;
+}
+
 export function previewKey(companyId: string, context: ReviewedRuleContext, condition: Condition) {
   return JSON.stringify([companyId, context, condition]);
 }
@@ -42,9 +55,10 @@ export async function submitReviewedCandidate(companyId: string, candidate: Extr
 export function buildReviewedCandidate(companyId: string, context: ReviewedRuleContext, condition: Condition, preview: string | null) {
   if (preview !== previewKey(companyId, context, condition)) return { ok: false, reason: 'preview-required' } as const;
   const evidence = reviewedEvidence(companyId, context, condition);
-  const { group, entityId, entityName, account, meaning, intent } = context;
+  const { group, entityId, entityName, account, meaning, intent, observedNameRole } = context;
   // The reviewed group's intent travels with the rule only when it is a real value.
   const parsedIntent = transactionIntentSchema.safeParse(intent);
+  const parsedNameRole = persistedObservedNameRole(observedNameRole);
   if (!evidence || evidence.bankAccountId.includes('*') || !present(group.id) ||
       (group.direction !== 'credit' && group.direction !== 'debit')) return { ok: false, reason: 'invalid-evidence' } as const;
   if (!present(entityId) || !present(entityName) || !present(meaning) || !present(account?.id)) return { ok: false, reason: 'confirmation-required' } as const;
@@ -52,6 +66,7 @@ export function buildReviewedCandidate(companyId: string, context: ReviewedRuleC
     name: `${entityName} · ${meaning}`, transactionDirection: group.direction, isActive: false,
     ...(group.direction === 'debit' ? { debitGlAccountId: account.id } : { creditGlAccountId: account.id }),
     ...(parsedIntent.success ? { intent: parsedIntent.data } : {}),
+    ...(parsedNameRole ? { observedNameRole: parsedNameRole } : {}),
     conditions: [{ field: 'description', operator: condition.operator, value: condition.value },
       { field: 'bankAccountId', operator: 'equals', value: evidence.bankAccountId }],
   } } as const;

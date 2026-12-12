@@ -19,6 +19,15 @@ enum TransactionIntent {
   OTHER
 }
 
+// The persisted form of ObservedNameRole (src/lib/services/movement-group-interpretation.ts).
+enum ObservedNameRole {
+  PAYER
+  PAYEE
+  MENTIONED_ONLY
+  MIXED
+  UNKNOWN
+}
+
 enum EntityType {
   PERSON
   COMPANY
@@ -406,6 +415,9 @@ model BankRule {
   entityContextId      String?
   isManuallyEdited     Boolean              @default(false)
   intent               TransactionIntent?
+  // Advisory: the name role the operator already confirmed for the reviewed group.
+  // Nullable on purpose — existing rules carry no decision and are never backfilled.
+  observedNameRole     ObservedNameRole?
   createdAt            DateTime             @default(now())
   updatedAt            DateTime             @updatedAt
   creditGlAccount      GlAccount?           @relation("CreditRuleGlAccount", fields: [creditGlAccountId], references: [id], onDelete: SetNull)

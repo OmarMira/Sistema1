@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { ObservedNameRole } from '@prisma/client';
 import { db } from '@/lib/db';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
@@ -18,6 +20,10 @@ const bankRuleEntityContextAuditSelect = {
   role: true,
   pattern: true,
 } as const;
+
+// Advisory metadata: an unrecognised name role is ignored, never fatal, so it can
+// never block creating a rule. The Prisma enum is the authority for the labels.
+const observedNameRoleSchema = z.enum(ObservedNameRole);
 
 // ─── GET /api/bank-rules ───────────────────────────────────────────
 // List bank rules for a company, sorted by priority. Includes GL account info.
@@ -143,6 +149,9 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       return NextResponse.json({ error: 'Invalid intent value' }, { status: 400 });
     }
     const parsedIntent = intentResult === null ? null : intentResult.data;
+
+    const observedNameRoleResult = observedNameRoleSchema.safeParse(body.observedNameRole);
+    const parsedObservedNameRole = observedNameRoleResult.success ? observedNameRoleResult.data : null;
 
     // Validate required fields
     if (!name?.trim()) {
@@ -495,6 +504,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
         conditionValue: scope.bankAccountId ? String(legacyCondition.value) : conditionValue || conditions[0]?.value || null,
         transactionDirection,
         intent: parsedIntent,
+        observedNameRole: parsedObservedNameRole,
         glAccountId: glAccountId || debitGlAccountId || creditGlAccountId || null,
         // V2 fields
         conditions: conditions,

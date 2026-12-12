@@ -1,4 +1,5 @@
 import type { ReviewedRuleContext } from './ConversationalRuleBuilder';
+import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 
 type Condition = { field: string; operator: string; value: string };
 const present = (s: unknown): s is string => typeof s === 'string' && !!s.trim();
@@ -41,13 +42,16 @@ export async function submitReviewedCandidate(companyId: string, candidate: Extr
 export function buildReviewedCandidate(companyId: string, context: ReviewedRuleContext, condition: Condition, preview: string | null) {
   if (preview !== previewKey(companyId, context, condition)) return { ok: false, reason: 'preview-required' } as const;
   const evidence = reviewedEvidence(companyId, context, condition);
-  const { group, entityId, entityName, account, meaning } = context;
+  const { group, entityId, entityName, account, meaning, intent } = context;
+  // The reviewed group's intent travels with the rule only when it is a real value.
+  const parsedIntent = transactionIntentSchema.safeParse(intent);
   if (!evidence || evidence.bankAccountId.includes('*') || !present(group.id) ||
       (group.direction !== 'credit' && group.direction !== 'debit')) return { ok: false, reason: 'invalid-evidence' } as const;
   if (!present(entityId) || !present(entityName) || !present(meaning) || !present(account?.id)) return { ok: false, reason: 'confirmation-required' } as const;
   return { ok: true, body: {
     name: `${entityName} · ${meaning}`, transactionDirection: group.direction, isActive: false,
     ...(group.direction === 'debit' ? { debitGlAccountId: account.id } : { creditGlAccountId: account.id }),
+    ...(parsedIntent.success ? { intent: parsedIntent.data } : {}),
     conditions: [{ field: 'description', operator: condition.operator, value: condition.value },
       { field: 'bankAccountId', operator: 'equals', value: evidence.bankAccountId }],
   } } as const;

@@ -31,6 +31,7 @@ import {
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { ROLE_ACCOUNT_MAP } from '@/lib/constants/role-account-map';
 import type { EntityRole } from '@/lib/constants/entity-roles';
+import type { TransactionIntent } from '@/lib/constants/transaction-intent';
 import { logger } from '@/lib/logger';
 import { evaluateCondition } from '@/lib/rule-engine/conditions';
 
@@ -258,6 +259,7 @@ export interface ReviewedRuleContext {
   group: import('@/lib/services/entity-movement-groups').EntityMovementGroup;
   account?: { id: string; code: string; name: string };
   meaning?: string;
+  intent?: TransactionIntent;
 }
 
 function ConditionValue({ value, onChange }: { value: string; onChange: (value: string) => void }) {

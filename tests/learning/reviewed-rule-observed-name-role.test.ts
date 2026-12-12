@@ -52,7 +52,11 @@ function buildOk(context: ReviewedRuleContext) {
   return candidate;
 }
 
-/** Mirrors the POST /api/bank-rules handler: the enum is the authority, an unknown value is ignored. */
+/**
+ * Local restatement of the enum rule, used only to assert on the candidate body below.
+ * The route's own parsing and its persistence are covered against the real handler and a
+ * real database in reviewed-rule-observed-name-role-route.test.ts.
+ */
 function routeObservedNameRole(body: Record<string, unknown>) {
   const result = z.enum(PERSISTED_ROLES).safeParse(body.observedNameRole);
   return result.success ? result.data : null;

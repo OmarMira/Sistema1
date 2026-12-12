@@ -6,9 +6,6 @@ const nextConfig: NextConfig = {
   },
   reactStrictMode: true,
   output: 'standalone',
-  // A dev server owns `.next/dev/lock` exclusively, so a second one (the
-  // Playwright harness on another port) needs its own build directory.
-  distDir: process.env.NEXT_DIST_DIR || '.next',
   turbopack: {
     // Pin the Turbopack workspace root to this repo so it is not inferred from a
     // parent directory (e.g. a lockfile outside the Git repository).

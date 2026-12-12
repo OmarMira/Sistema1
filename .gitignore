@@ -13,15 +13,8 @@ node_modules
 # testing
 /coverage
 
-# playwright e2e output
-/test-results/
-/playwright-report/
-/.playwright/
-
 # next.js
 /.next/
-# Dedicated build directory for the Playwright dev server (NEXT_DIST_DIR)
-/.next-e2e/
 /out/
 
 # production

@@ -29,9 +29,12 @@ export default async function globalSetup() {
     '../node_modules/prisma/build/index.js'
   );
 
+  // The test database is built from the checked-in migrations, exactly like
+  // production: `db push` cannot express the CHECK constraints the migrations
+  // add, so a pushed database was a schema production never has.
   execFileSync(
     nodeBin,
-    [prismaScript, 'db', 'push', '--skip-generate'],
+    [prismaScript, 'migrate', 'deploy'],
     {
       stdio: 'inherit',
       env: process.env,

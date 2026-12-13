@@ -9,7 +9,6 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }));
 vi.mock('@/components/spa/admin/AdminUsersPage', () => ({ default: () => null }));
 vi.mock('@/components/spa/admin/AdminCompaniesPage', () => ({ default: () => null }));
 vi.mock('@/components/spa/admin/AdminAuditLogsPage', () => ({ default: () => null }));
-vi.mock('@/components/spa/admin/AdminReadinessDashboardPage', () => ({ default: () => null }));
 vi.mock('@/components/spa/admin/AdminCompanyDetailPage', () => ({ default: () => null }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); useAuthStore.getState().logout(); });
 it('shows a load error instead of zero company and user counts when stats return 401', async () => {

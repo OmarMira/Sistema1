@@ -36,6 +36,8 @@ import { readSuggestionConfidence } from '@/lib/suggestion-confidence';
 import { SuggestionConfidence } from './SuggestionConfidence';
 import { EntityIdentityReview } from './EntityIdentityReview';
 import { ConversationalRuleBuilder, type ReviewedRuleContext } from './ConversationalRuleBuilder';
+// Same lowercase-union → persisted-enum translation the reviewed rule candidate uses.
+import { persistedObservedNameRole } from './reviewed-rule-candidate';
 import { EntityMovementGroups } from './EntityMovementGroups';
 import type { EntityMovementGroup } from '@/lib/services/entity-movement-groups';
 import {
@@ -1534,6 +1536,9 @@ function CompanyOnboarding({
     setEntityErrors((prev) => ({ ...prev, [name]: '' }));
 
     try {
+      // The name role established for this candidate travels with the confirmation,
+      // translated to the persisted enum; an absent or unrecognised role is omitted.
+      const observedNameRole = persistedObservedNameRole(provisionalIdentities[name]?.nameRole);
       const body: Record<string, unknown> = {
         companyId,
         pattern: candidate.canonicalName,
@@ -1541,6 +1546,7 @@ function CompanyOnboarding({
         entityId: candidate.resolvedEntityId,
         role,
         createRule: extra?.createRule ?? false,
+        ...(observedNameRole ? { observedNameRole } : {}),
         ...(extra?.createRule ? { transactionDirection: direction } : {}),
         ...((userDescription || descriptions[name]?.trim()) ? { userDescription: userDescription || descriptions[name]?.trim() } : {}),
         ...(extra?.intent ? { intent: extra.intent } : {}),

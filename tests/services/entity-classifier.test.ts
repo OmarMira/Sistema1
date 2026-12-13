@@ -398,6 +398,141 @@ describe('classifyEntity()', () => {
   });
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// autoCreateRule — observedNameRole as the fourth dedupe condition
+// ═══════════════════════════════════════════════════════════════════════
+
+describe('autoCreateRule() observedNameRole signature', () => {
+  const conditions = [
+    { type: 'description_contains', value: 'toyota' },
+    { type: 'amount_gt', value: 100 },
+  ];
+
+  function storedRule(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'rule-1',
+      entityContextId: 'ctx-1',
+      intent: 'OPERATING_EXPENSE',
+      transactionDirection: 'debit',
+      conditions,
+      glAccountId: 'gl-001',
+      isActive: true,
+      observedNameRole: 'PAYEE',
+      ...overrides,
+    };
+  }
+
+  const dto = {
+    entityContextId: 'ctx-1',
+    pattern: 'TOYOTA',
+    glAccountId: 'gl-001',
+    conditions,
+  };
+
+  function txWith(stored: unknown[]) {
+    const findMany = vi.fn().mockResolvedValue(stored);
+    const create = vi.fn().mockResolvedValue({ id: 'created-rule', isActive: false });
+    return { findMany, create, tx: { bankRule: { findMany, create, update: vi.fn() } } };
+  }
+
+  it('matches when intent, direction, conditions and observedNameRole are all the same', async () => {
+    const { create, tx } = txWith([storedRule()]);
+
+    const result = await autoCreateRule(
+      'comp-1',
+      dto,
+      'debit',
+      'OPERATING_EXPENSE',
+      tx,
+      'PAYEE',
+    );
+
+    expect(create).not.toHaveBeenCalled();
+    expect(result.ruleState).toBe('unchanged-active');
+    expect(result.ruleId).toBe('rule-1');
+  });
+
+  it('does not match when only observedNameRole differs, and creates a rule', async () => {
+    const { create, tx } = txWith([storedRule({ observedNameRole: 'PAYER' })]);
+
+    const result = await autoCreateRule(
+      'comp-1',
+      dto,
+      'debit',
+      'OPERATING_EXPENSE',
+      tx,
+      'PAYEE',
+    );
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(result.ruleState).toBe('created-inactive');
+    expect(result.ruleId).toBe('created-rule');
+  });
+
+  it('persists observedNameRole on the created rule', async () => {
+    const { create, tx } = txWith([]);
+
+    await autoCreateRule('comp-1', dto, 'debit', 'OPERATING_EXPENSE', tx, 'MENTIONED_ONLY');
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].data).toMatchObject({ observedNameRole: 'MENTIONED_ONLY' });
+  });
+
+  it('keeps a legacy null-role rule matching a caller that sends no role', async () => {
+    const { create, tx } = txWith([storedRule({ observedNameRole: null })]);
+
+    const result = await autoCreateRule('comp-1', dto, 'debit', 'OPERATING_EXPENSE', tx);
+
+    expect(create).not.toHaveBeenCalled();
+    expect(result.ruleState).toBe('unchanged-active');
+    expect(result.ruleId).toBe('rule-1');
+  });
+
+  it('does not match a legacy null-role rule when the caller sends a role', async () => {
+    const { create, tx } = txWith([storedRule({ observedNameRole: null })]);
+
+    const result = await autoCreateRule(
+      'comp-1',
+      dto,
+      'debit',
+      'OPERATING_EXPENSE',
+      tx,
+      'PAYEE',
+    );
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(result.ruleState).toBe('created-inactive');
+  });
+
+  it('forwards observedNameRole from classifyEntity into the created rule', async () => {
+    (saveContext as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'ctx-1' });
+    mockDb.glAccount.findFirst.mockResolvedValue({
+      id: 'gl-001',
+      code: '5010',
+      name: 'Office expense',
+      accountType: 'expense',
+      normalBalance: 'debit',
+    });
+    mockDb.bankTransaction.findMany.mockResolvedValue([]);
+    const { create, tx } = txWith([]);
+    mockDb.$transaction.mockImplementation(async (fn: Function) => fn(tx));
+
+    await classifyEntity({
+      companyId: 'comp-1',
+      pattern: 'TOYOTA',
+      role: 'PROVEEDOR',
+      intent: 'OPERATING_EXPENSE',
+      glAccountCode: '5010',
+      createRule: true,
+      transactionDirection: 'debit',
+      observedNameRole: 'PAYEE',
+    });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].data).toMatchObject({ observedNameRole: 'PAYEE' });
+  });
+});
+
 describe('explicit automatic-accounting direction', () => {
   const rule = { findMany: vi.fn(), create: vi.fn(), update: vi.fn() };
   const request = { companyId: 'fictional-co', pattern: 'Fictional', role: 'PROVEEDOR', intent: 'OPERATING_EXPENSE' as const, glAccountCode: '5010' };

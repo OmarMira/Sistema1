@@ -5,7 +5,7 @@ import { normalizePattern } from '@/lib/services/pattern-normalizer';
 import { normalize } from '@/lib/services/rule-engine-adapter/conditions-normalizer';
 import { logger } from '@/lib/logger';
 import type { EntityCandidate } from '@/lib/services/entity-detector';
-import { Prisma, type EntityContext, type ConfidenceLevel } from '@prisma/client';
+import { Prisma, type EntityContext, type ConfidenceLevel, type ObservedNameRole } from '@prisma/client';
 import type { TransactionIntent } from '@/lib/constants/transaction-intent';
 import type { EntityRole } from '@/lib/constants/entity-roles';
 import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
@@ -57,6 +57,7 @@ export interface ClassifyEntityInput {
   intent?: TransactionIntent | null;
   autoAssign?: boolean;
   createRule?: boolean;
+  observedNameRole?: ObservedNameRole | null;
 }
 
 /**
@@ -100,7 +101,9 @@ export async function computeDirectionProfile(
 
 /**
  * Auto-create a BankRule linked to the given EntityContext, always inactive.
- * Dedup logic compares entityContextId + intent + transactionDirection + conditions.
+ * Dedup logic compares entityContextId + intent + transactionDirection + conditions
+ * + observedNameRole (absent is null, so a legacy null-role rule still matches a
+ * caller that sends no role).
  * An existing matching rule is never reactivated and never mutated: activation
  * is a separate permission (BR-03).
  */
@@ -111,6 +114,7 @@ export async function autoCreateRule(
   direction: 'debit' | 'credit' | 'any',
   intent?: TransactionIntent | null,
   tx?: TxClient,
+  observedNameRole?: ObservedNameRole | null,
 ): Promise<RuleOutcome> {
   if (!dto.glAccountId) {
     return { warning: 'No GL account linked — rule not created' };
@@ -139,6 +143,7 @@ export async function autoCreateRule(
   }
 
   const newSig = conditionsSig(newConditions);
+  const incomingNameRole = observedNameRole ?? null;
 
   const existingRules = await client.bankRule.findMany({
     where: { entityContextId: dto.entityContextId },
@@ -150,7 +155,8 @@ export async function autoCreateRule(
     const isSameConditions = rule.conditions
       ? conditionsSig(rule.conditions as unknown[]) === newSig
       : newSig === '[]';
-    return isSameIntent && isSameDirection && isSameConditions;
+    const isSameObservedNameRole = (rule.observedNameRole ?? null) === incomingNameRole;
+    return isSameIntent && isSameDirection && isSameConditions && isSameObservedNameRole;
   });
 
   if (existingMatch) {
@@ -213,6 +219,7 @@ export async function autoCreateRule(
       isActive: false,
       entityContextId: dto.entityContextId,
       intent: intent ?? null,
+      ...(incomingNameRole !== null ? { observedNameRole: incomingNameRole } : {}),
       ...(direction === 'debit' ? { debitGlAccountId: dto.glAccountId } : {}),
       ...(direction === 'credit' ? { creditGlAccountId: dto.glAccountId } : {}),
     },
@@ -234,7 +241,7 @@ export async function classifyEntity(
   ruleId?: string;
   ruleMessage?: string;
 }> {
-  const { companyId, pattern, role, roles, glAccountCode, source, userId, transactionDirection, userDescription, intent, autoAssign, createRule } = input;
+  const { companyId, pattern, role, roles, glAccountCode, source, userId, transactionDirection, userDescription, intent, autoAssign, createRule, observedNameRole } = input;
   const decidedToCreate = createRule === true;
   // Match the downstream autoAssign truthiness boundary before any writes.
   const automaticOperation = decidedToCreate || Boolean(autoAssign);
@@ -359,7 +366,7 @@ export async function classifyEntity(
     let ruleOutcome: RuleOutcome = {};
     if (automaticOperation && direction) {
       if (intent && glAccountId) {
-        ruleOutcome = await autoCreateRule(companyId, { entityContextId: context.id, pattern, glAccountId }, direction, intent, tx);
+        ruleOutcome = await autoCreateRule(companyId, { entityContextId: context.id, pattern, glAccountId }, direction, intent, tx, observedNameRole);
         warning = ruleOutcome.warning;
       } else {
         warning = 'No rule created: intent or GL account not specified';

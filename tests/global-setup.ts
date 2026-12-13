@@ -29,9 +29,10 @@ export default async function globalSetup() {
     '../node_modules/prisma/build/index.js'
   );
 
+  // Production runs `migrate deploy`, and db push cannot express CHECK constraints.
   execFileSync(
     nodeBin,
-    [prismaScript, 'db', 'push', '--skip-generate'],
+    [prismaScript, 'migrate', 'deploy'],
     {
       stdio: 'inherit',
       env: process.env,

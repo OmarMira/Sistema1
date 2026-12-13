@@ -4,6 +4,21 @@ import { db } from '@/lib/db';
 import { type RuleRecord } from '@/lib/services/rule-precedence-import-resolver';
 import { executeSingleRuleClassificationApply, type SingleRuleApplyInput } from './single-rule-apply.service';
 import { validateActiveRuleAccountingIntegrity } from './active-rule-integrity';
+import { conditionsSig } from './entity-classifier';
+
+/**
+ * READ-ONLY advisory: an inactive rule that shares the activated rule's
+ * company, entity context, direction and conditions signature but carries a
+ * different intent or observedNameRole. It is reported so the operator
+ * activates the rule they meant; it is never mutated.
+ */
+export interface InactiveTwinRule {
+  id: string;
+  name: string;
+  intent: string | null;
+  observedNameRole: string | null;
+  createdAt: Date;
+}
 
 export interface ReviewedActivationResult {
   rule: {
@@ -17,6 +32,13 @@ export interface ReviewedActivationResult {
     transactionDirection: string | null;
   };
   matchedPreviewCount: number;
+  /**
+   * Advisory only, absent when there is no twin: activating a rule whose
+   * inactive twin lacks the intent/observedNameRole reopens the "asks again"
+   * problem, so the operator is told which rule the twin is. Present twins
+   * never change the outcome of the activation itself.
+   */
+  twinInactiveRules?: InactiveTwinRule[];
 }
 
 export interface ReviewedApplyMovement {
@@ -94,11 +116,85 @@ export async function activateReviewedRule(
 
   const candidate = toCandidate(updated);
   const { match } = await matchReviewedRuleCandidate(db, companyId, candidate);
+  const twinInactiveRules = await findInactiveTwins(companyId, updated);
 
   return {
     rule: formatRule(updated),
     matchedPreviewCount: match.totalCount,
+    ...(twinInactiveRules.length > 0 ? { twinInactiveRules } : {}),
   };
+}
+
+/**
+ * READ-ONLY twin lookup: one ordinary read of the company's same-scope
+ * inactive rules (no new index, no join). It never creates, updates, upserts
+ * or deletes a rule, and it can never fail the activation: a corrupt
+ * conditions blob simply matches nothing.
+ */
+async function findInactiveTwins(
+  companyId: string,
+  rule: {
+    id: string;
+    entityContextId: string | null;
+    transactionDirection: string;
+    conditions: unknown;
+    intent: string | null;
+    observedNameRole: string | null;
+  },
+): Promise<InactiveTwinRule[]> {
+  if (!rule.entityContextId) return [];
+  const signature = signatureOf(rule.conditions);
+  if (signature === null) return [];
+
+  // A twin is advice, never a gate: a failed read leaves the activation intact.
+  try {
+    const sameScopeInactive = await db.bankRule.findMany({
+      where: {
+        companyId,
+        entityContextId: rule.entityContextId,
+        transactionDirection: rule.transactionDirection,
+        isActive: false,
+        id: { not: rule.id },
+      },
+      select: {
+        id: true,
+        name: true,
+        intent: true,
+        observedNameRole: true,
+        createdAt: true,
+        conditions: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    return sameScopeInactive
+      // Identical metadata is the SAME rule conceptually: not a twin.
+      .filter(
+        (twin) =>
+          (twin.intent ?? null) !== (rule.intent ?? null) ||
+          (twin.observedNameRole ?? null) !== (rule.observedNameRole ?? null),
+      )
+      .filter((twin) => signatureOf(twin.conditions) === signature)
+      .map((twin) => ({
+        id: twin.id,
+        name: twin.name,
+        intent: twin.intent ?? null,
+        observedNameRole: twin.observedNameRole ?? null,
+        createdAt: twin.createdAt,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/** conditionsSig throws on an unrecognised blob; an unmatched twin is the safe answer. */
+function signatureOf(conditions: unknown): string | null {
+  if (!Array.isArray(conditions)) return null;
+  try {
+    return conditionsSig(conditions);
+  } catch {
+    return null;
+  }
 }
 
 export async function reviewedApplyPreview(

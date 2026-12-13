@@ -3,6 +3,8 @@ import { NextRequest } from 'next/server';
 const m = vi.hoisted(() => ({
   context: vi.fn(), role: vi.fn(), entitlement: vi.fn(), find: vi.fn(),
   findMany: vi.fn(), update: vi.fn(), audit: vi.fn(),
+  create: vi.fn(), createMany: vi.fn(), upsert: vi.fn(),
+  updateMany: vi.fn(), del: vi.fn(), delMany: vi.fn(),
 }));
 vi.mock('@/lib/api-handler', () => ({ apiHandler: (handler: unknown) => handler }));
 vi.mock('@/lib/context-storage', () => ({ requireCompanyContext: m.context }));
@@ -24,7 +26,9 @@ const glAccountFixture = {
   accountType: 'expense', normalBalance: 'debit', isActive: true,
 };
 vi.mock('@/lib/db', () => ({ db: {
-  bankRule: { findFirst: m.find, update: m.update, findMany: m.findMany },
+  bankRule: { findFirst: m.find, update: m.update, findMany: m.findMany,
+    create: m.create, createMany: m.createMany, upsert: m.upsert,
+    updateMany: m.updateMany, delete: m.del, deleteMany: m.delMany },
   glAccount: { findFirst: vi.fn(async () => glAccountFixture), findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
   bankStatement: { findMany: vi.fn(async () => []) },
   bankTransaction: { findMany: vi.fn(async () => []) },
@@ -43,6 +47,7 @@ const scopedDraft = {
   id: 'r1', companyId: 'c1', name: 'Reviewed payment', isActive: false, priority: 10,
   conditions: [{ field: 'description', operator: 'equals', value: 'PAYMENT' }, { field: 'bankAccountId', operator: 'equals', value: 'Bank-A' }],
   glAccountId: 'gl-1', debitGlAccountId: 'gl-1', creditGlAccountId: null, transactionDirection: 'debit',
+  entityContextId: 'ec-1', intent: null, observedNameRole: null,
   createdAt: date, updatedAt: date, conditionType: 'equals', conditionValue: 'PAYMENT',
 };
 const activeRule = { ...scopedDraft, isActive: true };
@@ -54,6 +59,7 @@ beforeEach(() => {
   m.role.mockResolvedValue(undefined);
   m.entitlement.mockResolvedValue(undefined);
   m.find.mockResolvedValue(scopedDraft);
+  m.findMany.mockResolvedValue([]);
   m.update.mockImplementation(async ({ data }: any) => ({ ...scopedDraft, ...data }));
   m.audit.mockResolvedValue(undefined);
 });
@@ -80,5 +86,82 @@ describe('reviewed candidate activation', () => {
     const body = await res.json();
     expect(body.totalCount).toBe(2);
     expect(body.totalAmount).toBe(150);
+  });
+});
+
+// ─── BR-03 twin guard: report an inactive twin, never touch it, never block ───
+// The operator confirms a group, the classifier leaves the old inactive rule
+// untouched and creates a metadata-bearing twin, and the two now differ only in
+// intent/observedNameRole. Activating the metadata-less one would reintroduce
+// the "asks again" problem, so activation reports its twins — read-only.
+const twin = (over: Record<string, unknown>) => ({
+  ...scopedDraft, id: 'r-twin', name: 'Reviewed payment',
+  ...over,
+});
+
+describe('reviewed activation reports inactive twins without touching them', () => {
+  it('reports the twin that differs in intent and the one that differs in role, and still activates', async () => {
+    m.findMany.mockResolvedValue([
+      twin({ id: 'r-twin-intent', name: 'Renta · sin intención', intent: 'RENT_PAYMENT', createdAt: new Date('2025-12-01') }),
+      twin({ id: 'r-twin-role', name: 'Renta · sin rol', observedNameRole: 'PAYEE', createdAt: new Date('2025-12-02') }),
+      // Same company/entity context/direction but DIFFERENT conditions: not a twin.
+      twin({ id: 'r-not-a-twin', intent: 'RENT_PAYMENT', createdAt: new Date('2025-12-03'),
+        conditions: [{ field: 'description', operator: 'equals', value: 'ALQUILER' },
+          { field: 'bankAccountId', operator: 'equals', value: 'Bank-A' }] }),
+    ]);
+
+    const res = await activate(req('http://localhost/api/bank-rules/r1/activate'), { params });
+
+    // Activation still succeeds exactly as before.
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.rule.isActive).toBe(true);
+    expect(body.matchedPreviewCount).toBe(2);
+    expect(body.twinInactiveRules.map((t: any) => t.id)).toEqual(['r-twin-intent', 'r-twin-role']);
+    expect(body.twinInactiveRules[0]).toEqual({
+      id: 'r-twin-intent', name: 'Renta · sin intención', intent: 'RENT_PAYMENT',
+      observedNameRole: null, createdAt: '2025-12-01T00:00:00.000Z',
+    });
+
+    // The twin lookup is one read of same-scope inactive rules of this company.
+    expect(m.findMany).toHaveBeenCalledTimes(1);
+    expect(m.findMany.mock.calls[0][0]).toMatchObject({
+      where: { companyId: 'c1', entityContextId: 'ec-1', transactionDirection: 'debit', isActive: false, id: { not: 'r1' } },
+    });
+
+    // READ-ONLY: the only write is the activated rule's own isActive flip.
+    expect(m.update).toHaveBeenCalledTimes(1);
+    expect(m.update.mock.calls[0][0]).toEqual({ where: { id: 'r1' }, data: { isActive: true } });
+    for (const write of [m.create, m.createMany, m.upsert, m.updateMany, m.del, m.delMany]) {
+      expect(write).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does NOT report a same-scope inactive rule whose direction and conditions and metadata are identical', async () => {
+    m.findMany.mockResolvedValue([twin({ id: 'r-same', intent: null, observedNameRole: null })]);
+
+    const res = await activate(req('http://localhost/api/bank-rules/r1/activate'), { params });
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.rule.isActive).toBe(true);
+    expect(body.twinInactiveRules).toBeUndefined();
+    expect(m.update).toHaveBeenCalledTimes(1);
+    expect(m.create).not.toHaveBeenCalled();
+    expect(m.updateMany).not.toHaveBeenCalled();
+    expect(m.del).not.toHaveBeenCalled();
+  });
+
+  it('preserves the previous activation result when there is no twin at all', async () => {
+    m.findMany.mockResolvedValue([]);
+
+    const res = await activate(req('http://localhost/api/bank-rules/r1/activate'), { params });
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    // Byte-identical accepted shape of the pre-existing flow: nothing added.
+    expect(Object.keys(body).sort()).toEqual(['matchedPreviewCount', 'rule']);
+    expect(body.rule.isActive).toBe(true);
+    expect(body.matchedPreviewCount).toBe(2);
   });
 });

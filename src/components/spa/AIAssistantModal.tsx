@@ -79,6 +79,9 @@ export function AIAssistantModal() {
   // the server scopes BOTH the preview and the apply to it.
   const [reviewPeriod, setReviewPeriod] = useState<string | null>(null);
   const [reviewPeriodOptions, setReviewPeriodOptions] = useState<string[]>([]);
+  // Advisory only: inactive rules with the same scope/conditions and different
+  // intent or observedNameRole, reported by the activation. Informational.
+  const [reviewTwins, setReviewTwins] = useState<Array<{ id: string; name: string }>>([]);
 
   // Fetch accounts on assistant mount / open
   useEffect(() => {
@@ -559,6 +562,7 @@ export function AIAssistantModal() {
   const handleReviewActivate = useCallback(() => {
     runReviewAction(`/api/bank-rules/${createdRuleId}/activate`, {}, (data) => {
       setReviewActivated(true);
+      setReviewTwins(Array.isArray(data?.twinInactiveRules) ? data.twinInactiveRules : []);
       setReviewPreview((prev) => prev ?? { totalCount: data.matchedPreviewCount ?? 0, totalAmount: 0, remaining: 0, matchedRules: [], movements: [], period: null });
     });
   }, [createdRuleId, runReviewAction]);
@@ -744,6 +748,7 @@ export function AIAssistantModal() {
                 )}
                 </>
               ) : (
+                <>
                 <RuleView
                   isLoading={isLoading}
                   error={error}
@@ -771,6 +776,20 @@ export function AIAssistantModal() {
                   onReviewActivate={handleReviewActivate}
                   onReviewApply={handleReviewApply}
                 />
+                {reviewActivated && reviewTwins.length > 0 && (
+                  <section
+                    role="status"
+                    data-testid="review-twin-notice"
+                    className="border-t border-inverse-border px-4 py-3 text-sm text-inverse-foreground"
+                  >
+                    <p>
+                      {reviewTwins.length === 1
+                        ? `Esta regla quedó activa. Hay otra regla inactiva con el mismo alcance y condiciones («${reviewTwins[0].name}»), pero con otra intención u otro rol. No se modificó: revisá cuál querés usar.`
+                        : `Esta regla quedó activa. Hay ${reviewTwins.length} reglas inactivas con el mismo alcance y condiciones (${reviewTwins.map((twin) => `«${twin.name}»`).join(', ')}), pero con otra intención u otro rol. No se modificaron: revisá cuál querés usar.`}
+                    </p>
+                  </section>
+                )}
+                </>
               )}
             </div>
           </motion.div>

@@ -24,6 +24,30 @@ import { validateDirectionProfile } from '@/lib/services/direction-validation';
 type TxClient = Parameters<Parameters<typeof db.$transaction>[0]>[0];
 
 /**
+ * Canonical signature of a conditions array: normalize, then sort by type,
+ * value and range, then serialize. Rule dedupe (autoCreateRule) and the
+ * reviewed-activation twin guard both compare through THIS function, so any
+ * change to the semantics necessarily changes both callers together.
+ */
+export function conditionsSig(conds: unknown[]): string {
+  if (conds.length === 0) return '[]';
+  const normalizedConds = normalize(conds);
+  const sorted = [...normalizedConds].sort((a, b) => {
+    const byType = a.type.localeCompare(b.type);
+    if (byType !== 0) return byType;
+    const aVal = String(a.value);
+    const bVal = String(b.value);
+    if (aVal < bVal) return -1;
+    if (aVal > bVal) return 1;
+    if (a.range && b.range) return a.range[0] - b.range[0] || a.range[1] - b.range[1];
+    if (a.range) return 1;
+    if (b.range) return -1;
+    return 0;
+  });
+  return JSON.stringify(sorted.map((c) => ({ type: c.type, value: c.value, range: c.range })));
+}
+
+/**
  * BR-03: outcome of the rule-memory step. It never activates implicitly:
  * `created-inactive` is the only state that creates a rule, `unchanged-*`
  * report an existing rule left exactly as it was, and `requires-decision`
@@ -123,24 +147,6 @@ export async function autoCreateRule(
   const client = tx || db;
   const normalizedPattern = normalizePattern(dto.pattern);
   const newConditions = dto.conditions ?? [];
-
-  function conditionsSig(conds: unknown[]): string {
-    if (conds.length === 0) return '[]';
-    const normalizedConds = normalize(conds);
-    const sorted = [...normalizedConds].sort((a, b) => {
-      const byType = a.type.localeCompare(b.type);
-      if (byType !== 0) return byType;
-      const aVal = String(a.value);
-      const bVal = String(b.value);
-      if (aVal < bVal) return -1;
-      if (aVal > bVal) return 1;
-      if (a.range && b.range) return a.range[0] - b.range[0] || a.range[1] - b.range[1];
-      if (a.range) return 1;
-      if (b.range) return -1;
-      return 0;
-    });
-    return JSON.stringify(sorted.map((c) => ({ type: c.type, value: c.value, range: c.range })));
-  }
 
   const newSig = conditionsSig(newConditions);
   const incomingNameRole = observedNameRole ?? null;

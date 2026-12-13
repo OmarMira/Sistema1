@@ -152,6 +152,10 @@ afterAll(() => {
 });
 
 describe('creation with an unreadable stored backup', () => {
+  // Not slow: ~3 s when this file runs alone. Under full-suite parallelism (716 files)
+  // on a slow workstation it has been starved past the 15 s default, so the headroom
+  // below is for scheduler/file-IO contention, not for the work this test does.
+  // Do not "optimise" the test on that basis; it passes comfortably on CI.
   it('stores a new current-company backup when another company file cannot be read, changing nothing else', async () => {
     publish('tenant', 'tenant_a.json');
     publish('otra', 'otra_b.json');
@@ -185,7 +189,7 @@ describe('creation with an unreadable stored backup', () => {
     expect(listed.backups.map((row: { filename: string }) => row.filename).sort())
       .toEqual(['tenant_a.json', fresh[0]].sort());
     expect(listed.unreadable).toEqual([]);
-  });
+  }, 180_000);
 
   it('keeps a damaged current-company file protected and surfaced while still creating a backup', async () => {
     publish('tenant', 'tenant_ok.json');

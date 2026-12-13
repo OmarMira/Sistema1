@@ -13,8 +13,8 @@
     "db:migrate": "prisma migrate dev",
     "db:reset": "node scripts/db-reset-safe.mjs",
     "bootstrap:super-admin": "node scripts/bootstrap-super-admin.mjs",
-    "verify": "npm run typecheck && node scripts/ci-test-isolated.mjs --run",
-    "verify:full": "node scripts/ci-test-isolated.mjs --run --checks",
+    "verify": "npm run typecheck && CI_STAGE_TIMEOUT_MS=${CI_STAGE_TIMEOUT_MS:-2700000} node scripts/ci-test-isolated.mjs --run",
+    "verify:full": "CI_STAGE_TIMEOUT_MS=${CI_STAGE_TIMEOUT_MS:-2700000} node scripts/ci-test-isolated.mjs --run --checks",
     "test:e2e": "playwright test"
   },
   "dependencies": {

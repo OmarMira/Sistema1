@@ -28,11 +28,17 @@ and verifies the cleanup. Do not create or point the run at your own database.
 ## When the suite is slow
 
 The application suite needs roughly 22-33 minutes on a slow workstation, and every stage
-has a time budget. If your machine is slower than the default budget, raise it with
-`CI_STAGE_TIMEOUT_MS` (positive integer milliseconds, default `900000`):
+has a time budget. The published `verify` and `verify:full` scripts already carry a stage
+budget of `2700000` ms (45 minutes) for exactly that reason, so a normal workstation needs
+no adjustment before running the gate.
+
+CI is unaffected: it calls the harness directly without an override, so CI keeps the
+`900000` ms (15 minute) default. For a machine even slower than 45 minutes per stage,
+`CI_STAGE_TIMEOUT_MS` remains the override (positive integer milliseconds) and takes
+precedence over the script's budget:
 
 ```bash
-CI_STAGE_TIMEOUT_MS=2400000 npm run verify
+CI_STAGE_TIMEOUT_MS=3600000 npm run verify
 ```
 
 A stage killed by the budget is reported as `RESULT: <stage>: timeout after <n> ms`, which

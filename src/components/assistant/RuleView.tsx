@@ -48,6 +48,8 @@ interface RuleViewProps {
   reviewApplied: boolean;
   reviewLoading: boolean;
   reviewError: string;
+  /** Advisory only: inactive twin rules reported by the activation. Informational. */
+  reviewTwins: Array<{ id: string; name: string }>;
   /** Fase 3c — the period the user picked for the review ('YYYY-MM'), null = all. */
   reviewPeriod: string | null;
   /** Fase 3c — months offered by the picker, expanded from the previews seen. */
@@ -78,6 +80,7 @@ export function RuleView({
   reviewApplied,
   reviewLoading,
   reviewError,
+  reviewTwins,
   reviewPeriod,
   reviewPeriodOptions,
   onReviewPeriodChange,
@@ -560,6 +563,17 @@ export function RuleView({
                     )}
                   </div>
                 )}
+              </div>
+            )}
+            {reviewActivated && reviewTwins.length > 0 && (
+              <div
+                role="status"
+                data-testid="review-twin-notice"
+                className="rounded-lg bg-warning/10 border border-warning/20 px-3 py-2 text-xs leading-relaxed text-foreground"
+              >
+                {reviewTwins.length === 1
+                  ? `Esta regla quedó activa. Hay otra regla inactiva con el mismo alcance y condiciones («${reviewTwins[0].name}»), pero con otra intención u otro rol. No se modificó: revisá cuál querés usar.`
+                  : `Esta regla quedó activa. Hay ${reviewTwins.length} reglas inactivas con el mismo alcance y condiciones (${reviewTwins.map((twin) => `«${twin.name}»`).join(', ')}), pero con otra intención u otro rol. No se modificaron: revisá cuál querés usar.`}
               </div>
             )}
           </motion.div>

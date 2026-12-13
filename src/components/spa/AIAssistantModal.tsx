@@ -769,6 +769,7 @@ export function AIAssistantModal() {
                   reviewApplied={reviewApplied}
                   reviewLoading={reviewLoading}
                   reviewError={reviewError}
+                  reviewTwins={reviewTwins}
                   reviewPeriod={reviewPeriod}
                   reviewPeriodOptions={reviewPeriodOptions}
                   onReviewPeriodChange={handleReviewPeriodChange}
@@ -776,19 +777,6 @@ export function AIAssistantModal() {
                   onReviewActivate={handleReviewActivate}
                   onReviewApply={handleReviewApply}
                 />
-                {reviewActivated && reviewTwins.length > 0 && (
-                  <section
-                    role="status"
-                    data-testid="review-twin-notice"
-                    className="border-t border-inverse-border px-4 py-3 text-sm text-inverse-foreground"
-                  >
-                    <p>
-                      {reviewTwins.length === 1
-                        ? `Esta regla quedó activa. Hay otra regla inactiva con el mismo alcance y condiciones («${reviewTwins[0].name}»), pero con otra intención u otro rol. No se modificó: revisá cuál querés usar.`
-                        : `Esta regla quedó activa. Hay ${reviewTwins.length} reglas inactivas con el mismo alcance y condiciones (${reviewTwins.map((twin) => `«${twin.name}»`).join(', ')}), pero con otra intención u otro rol. No se modificaron: revisá cuál querés usar.`}
-                    </p>
-                  </section>
-                )}
                 </>
               )}
             </div>

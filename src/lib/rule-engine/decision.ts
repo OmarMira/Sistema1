@@ -52,13 +52,13 @@ function explain(reason: CanonicalReason, delta?: number): string {
   }
 }
 
-function extractClassification(scored: ScoredCandidate[]): {
+// Classification comes from the canonical winner, which can be ranked[1] when
+// manual priority decides (ADR-012 D3) — never from whichever rule ranked first.
+function extractClassification(top: ScoredCandidate): {
   entityId?: string;
   category?: string;
   glAccountId?: string;
 } | undefined {
-  if (scored.length === 0) return undefined;
-  const top = scored[0];
   const hasAction = top.action.category !== undefined || top.action.entityId !== undefined || top.action.glAccountId !== undefined;
   if (!hasAction) return undefined;
   return {
@@ -89,7 +89,7 @@ export function makeDecision(
 
     const resolvedClassification = classification !== undefined
       ? classification
-      : (decisionResult === 'winner' ? extractClassification(scored) : undefined);
+      : (decisionResult === 'winner' && result.winner !== undefined ? extractClassification(result.winner) : undefined);
 
     const decision: EngineDecision = {
       type: 'rule',

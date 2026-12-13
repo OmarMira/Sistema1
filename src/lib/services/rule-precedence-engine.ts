@@ -160,7 +160,11 @@ export function evaluateTransactionAgainstRules(
     };
   }
 
-  const winner = rankedCandidates[0];
+  // The canonical decision owns the winner (ADR-012 D3): when the top-2 tie on
+  // tier and weight, manual priority can select ranked[1] over ranked[0].
+  const winner = decision.winner !== undefined
+    ? byRuleId.get(decision.winner.ruleId)
+    : rankedCandidates[0];
 
   return {
     winner,

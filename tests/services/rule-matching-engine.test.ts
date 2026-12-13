@@ -12,6 +12,7 @@ vi.mock('@/lib/db', () => ({
 import { transactionMatchesRule, findMatchingRule, evaluateWinningRule } from '@/lib/services/rule-matching-engine';
 import type { Transaction, Rule, MatchingRule } from '@/lib/services/rule-matching-engine';
 import { evaluateTransactionAgainstRules } from '@/lib/services/rule-precedence-engine';
+import { runRuleEngineV2Shadow } from '@/lib/services/rule-engine-adapter';
 import type { RulePrecedenceRule } from '@/lib/services/rule-precedence-engine';
 
 function tx(overrides: Partial<Transaction> = {}): Transaction {
@@ -626,5 +627,102 @@ describe('BankRule.observedNameRole is provenance metadata, not matching input',
     expect(out.candidates[0].matchQuality).toBe(out.candidates[1].matchQuality);
     expect(out.winner).toBeUndefined();
     expect(out.reason).toBe('AMBIGUOUS');
+  });
+});
+
+// ADR-012 Decision 3: manual priority decides the winner when the top-2 share
+// tier and weight, even though the comparator lists the better-quality rule first.
+describe('evaluateTransactionAgainstRules — winner follows the canonical priority decision', () => {
+  // Both rules carry a single `description_contains` condition, so they tie on
+  // tier (1) and weight (120) and differ only in match quality and priority.
+  const fullDescriptionCondition = [{ field: 'description', operator: 'contains', value: 'zelle payment to john' }];
+  const partialDescriptionCondition = [{ field: 'description', operator: 'contains', value: 'john' }];
+
+  it('returns the better-priority rule when the quality leader has worse manual priority', () => {
+    const out = evaluateTransactionAgainstRules(metadataPrecedenceMovement, [
+      metadataPrecedenceRule({ id: 'quality-leader', priority: 10, conditions: fullDescriptionCondition }),
+      metadataPrecedenceRule({ id: 'priority-leader', priority: 1, conditions: partialDescriptionCondition }),
+    ]);
+
+    // Canonical ranking order still puts match quality first.
+    expect(out.candidates.map((c) => c.ruleId)).toEqual(['quality-leader', 'priority-leader']);
+    expect(out.candidates[0].specificityScore).toBe(out.candidates[1].specificityScore);
+    expect(out.candidates[0].matchQuality).toBeCloseTo(1, 10);
+    expect(out.candidates[1].matchQuality).toBeCloseTo(4 / 21, 10);
+
+    // The winner is the rule with the better (lower) manual priority.
+    expect(out.winner?.ruleId).toBe('priority-leader');
+    expect(out.winner?.priority).toBe(1);
+    expect(out.ambiguous).toBe(false);
+    expect(out.reason).toBe('WINNER');
+  });
+
+  it('keeps the quality leader as winner when it also has the better priority', () => {
+    const out = evaluateTransactionAgainstRules(metadataPrecedenceMovement, [
+      metadataPrecedenceRule({ id: 'quality-leader', priority: 1, conditions: fullDescriptionCondition }),
+      metadataPrecedenceRule({ id: 'lower-quality', priority: 10, conditions: partialDescriptionCondition }),
+    ]);
+
+    expect(out.candidates.map((c) => c.ruleId)).toEqual(['quality-leader', 'lower-quality']);
+    expect(out.winner?.ruleId).toBe('quality-leader');
+    expect(out.winner?.priority).toBe(1);
+    expect(out.ambiguous).toBe(false);
+    expect(out.reason).toBe('WINNER');
+  });
+
+  it('reports AMBIGUOUS with no winner for a semantic tie', () => {
+    const out = evaluateTransactionAgainstRules(metadataPrecedenceMovement, [
+      metadataPrecedenceRule({ id: 'tie-a', priority: 5 }),
+      metadataPrecedenceRule({ id: 'tie-b', priority: 5 }),
+    ]);
+
+    expect(out.candidates).toHaveLength(2);
+    expect(out.winner).toBeUndefined();
+    expect(out.ambiguous).toBe(true);
+    expect(out.reason).toBe('AMBIGUOUS');
+  });
+});
+
+// The V2 engine's classification must come from the same canonical winner: with
+// equal tier and weight, manual priority picks a rule the ranking lists second.
+describe('runRuleEngineV2Shadow — classification follows the canonical winner', () => {
+  it('classifies with the priority winner, not the match-quality leader', () => {
+    const baseRule = {
+      companyId: 'company-1',
+      isActive: true,
+      conditionType: 'contains',
+      transactionDirection: 'debit',
+      debitGlAccountId: null,
+      creditGlAccountId: null,
+    };
+    const rules = [
+      {
+        ...baseRule,
+        id: 'quality-leader',
+        priority: 10,
+        conditions: [{ field: 'description', operator: 'contains', value: 'zelle payment to john' }],
+        conditionValue: 'zelle payment to john',
+        glAccountId: 'gl-quality',
+      },
+      {
+        ...baseRule,
+        id: 'priority-winner',
+        priority: 1,
+        conditions: [{ field: 'description', operator: 'contains', value: 'john' }],
+        conditionValue: 'john',
+        glAccountId: 'gl-priority',
+      },
+    ];
+
+    const result = runRuleEngineV2Shadow(
+      { id: 'tx-1', date: new Date('2026-01-01'), description: 'Zelle payment to John', amount: -150, bankAccountId: 'Bank-A' },
+      rules,
+      { status: 'not_run' },
+      'company-1',
+    );
+
+    expect(result.outcome).toBe('matched');
+    expect(result.matchedRuleId).toBe('priority-winner');
+    expect(result.classification?.glAccountId).toBe('gl-priority');
   });
 });

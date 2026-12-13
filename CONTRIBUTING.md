@@ -45,6 +45,23 @@ A stage killed by the budget is reported as `RESULT: <stage>: timeout after <n> 
 is not a test failure; an ordinary result stays `RESULT: <stage>: exit <code>`. An invalid
 value stops the run before anything starts instead of falling back to the default.
 
+## Intermittent local failures
+
+CI is the authoritative gate: the `build-and-secret-scan` job runs the same stages on the
+same commit, and its result decides whether the code is good. The full local gate can still
+fail intermittently on a slow workstation, in the application stage, for reasons that never
+reproduce in CI. Known causes seen so far: `.next/dev` lock collisions between two dev
+servers, and tests starved by the number of parallel files.
+
+- CI red — real, fix it.
+- CI green but local red — ignore it.
+- Local red that passes on a re-run — a flake, ignore it.
+
+This is not a licence to silence evidence: a failure in a test you just changed, or one that
+names a specific assertion that makes sense, is real wherever it ran. The rule covers
+unexplained intermittent failures only. Do not spend more than one retry investigating such
+a failure — report it instead.
+
 ## Branches and commits
 
 - Branch off `main`, and merge back with a merge commit — this repository does not squash.
@@ -67,4 +84,6 @@ reintroduced, and neither must a yarn lockfile: CI installs with `npm ci`.
 ## Done means green
 
 Never claim a change is done without the full suite green. A failing or timed-out stage is
-not done, even when the scoped tests pass.
+not done, even when the scoped tests pass. The full suite that counts is CI's, so a local
+run that contradicts a green CI run on the same commit does not block anything (see
+"Intermittent local failures").

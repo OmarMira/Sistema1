@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+import { ObservedNameRole } from '@prisma/client';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
 import { AppError } from '@/lib/api-error';
@@ -13,6 +15,10 @@ import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 import { logger } from '@/lib/logger';
 import { serverT } from '@/lib/server-i18n';
 import { handleRouteError } from '@/lib/route-error-handler';
+
+// Advisory metadata: an unrecognised name role is ignored, never fatal, so confirming an
+// entity can never fail because of it. The Prisma enum is the authority for the labels.
+const observedNameRoleSchema = z.enum(ObservedNameRole);
 
 export const POST = apiHandler(async (request: NextRequest, context: RouteContext) => {
   const { userId, companyId } = requireCompanyContext();
@@ -54,6 +60,9 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       );
     }
     const parsedIntent = intentResult === null ? null : intentResult.data;
+
+    const observedNameRoleResult = observedNameRoleSchema.safeParse(body.observedNameRole);
+    const parsedObservedNameRole = observedNameRoleResult.success ? observedNameRoleResult.data : null;
 
     const trimmedUserDescription = typeof userDescription === 'string' ? userDescription.trim() : userDescription;
 
@@ -114,6 +123,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       intent: parsedIntent,
       createRule: createRule === true,
       ...(autoAssign !== undefined ? { autoAssign } : {}),
+      observedNameRole: parsedObservedNameRole,
     });
 
     const ruleRequested = createRule === true;

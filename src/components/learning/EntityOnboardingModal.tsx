@@ -1538,7 +1538,15 @@ function CompanyOnboarding({
     try {
       // The name role established for this candidate travels with the confirmation,
       // translated to the persisted enum; an absent or unrecognised role is omitted.
-      const observedNameRole = persistedObservedNameRole(provisionalIdentities[name]?.nameRole);
+      // Only a definite role states a confirmed meaning: MIXED and UNKNOWN describe the
+      // description's ambiguity, so sending them would fragment rules for no benefit.
+      // Rules stored before the column existed keep a null role, so a confirmation that
+      // sends no role still matches them.
+      const candidateNameRole = persistedObservedNameRole(provisionalIdentities[name]?.nameRole);
+      const observedNameRole = candidateNameRole === 'PAYER' || candidateNameRole === 'PAYEE'
+        || candidateNameRole === 'MENTIONED_ONLY'
+        ? candidateNameRole
+        : null;
       const body: Record<string, unknown> = {
         companyId,
         pattern: candidate.canonicalName,

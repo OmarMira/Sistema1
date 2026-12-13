@@ -504,6 +504,51 @@ describe('autoCreateRule() observedNameRole signature', () => {
     expect(result.ruleState).toBe('created-inactive');
   });
 
+  it('derives the incoming conditions signature from dto.conditions, never from pattern', async () => {
+    // pattern/conditionValue stay 'toyota' so a pattern-derived signature would
+    // differ from the stored ARRAY_A conditions instead of coincidentally matching.
+    const stored = storedRule({ conditionType: 'contains', conditionValue: 'toyota' });
+    const arrayB = [{ type: 'description_contains', value: 'walmart' }];
+
+    const same = txWith([stored]);
+    const sameResult = await autoCreateRule(
+      'comp-1',
+      { ...dto, conditions },
+      'debit',
+      'OPERATING_EXPENSE',
+      same.tx,
+      'PAYEE',
+    );
+    expect(same.create).not.toHaveBeenCalled();
+    expect(sameResult.ruleState).toBe('unchanged-active');
+
+    const different = txWith([stored]);
+    const differentResult = await autoCreateRule(
+      'comp-1',
+      { ...dto, conditions: arrayB },
+      'debit',
+      'OPERATING_EXPENSE',
+      different.tx,
+      'PAYEE',
+    );
+    expect(different.create).toHaveBeenCalledTimes(1);
+    expect(differentResult.ruleState).toBe('created-inactive');
+
+    const omitted = txWith([stored]);
+    const omittedResult = await autoCreateRule(
+      'comp-1',
+      { entityContextId: dto.entityContextId, pattern: dto.pattern, glAccountId: dto.glAccountId },
+      'debit',
+      'OPERATING_EXPENSE',
+      omitted.tx,
+      'PAYEE',
+    );
+    expect(omitted.create).toHaveBeenCalledTimes(1);
+    expect(omittedResult.ruleState).toBe('created-inactive');
+    // The omitted dto produced an empty incoming signature.
+    expect(omitted.create.mock.calls[0][0].data.conditions).toBeUndefined();
+  });
+
   it('forwards observedNameRole from classifyEntity into the created rule', async () => {
     (saveContext as ReturnType<typeof vi.fn>).mockResolvedValue({ id: 'ctx-1' });
     mockDb.glAccount.findFirst.mockResolvedValue({

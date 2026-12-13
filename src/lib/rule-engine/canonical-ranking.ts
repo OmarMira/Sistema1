@@ -72,7 +72,11 @@ export function classifyCanonical<T extends CanonicalCandidate>(
     return { winner: top, ambiguous: false, reason: 'higher_specificity_weight' };
   }
   if (top.priority !== second.priority) {
-    return { winner: top, ambiguous: false, reason: 'higher_priority' };
+    // The comparator orders by matchQuality before priority, so `top` is the
+    // better-quality candidate, not necessarily the better-priority one.
+    // Lower numeric priority wins (ADR-012 Decision 3).
+    const winner = top.priority < second.priority ? top : second;
+    return { winner, ambiguous: false, reason: 'higher_priority' };
   }
 
   const delta = top.matchQuality - second.matchQuality;

@@ -153,4 +153,28 @@ describe('classifyCanonical', () => {
     expect(d.winner?.ruleId).toBe('A');
     expect(d.ambiguous).toBe(false);
   });
+
+  it('priority difference decides the winner even when ranked[0] holds the worse (larger) priority', () => {
+    const ranked = rankCanonical([
+      cand({ ruleId: 'priority-leader', matchQuality: 0.7, priority: 1 }),
+      cand({ ruleId: 'quality-leader', matchQuality: 0.8, priority: 9 }),
+    ]);
+    expect(ranked.map((c) => c.ruleId)).toEqual(['quality-leader', 'priority-leader']);
+    const d = classifyCanonical(ranked);
+    expect(d.winner?.ruleId).toBe('priority-leader');
+    expect(d.ambiguous).toBe(false);
+    expect(d.reason).toBe('higher_priority');
+  });
+
+  it('priority difference keeps ranked[0] as winner when it already holds the better priority', () => {
+    const ranked = rankCanonical([
+      cand({ ruleId: 'quality-leader', matchQuality: 0.8, priority: 1 }),
+      cand({ ruleId: 'priority-leader', matchQuality: 0.7, priority: 9 }),
+    ]);
+    expect(ranked.map((c) => c.ruleId)).toEqual(['quality-leader', 'priority-leader']);
+    const d = classifyCanonical(ranked);
+    expect(d.winner?.ruleId).toBe('quality-leader');
+    expect(d.ambiguous).toBe(false);
+    expect(d.reason).toBe('higher_priority');
+  });
 });

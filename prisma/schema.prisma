@@ -140,6 +140,9 @@ model User {
   reconciliationPeriods ReconciliationPeriod[] @relation("ReconUser")
   sessions              Session[]
   ruleApplyRecords      RuleApplyRecord[]
+
+  @@index([emailVerifiedAt], map: "User_emailVerifiedAt_idx")
+  @@index([legacyUser], map: "User_legacyUser_idx")
 }
 
 model Company {
@@ -832,6 +835,7 @@ model MemoryVersion {
 
   @@unique([itemId, versionNumber])
   @@index([itemId])
+  @@index([itemId, versionNumber], map: "MemoryVersion_itemId_versionNumber_idx")
 }
 
 /// C3 — Binary connection between two memory items.
@@ -928,6 +932,20 @@ model CsvLayoutProfile {
   company                Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@unique([companyId, fingerprint])
+}
+
+/// T4 — Phase B protected one-time bootstrap of the first super_admin, created by
+/// prisma/migrations/20261019000300_identity_bootstrap. Dormant: nothing reads or
+/// writes this table (src/lib/identity/bootstrap.ts decides over caller-supplied
+/// rows), so the model exists only to keep `prisma db push` and
+/// `prisma migrate deploy` provisioning the same database.
+model IdentityBootstrap {
+  id          String    @id @db.Uuid
+  tokenDigest String
+  consumedAt  DateTime? @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([consumedAt], map: "IdentityBootstrap_consumedAt_idx")
 }
 
 // Dormant identity infrastructure. No existing model fields/relations change.
@@ -1034,4 +1052,5 @@ model PasswordResetToken {
   @@unique([userId])
   @@index([expiresAt])
   @@index([tokenHash])
+  @@index([userId], map: "PasswordResetToken_userId_idx")
 }

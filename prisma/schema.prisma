@@ -414,9 +414,17 @@ model BankRule {
   isActive             Boolean              @default(true)
   entityContextId      String?
   isManuallyEdited     Boolean              @default(false)
+  /// Provenance and dedupe metadata recorded when the rule is created.
+  /// The rule engine never reads it: it does not restrict which movements the
+  /// rule applies to. Eligibility is decided only by 'transactionDirection' and
+  /// 'conditions'.
   intent               TransactionIntent?
   // Advisory: the name role the operator already confirmed for the reviewed group.
   // Nullable on purpose — existing rules carry no decision and are never backfilled.
+  /// Provenance and dedupe metadata recorded when the rule is created.
+  /// The rule engine never reads it: it does not restrict which movements the
+  /// rule applies to. Eligibility is decided only by 'transactionDirection' and
+  /// 'conditions'.
   observedNameRole     ObservedNameRole?
   createdAt            DateTime             @default(now())
   updatedAt            DateTime             @updatedAt

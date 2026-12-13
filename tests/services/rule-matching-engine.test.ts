@@ -11,6 +11,8 @@ vi.mock('@/lib/db', () => ({
 
 import { transactionMatchesRule, findMatchingRule, evaluateWinningRule } from '@/lib/services/rule-matching-engine';
 import type { Transaction, Rule, MatchingRule } from '@/lib/services/rule-matching-engine';
+import { evaluateTransactionAgainstRules } from '@/lib/services/rule-precedence-engine';
+import type { RulePrecedenceRule } from '@/lib/services/rule-precedence-engine';
 
 function tx(overrides: Partial<Transaction> = {}): Transaction {
   return { description: 'Zelle payment to John', amount: -150.0, ...overrides };
@@ -482,5 +484,147 @@ describe('evaluateWinningRule — BRE-012 D2 flag gate (RULE_ENGINE_V2_ENABLED)'
       [],
     );
     expect(winner).toBeUndefined();
+  });
+});
+
+// ── BankRule.intent / BankRule.observedNameRole: metadata, not matching input ──
+//
+// Both columns are provenance and dedupe metadata written when a rule is
+// created: `entity-classifier` compares them to decide whether an equivalent
+// rule already exists. They are NOT matching input. `BankTransaction` has no
+// intent column and no name-role column, the matchers below never read either
+// field, and whether a movement is eligible is decided only by
+// `transactionDirection` and `conditions`. The tests in this block pin that
+// contract, so nobody mistakes the absence of an intent/name-role filter for a
+// bug: describing these fields as matching input would promise behaviour the
+// engine does not deliver.
+
+// Rule shapes extended with the two metadata columns the database row carries.
+type MetadataRule = Rule & { intent?: string | null; observedNameRole?: string | null };
+type MetadataMatchingRule = MatchingRule & { intent?: string | null; observedNameRole?: string | null };
+type MetadataPrecedenceRule = RulePrecedenceRule & {
+  intent?: string | null;
+  observedNameRole?: string | null;
+};
+
+/** A rule whose direction and conditions are identical for every metadata value. */
+function metadataRule(overrides: Partial<MetadataRule> = {}): MetadataRule {
+  return {
+    transactionDirection: 'debit',
+    conditions: [{ field: 'description', operator: 'contains', value: 'zelle' }],
+    ...overrides,
+  };
+}
+
+function metadataMatchingRule(overrides: Partial<MetadataMatchingRule> = {}): MetadataMatchingRule {
+  return {
+    id: 'rule-1',
+    name: 'Test Rule',
+    priority: 5,
+    transactionDirection: 'debit',
+    conditions: [{ field: 'description', operator: 'contains', value: 'zelle' }],
+    glAccountId: 'gl-001',
+    ...overrides,
+  };
+}
+
+function metadataPrecedenceRule(overrides: Partial<MetadataPrecedenceRule> = {}): MetadataPrecedenceRule {
+  return {
+    id: 'rule-1',
+    priority: 5,
+    conditionType: 'contains',
+    conditionValue: 'zelle',
+    transactionDirection: 'debit',
+    conditions: [{ field: 'description', operator: 'contains', value: 'zelle' }],
+    glAccountId: 'gl-001',
+    isActive: true,
+    ...overrides,
+  };
+}
+
+const metadataMovement = { description: 'Zelle payment to John', amount: -150 };
+const metadataPrecedenceMovement = {
+  id: 'tx-1',
+  date: new Date('2026-01-01'),
+  description: 'Zelle payment to John',
+  amount: -150,
+  bankAccountId: 'Bank-A',
+};
+
+describe('BankRule.intent is provenance metadata, not matching input', () => {
+  it('two rules identical in direction and conditions but with different intent both match the same transaction', () => {
+    const movement = tx(metadataMovement);
+    const rentRule = metadataRule({ intent: 'RENT_PAYMENT' });
+    const transferRule = metadataRule({ intent: 'TRANSFER' });
+
+    // Intent gates nothing: the very same movement satisfies both rules.
+    expect(transactionMatchesRule(movement, rentRule)).toBe(true);
+    expect(transactionMatchesRule(movement, transferRule)).toBe(true);
+
+    // Intent decides nothing either: the two rules stay indistinguishable, so
+    // winner selection reports AMBIGUOUS rather than letting intent pick one.
+    const winner = evaluateWinningRule(
+      [
+        metadataMatchingRule({ id: 'rent', intent: 'RENT_PAYMENT' }),
+        metadataMatchingRule({ id: 'transfer', intent: 'TRANSFER' }),
+      ],
+      movement,
+      'company-1',
+      {},
+      [],
+    );
+    expect(winner).toBeUndefined();
+  });
+
+  it('precedence matcher keeps both candidates when only intent differs', () => {
+    const out = evaluateTransactionAgainstRules(metadataPrecedenceMovement, [
+      metadataPrecedenceRule({ id: 'rent', intent: 'RENT_PAYMENT' }),
+      metadataPrecedenceRule({ id: 'transfer', intent: 'TRANSFER' }),
+    ]);
+
+    expect(out.candidates.map((c) => c.ruleId).sort()).toEqual(['rent', 'transfer']);
+    // Identical ranking keys: intent did not make one rule more or less specific.
+    expect(out.candidates[0].specificityScore).toBe(out.candidates[1].specificityScore);
+    expect(out.candidates[0].matchQuality).toBe(out.candidates[1].matchQuality);
+    expect(out.winner).toBeUndefined();
+    expect(out.reason).toBe('AMBIGUOUS');
+  });
+});
+
+describe('BankRule.observedNameRole is provenance metadata, not matching input', () => {
+  it('two rules identical in direction and conditions but with different observedNameRole both match the same transaction', () => {
+    const movement = tx(metadataMovement);
+    const payerRule = metadataRule({ observedNameRole: 'PAYER' });
+    const payeeRule = metadataRule({ observedNameRole: 'PAYEE' });
+
+    // The observed name role gates nothing: both rules apply to the movement.
+    expect(transactionMatchesRule(movement, payerRule)).toBe(true);
+    expect(transactionMatchesRule(movement, payeeRule)).toBe(true);
+
+    // And it decides nothing either: the pair remains a semantic tie.
+    const winner = evaluateWinningRule(
+      [
+        metadataMatchingRule({ id: 'payer', observedNameRole: 'PAYER' }),
+        metadataMatchingRule({ id: 'payee', observedNameRole: 'PAYEE' }),
+      ],
+      movement,
+      'company-1',
+      {},
+      [],
+    );
+    expect(winner).toBeUndefined();
+  });
+
+  it('precedence matcher keeps both candidates when only observedNameRole differs', () => {
+    const out = evaluateTransactionAgainstRules(metadataPrecedenceMovement, [
+      metadataPrecedenceRule({ id: 'payer', observedNameRole: 'PAYER' }),
+      metadataPrecedenceRule({ id: 'payee', observedNameRole: 'PAYEE' }),
+    ]);
+
+    expect(out.candidates.map((c) => c.ruleId).sort()).toEqual(['payee', 'payer']);
+    expect(out.candidates[0].specificityScore).toBe(out.candidates[1].specificityScore);
+    expect(out.candidates[0].matchQuality).toBe(out.candidates[1].matchQuality);
+    expect(out.winner).toBeUndefined();
+    expect(out.reason).toBe('AMBIGUOUS');
   });
 });

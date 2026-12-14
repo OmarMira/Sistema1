@@ -4,6 +4,7 @@ const m=vi.hoisted(()=>({
  scoped:true, bankId:'Bank-A' as string|null, rows:[] as Record<string,unknown>[], statements:[] as Record<string,unknown>[],
  statementRead:vi.fn(), transactionRead:vi.fn(), bankRead:vi.fn(), acquire:vi.fn(), write:vi.fn(),
  audit:vi.fn(), fiscal:vi.fn(), winner:vi.fn(), revalidate:vi.fn(), transaction:vi.fn(),
+ journalLines:vi.fn(),
 }));
 vi.mock('@/lib/api-handler',()=>({apiHandler:(handler:unknown)=>handler}));
 vi.mock('@/lib/context-storage',()=>({requireCompanyContext:()=>({companyId:'c1',userId:'u1'})}));
@@ -34,6 +35,7 @@ vi.mock('@/lib/db',()=>({db:{
  bankRule:{findFirst:vi.fn(async()=>rule()),findMany:vi.fn(async()=>[rule()])},
  bankAccount:{findFirst:m.bankRead},bankStatement:{findMany:m.statementRead},
  bankTransaction:{findMany:m.transactionRead,update:m.write},entityContext:{findMany:vi.fn(async()=>[])},
+ journalLine:{findMany:m.journalLines},
  $transaction:m.transaction,
 }}));
 import { db } from '@/lib/db';
@@ -58,6 +60,7 @@ beforeEach(()=>{
  m.acquire.mockImplementation(async(_tx,input)=>({actualMatched:input.debitIds.length+input.creditIds.length,
   acquiredIds:[...input.debitIds,...input.creditIds]}));
  m.winner.mockImplementation(rules=>rules[0]);m.revalidate.mockResolvedValue(true);
+ m.journalLines.mockResolvedValue([]);
 });
 describe('source-account forwarding through actual public HTTP loaders',()=>{
  it('single-rule apply resolves bank from each statement, never from body or another statement',async()=>{
@@ -97,6 +100,96 @@ describe('source-account forwarding through actual public HTTP loaders',()=>{
    m.bankId=null;const r=await handler(request({bankAccountId:'missing',matchByAmount:false}),context);
    expect(r.status).toBe(404);expect(await r.json()).toEqual({error:'Bank account not found'});
    expect(transactionMatchesRule).not.toHaveBeenCalled();expect(m.write).not.toHaveBeenCalled();expect(m.acquire).not.toHaveBeenCalled();
+  });
+ }
+});
+
+describe('reconciliation auto and preview report rule conflicts instead of picking a winner',()=>{
+ const paymentNames=[{id:'r1',name:'Payment'},{id:'r2',name:'Rent'}];
+ const conflictingRules=()=>[
+  {...rule(),id:'r1',name:'Payment',priority:10},
+  {...rule(),id:'r2',name:'Rent',priority:20},
+ ];
+ const postedEntry=()=>[{
+  entryId:'je-existing',debit:0,credit:10,glAccountId:'bank-gl',
+  entry:{id:'je-existing',date:new Date('2026-01-01'),description:'Existing entry',reference:null,
+   lines:[{glAccountId:'bank-gl'},{glAccountId:'gl-existing'}]},
+ }];
+ const expectedConflict={
+  transaction:{id:'t-conflict',date:'2026-01-01T00:00:00.000Z',description:'PAYMENT',amount:-10},
+  rules:paymentNames,
+ };
+ const single=()=>{
+  m.bankId='Bank-A';m.statements=[{id:'s-one',bankAccountId:'Bank-A'}];
+  m.rows=[movement('t-one','s-one')];
+  vi.mocked(db.bankRule.findMany).mockResolvedValue([rule()] as never);
+ };
+ const conflicting=()=>{
+  m.bankId='Bank-A';m.statements=[{id:'s-conflict',bankAccountId:'Bank-A'}];
+  m.rows=[movement('t-conflict','s-conflict')];
+  vi.mocked(db.bankRule.findMany).mockResolvedValue(conflictingRules() as never);
+ };
+
+ it('auto writes nothing for a movement matched by two active rules and names both rules as a conflict',async()=>{
+  conflicting();m.journalLines.mockResolvedValue(postedEntry());
+  const r=await auto(request({bankAccountId:'Bank-A',companyId:'c1',matchByAmount:true,createJournalEntries:true}),context);
+  expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({
+   success:true,matched:0,total:1,matchedByRule:0,matchedByAmount:0,
+   journalEntriesCreated:0,unresolvedRuleMatches:0,conflicts:[expectedConflict],
+  });
+  expect(m.winner).not.toHaveBeenCalled();
+  expect(m.write).not.toHaveBeenCalled();
+  expect(m.fiscal).not.toHaveBeenCalled();
+ });
+
+ it('preview reports the same conflict for the same movement and applies nothing',async()=>{
+  conflicting();m.journalLines.mockResolvedValue(postedEntry());
+  const r=await preview(request({bankAccountId:'Bank-A',companyId:'c1',matchByAmount:true}),context);
+  expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({
+   success:true,matched:0,total:1,matchedByRule:0,matchedByAmount:0,conflicts:[expectedConflict],
+  });
+  expect(m.winner).not.toHaveBeenCalled();
+  expect(m.write).not.toHaveBeenCalled();
+ });
+
+ it('auto keeps single-match behaviour byte-identical and reports no conflicts',async()=>{
+  single();
+  const r=await auto(request({bankAccountId:'Bank-A',companyId:'c1',matchByAmount:false,createJournalEntries:false}),context);
+  expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({
+   success:true,matched:1,total:1,matchedByRule:1,matchedByAmount:0,
+   journalEntriesCreated:0,unresolvedRuleMatches:0,
+  });
+  expect(m.write).toHaveBeenCalledExactlyOnceWith({where:{id:'t-one'},
+   data:expect.objectContaining({glAccountId:'gl-1',isReconciled:true,matchedRuleId:'r1'})});
+  expect(m.fiscal).toHaveBeenCalledOnce();
+ });
+
+ it('preview keeps single-match behaviour byte-identical and reports no conflicts',async()=>{
+  single();
+  const r=await preview(request({bankAccountId:'Bank-A',companyId:'c1',matchByAmount:false}),context);
+  expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({success:true,matched:1,total:1,matchedByRule:1,matchedByAmount:0});
+  expect(m.write).not.toHaveBeenCalled();
+ });
+
+ for(const [name,handler]of [['auto',auto],['preview',preview]]as const){
+  it(`${name} never treats a matching inactive rule as a conflict`,async()=>{
+   single();
+   vi.mocked(db.bankRule.findMany).mockResolvedValue([
+    {...rule(),id:'r1',name:'Payment'},
+    {...rule(),id:'r2',name:'Inactive Rent',isActive:false,priority:1},
+   ] as never);
+   const r=await handler(request({bankAccountId:'Bank-A',companyId:'c1',matchByAmount:false}),context);
+   expect(r.status).toBe(200);
+   const body=await r.json();
+   expect(body).not.toHaveProperty('conflicts');
+   expect(body).toMatchObject({success:true,matched:1,matchedByRule:1,matchedByAmount:0});
+   expect(db.bankRule.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where:{companyId:'c1',isActive:true},
+   }));
   });
  }
 });

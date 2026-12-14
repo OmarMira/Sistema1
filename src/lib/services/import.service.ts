@@ -43,6 +43,8 @@ import {
   resolveImportRule,
   type ActiveRuleConsultation,
 } from '@/lib/services/rule-precedence-import-resolver';
+import { matchingActiveRules } from '@/lib/services/apply-all-engine';
+import { loadEntityFirstContext } from '@/lib/services/rule-matching-engine';
 import {
   createAuthorityConflictsBatchIfEligible,
   IMPORT_AUTHORITY_CONFLICT_AUDIT_ACTION,
@@ -115,6 +117,22 @@ export interface ImportResult {
   rejectedRows?: ImportRowRejection[];
   authorityConflicts?: ImportAuthorityConflictSummary[];
   policyObservation?: PolicyObservationResponse;
+  /**
+   * Movements matched by more than one ACTIVE rule: nothing was applied for
+   * them (no GL account, no matched rule) and the competing rules are named
+   * so the operator can resolve the conflict. Same notion as Apply All.
+   */
+  conflicts?: ImportRuleConflict[];
+}
+
+export interface ImportRuleConflict {
+  /** 1-based position of the row inside the imported statement. */
+  rowIndex: number;
+  /** "YYYY-MM-DD" */
+  date: string;
+  description: string;
+  amount: number;
+  rules: Array<{ id: string; name: string }>;
 }
 
 export interface ImportAuthorityConflictSummary {
@@ -1211,6 +1229,11 @@ export class ImportService {
     const shadowEnabled = isRulePrecedenceShadowEnabled();
     const shadowRules = shadowEnabled ? bankRules.map((r) => toRulePrecedenceRule(r)) : [];
     let shadowSummary: ShadowImportSummary | null = null;
+    // Same conflict notion as the Apply All write path: movements matched by
+    // more than one ACTIVE rule are never silently resolved. Nothing is applied
+    // for them and the competing rules are reported in the import result.
+    const entityFirstCtx = await loadEntityFirstContext(companyId);
+    const ruleConflicts: ImportRuleConflict[] = [];
     // Wave 6 / S8 — rule matches are collected INSIDE the transaction and
     // written AFTER it commits (best-effort, never blocks the import).
     const ruleAuditPayloads: ImportRuleAuditPayload[] = [];
@@ -1268,6 +1291,45 @@ export class ImportService {
         const direction = Number.isFinite(txn.amount) && txn.amount !== 0
           ? (txn.amount < 0 ? 'debit' : 'credit')
           : undefined;
+
+        // ─── Two active rules match: report the conflict, apply nothing ───
+        const conflictingRules = direction
+          ? await matchingActiveRules(
+              {
+                id: uniqueHashes[idx]!,
+                date: txn.date,
+                description: txn.description,
+                amount: txn.amount,
+                bankAccountId,
+              },
+              bankRules,
+              entityFirstCtx,
+              getEngineMode() === 'precedence',
+            )
+          : [];
+
+        if (conflictingRules.length > 1) {
+          ruleConflicts.push({
+            rowIndex: (rowIndexOfHash.get(uniqueHashes[idx]!) ?? idx) + 1,
+            date: toDateString(txn.date),
+            description: txn.description,
+            amount: txn.amount,
+            rules: conflictingRules.map((rule) => ({ id: rule.id, name: rule.name })),
+          });
+          transactionsToInsert.push({
+            statementId: statement.id,
+            companyId,
+            date: txn.date,
+            description: txn.description,
+            amount: txn.amount,
+            reference: txn.reference || null,
+            isReconciled: false,
+            glAccountId: null,
+            matchedRuleId: null,
+            importHash: uniqueHashes[idx],
+          });
+          continue;
+        }
 
         // ─── KE → Rule Engine decision (productive function) ──────
         const decision = await resolveImportDecision(
@@ -1658,6 +1720,7 @@ export class ImportService {
         autoCategorizedCount,
         insertedCount: transactionsToInsert.length,
         authorityConflicts: persistedConflicts,
+        conflicts: ruleConflicts,
       };
     });
 
@@ -1728,6 +1791,7 @@ export class ImportService {
       ...(result.authorityConflicts.length > 0 && {
         authorityConflicts: result.authorityConflicts,
       }),
+      ...(result.conflicts.length > 0 && { conflicts: result.conflicts }),
       ...(policyObservation !== undefined && { policyObservation }),
     };
   }

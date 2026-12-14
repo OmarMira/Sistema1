@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/db', () => {
   const db = {
+    company: { findUnique: vi.fn().mockResolvedValue(null) },
     companyKnowledge: { findMany: m.entities }, memoryItem: { findMany: m.items },
     bankAccount: { findFirst: vi.fn().mockResolvedValue({ id: 'bank', accountNo: 'synthetic', glAccountId: 'bank-gl' }) },
     bankRule: { findMany: vi.fn().mockResolvedValue([{ id: 'rule', conditions: null }]) },

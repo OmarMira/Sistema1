@@ -255,9 +255,17 @@ interface ExecuteMatchingResult {
   reviewedSnapshot?: ReviewedRuleSnapshot;
 }
 
+export interface ActiveRuleMovement {
+  id: string;
+  date: Date;
+  description: string;
+  amount: number;
+  bankAccountId?: string;
+}
+
 /** Active legacy rules that satisfy every matching rule of the movement. */
 function legacyMatchingRules(
-  movement: { description: string; amount: number; bankAccountId?: string },
+  movement: ActiveRuleMovement,
   rules: RuleRecord[],
   entityFirst: { knownSocioPatterns: string[]; entityFirstMode: boolean },
 ): RuleRecord[] {
@@ -280,13 +288,7 @@ function legacyMatchingRules(
 
 /** Active canonical rules that evaluate as candidates for the movement. */
 async function adapterMatchingRules(
-  movement: {
-    id: string;
-    date: Date;
-    description: string;
-    amount: number;
-    bankAccountId?: string;
-  },
+  movement: ActiveRuleMovement,
   rules: RuleRecord[],
 ): Promise<RuleRecord[]> {
   if (!movement.bankAccountId) return [];
@@ -303,6 +305,24 @@ async function adapterMatchingRules(
   );
   const candidateIds = new Set((match?.candidates ?? []).map((candidate) => candidate.ruleId));
   return rules.filter((rule) => rule.isActive && candidateIds.has(rule.id));
+}
+
+/**
+ * The write-path conflict notion (PR #173): every ACTIVE rule that matches the
+ * movement, through the same matcher the caller uses to resolve it. More than
+ * one is a conflict — the movement is not applied and the competing rules are
+ * reported. Callers pass `adapterEnabled` explicitly so the conflict set is
+ * always computed by the engine that owns the resolution.
+ */
+export async function matchingActiveRules(
+  movement: ActiveRuleMovement,
+  rules: RuleRecord[],
+  entityFirst: { knownSocioPatterns: string[]; entityFirstMode: boolean },
+  adapterEnabled: boolean,
+): Promise<RuleRecord[]> {
+  return adapterEnabled
+    ? adapterMatchingRules(movement, rules)
+    : legacyMatchingRules(movement, rules, entityFirst);
 }
 
 async function executeMatching(
@@ -454,9 +474,12 @@ async function executeMatching(
     // BR-01) pass conflictPolicy 'legacy-winner'. Reviewed-candidate matching
     // keeps its own attribution semantics.
     if (!reviewed && conflictPolicy === 'report') {
-      const matchingRules = isRuleEngineAdapterEnabled()
-        ? await adapterMatchingRules(movement, ruleRecords)
-        : legacyMatchingRules(movement, ruleRecords, efCtx);
+      const matchingRules = await matchingActiveRules(
+        movement,
+        ruleRecords,
+        efCtx,
+        isRuleEngineAdapterEnabled(),
+      );
       if (matchingRules.length > 1) {
         conflictTxs.push({
           transaction: {

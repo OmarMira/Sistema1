@@ -441,12 +441,18 @@ export function BankRulesPage() {
     setModalOpen(true);
   };
 
+  // A rule can take its GL destination from the legacy glAccountId or from the
+  // bifurcated debit/credit pair, so either one is enough to save.
+  const hasDestinationAccount = Boolean(
+    form.glAccountId || form.debitGlAccountId || form.creditGlAccountId,
+  );
+
   // Save rule — activation guard (Fase 3): saving a rule that would become
   // active first shows an explicit confirmation. "Cancelar" writes nothing;
   // "Activar" only flips the draft to active (future movements) and never
   // applies it to history.
   const handleSave = async () => {
-    if (!activeCompany?.id || !form.glAccountId || !form.name.trim()) return;
+    if (!activeCompany?.id || !hasDestinationAccount || !form.name.trim()) return;
     if (!editingRule?.isActive && form.isActive) {
       setActivateConfirmOpen(true);
       return;
@@ -462,16 +468,70 @@ export function BankRulesPage() {
       const url = editingRule ? `/api/bank-rules/${editingRule.id}` : '/api/bank-rules';
       const method = editingRule ? 'PUT' : 'POST';
 
-      // V2 fields (keep V1 for backward compat)
-      const conditions = [{ field: 'description', operator: payload.conditionType, value: payload.conditionValue.trim() }];
-      const debitGlAccountId =
-        payload.transactionDirection === 'debit' || payload.transactionDirection === 'any' ? payload.glAccountId : null;
-      const creditGlAccountId =
-        payload.transactionDirection === 'credit' || payload.transactionDirection === 'any' ? payload.glAccountId : null;
+      // V2 conditions: the simple form owns only the description condition, so
+      // an edit sends back the conditions the rule already had and only
+      // rewrites that one entry when the user actually changed it. A rule with
+      // several conditions is never flattened to one.
+      const simpleCondition = {
+        field: 'description',
+        operator: payload.conditionType,
+        value: payload.conditionValue.trim(),
+      };
+      const loadedConditions = editingRule?.conditions ?? [];
+      const descriptionEdited =
+        !!editingRule &&
+        (payload.conditionType !== editingRule.conditionType ||
+          payload.conditionValue.trim() !== editingRule.conditionValue);
+      const conditions =
+        loadedConditions.length === 0 || !editingRule
+          ? [simpleCondition]
+          : descriptionEdited
+            ? loadedConditions.some((c) => c.field === 'description')
+              ? loadedConditions.map((c) => (c.field === 'description' ? simpleCondition : c))
+              : [simpleCondition, ...loadedConditions]
+            : loadedConditions;
 
-      const body = editingRule
-        ? { ...payload, companyId: activeCompany.id, conditions, debitGlAccountId, creditGlAccountId }
-        : { companyId: activeCompany.id, ...payload, conditions, debitGlAccountId, creditGlAccountId };
+      // Account fields: a create derives the bifurcated columns from the chosen
+      // direction; an edit sends only the fields the user actually changed, so
+      // untouched values are never overwritten by a recomputed one (which
+      // would collapse distinct debit/credit accounts and bypass the server's
+      // legacy-vs-bifurcated guard).
+      const accountFields: Record<string, string | null> = editingRule
+        ? {}
+        : {
+            glAccountId: payload.glAccountId,
+            debitGlAccountId:
+              payload.transactionDirection === 'debit' || payload.transactionDirection === 'any'
+                ? payload.glAccountId
+                : null,
+            creditGlAccountId:
+              payload.transactionDirection === 'credit' || payload.transactionDirection === 'any'
+                ? payload.glAccountId
+                : null,
+          };
+      if (editingRule) {
+        if (payload.glAccountId !== editingRule.glAccountId) {
+          accountFields.glAccountId = payload.glAccountId;
+        }
+        if (payload.debitGlAccountId !== editingRule.debitGlAccountId) {
+          accountFields.debitGlAccountId = payload.debitGlAccountId;
+        }
+        if (payload.creditGlAccountId !== editingRule.creditGlAccountId) {
+          accountFields.creditGlAccountId = payload.creditGlAccountId;
+        }
+      }
+
+      const body = {
+        companyId: activeCompany.id,
+        name: payload.name,
+        conditionType: payload.conditionType,
+        conditionValue: payload.conditionValue,
+        transactionDirection: payload.transactionDirection,
+        priority: payload.priority,
+        isActive: payload.isActive,
+        conditions,
+        ...accountFields,
+      };
 
       const res = await fetch(url, {
         method,
@@ -927,7 +987,7 @@ export function BankRulesPage() {
             </Button>
             <Button
               onClick={handleSave}
-              disabled={saving || !form.name.trim() || !form.glAccountId}
+              disabled={saving || !form.name.trim() || !hasDestinationAccount}
               className="gap-2"
             >
               {saving && <Loader2 className="size-4 animate-spin" />}

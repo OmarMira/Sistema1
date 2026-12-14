@@ -4,6 +4,7 @@ const m = vi.hoisted(() => ({
   context: vi.fn(), role: vi.fn(), entitlement: vi.fn(), bank: vi.fn(),
   create: vi.fn(), find: vi.fn(), update: vi.fn(), rules: vi.fn(), audit: vi.fn(),
   query: vi.fn(), transaction: vi.fn(), direction: vi.fn(),
+  statements: vi.fn(), movements: vi.fn(), pending: vi.fn(), movementWrite: vi.fn(),
   rows: [] as unknown[], events: [] as string[],
 }));
 vi.mock('@/lib/api-handler', () => ({ apiHandler: (handler: unknown) => handler }));
@@ -23,11 +24,15 @@ vi.mock('@/lib/fiscal-period-guard', () => ({ assertActiveFiscalPeriod: vi.fn() 
 vi.mock('@/lib/db', () => ({ db: {
   bankAccount: { findFirst: m.bank },
   bankRule: { findMany: m.rules, create: m.create, findFirst: m.find, update: m.update },
+  bankStatement: { findMany: m.statements },
+  bankTransaction: { findMany: m.movements, updateMany: m.movementWrite },
+  pendingApproval: { findMany: m.pending },
   glAccount: { findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
   $queryRaw: m.query, $transaction: m.transaction,
 } }));
 import { db } from '@/lib/db';
 import { POST } from '@/app/api/bank-rules/route';
+import { POST as preview } from '@/app/api/bank-rules/preview/route';
 import { PUT } from '@/app/api/bank-rules/[id]/route';
 const conditions = [
   { field: 'description', operator: 'equals', value: 'PAYMENT' },
@@ -153,5 +158,79 @@ describe('account-scoped inactive rule creation', () => {
   it('still permits explicit deactivation of a scoped rule', async () => {
     expect((await update({ isActive: false })).status).toBe(200);
     expect(m.update.mock.calls[0][0].data.isActive).toBe(false);
+  });
+});
+
+describe('POST /api/bank-rules/preview answers what a draft matches, and writes nothing', () => {
+  const previewRequest = (payload: unknown) => preview(
+    new NextRequest('http://localhost/api/bank-rules/preview', {
+      method: 'POST', body: JSON.stringify(payload),
+    }),
+    { params: Promise.resolve({}) },
+  );
+  const draft = { conditionType: 'contains', conditionValue: 'WALMART' };
+
+  beforeEach(() => {
+    m.statements.mockResolvedValue([{ id: 's1', bankAccountId: 'Bank-A' }]);
+    m.pending.mockResolvedValue([]);
+    m.movements.mockResolvedValue([
+      { id: 't1', statementId: 's1', description: 'WALMART SUPERCENTER', amount: -100,
+        date: new Date('2026-01-02T00:00:00.000Z') },
+      { id: 't2', statementId: 's1', description: 'UBER TRIP', amount: -20,
+        date: new Date('2026-01-03T00:00:00.000Z') },
+    ]);
+  });
+
+  it('returns the count, sample and window under the company entitlement and writes nothing', async () => {
+    const response = await previewRequest(draft);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      matchCount: 1,
+      sample: [{ id: 't1', date: '2026-01-02T00:00:00.000Z',
+        description: 'WALMART SUPERCENTER', amount: -100 }],
+      window: { movements: 2,
+        from: '2026-01-02T00:00:00.000Z', to: '2026-01-03T00:00:00.000Z' },
+    });
+    expect(m.entitlement).toHaveBeenCalledExactlyOnceWith('banking');
+    // Read-only: no write path, no audit, no transaction, no lock and no movement write.
+    expect(m.transaction).not.toHaveBeenCalled();
+    expect(m.create).not.toHaveBeenCalled();
+    expect(m.update).not.toHaveBeenCalled();
+    expect(m.audit).not.toHaveBeenCalled();
+    expect(m.query).not.toHaveBeenCalled();
+    expect(m.movementWrite).not.toHaveBeenCalled();
+    expect(m.events).toEqual([]);
+  });
+
+  it('scopes the read to the context company and never the body', async () => {
+    await previewRequest({ ...draft, companyId: 'foreign' });
+    expect(m.statements.mock.calls[0][0].where).toEqual({ companyId: 'c1' });
+  });
+
+  it.each(['context', 'entitlement'] as const)('preserves the %s denial before any read', async guard => {
+    m[guard].mockImplementation(() => { throw Error('Denied'); });
+    await expect(previewRequest(draft)).rejects.toThrow('Denied');
+    expect(m.statements).not.toHaveBeenCalled();
+    expect(m.movements).not.toHaveBeenCalled();
+    expect(m.movementWrite).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unreadable draft with 400 before reading any movement', async () => {
+    const response = await previewRequest({
+      conditions: [{ field: 'description', operator: 'amount_greater', value: '50' }],
+    });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toContain('conditions_normalization_failed');
+    expect(m.statements).not.toHaveBeenCalled();
+    expect(m.movements).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed body with 400 and reads nothing', async () => {
+    const response = await preview(
+      new NextRequest('http://localhost/api/bank-rules/preview', { method: 'POST', body: 'not json' }),
+      { params: Promise.resolve({}) },
+    );
+    expect(response.status).toBe(400);
+    expect(m.movements).not.toHaveBeenCalled();
   });
 });

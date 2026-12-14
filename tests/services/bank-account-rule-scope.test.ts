@@ -1,7 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const previewReads = vi.hoisted(() => ({
+  statements: vi.fn(), movements: vi.fn(), pendingApprovals: vi.fn(),
+}));
 vi.mock('@/lib/db', () => ({ db: {
   company: { findUnique: vi.fn() }, entityContext: { findMany: vi.fn() },
+  bankStatement: { findMany: previewReads.statements },
+  bankTransaction: { findMany: previewReads.movements },
+  pendingApproval: { findMany: previewReads.pendingApprovals },
 } }));
 vi.mock('@/lib/services/entity-classifier', () => ({ getKnownSocioPatterns: vi.fn() }));
 const flags = vi.hoisted(() => ({ adapter: false, v2: false }));
@@ -16,6 +22,8 @@ import { buildEngineRule, runRuleEngineV2Shadow } from '@/lib/services/rule-engi
 import { transactionMatchesRule, evaluateWinningRule } from '@/lib/services/rule-matching-engine';
 import { evaluateCondition } from '@/lib/rule-engine/conditions';
 import { normalize } from '@/lib/services/rule-engine-adapter/conditions-normalizer';
+import { previewRuleDraft } from '@/lib/services/rule-draft-preview';
+import { ELIGIBLE_FOR_CLASSIFICATION_FILTER } from '@/lib/services/transaction-invariants';
 
 const tx = {
   id: 't1', companyId: 'company-1', bankAccountId: 'Bank-A',
@@ -149,5 +157,113 @@ describe('source-bank scope is an opaque constraint, not normalized text', () =>
     expect(transactionMatchesRule({ description: '  EXACT   BANK TEXT ', amount: -10 }, {
       conditions: [{ field: 'description', operator: 'equals', value: tx.description }],
     })).toBe(true);
+  });
+});
+
+describe('a rule draft is previewed over the candidate movements apply all scans', () => {
+  const movements = [
+    { id: 't1', statementId: 's1', description: 'WALMART SUPERCENTER', amount: -100,
+      date: new Date('2026-01-02T00:00:00.000Z') },
+    { id: 't2', statementId: 's1', description: 'UBER TRIP', amount: -20,
+      date: new Date('2026-01-03T00:00:00.000Z') },
+    { id: 't3', statementId: 's2', description: 'WALMART REFUND', amount: 50,
+      date: new Date('2026-01-04T00:00:00.000Z') },
+  ];
+  const statements = [
+    { id: 's1', bankAccountId: 'Bank-A' },
+    { id: 's2', bankAccountId: 'Bank-B' },
+  ];
+
+  beforeEach(() => {
+    previewReads.statements.mockReset().mockResolvedValue(statements);
+    previewReads.movements.mockReset().mockResolvedValue(movements);
+    previewReads.pendingApprovals.mockReset().mockResolvedValue([]);
+  });
+
+  it('counts the movements whose description contains the draft text', async () => {
+    const out = await previewRuleDraft('company-1', {
+      conditionType: 'contains', conditionValue: 'walmart',
+    });
+    expect(out.matchCount).toBe(2);
+    expect(out.sample.map((s) => s.id)).toEqual(['t1', 't3']);
+  });
+
+  it('states the window the count was measured over, never a bare number', async () => {
+    const out = await previewRuleDraft('company-1', {
+      conditionType: 'contains', conditionValue: 'WALMART',
+    });
+    expect(out.window).toEqual({
+      movements: 3,
+      from: '2026-01-02T00:00:00.000Z',
+      to: '2026-01-04T00:00:00.000Z',
+    });
+    expect(out.sample[0]).toEqual({
+      id: 't1', date: '2026-01-02T00:00:00.000Z',
+      description: 'WALMART SUPERCENTER', amount: -100,
+    });
+  });
+
+  it('compares the amount for an amount condition instead of the description', async () => {
+    const out = await previewRuleDraft('company-1', {
+      conditionType: 'amount_greater', conditionValue: '50',
+    });
+    expect(out.matchCount).toBe(1);
+    expect(out.sample.map((s) => s.id)).toEqual(['t1']);
+  });
+
+  it('counts only the direction the draft asks for', async () => {
+    const credit = await previewRuleDraft('company-1', {
+      conditionType: 'contains', conditionValue: 'WALMART', transactionDirection: 'credit',
+    });
+    const debit = await previewRuleDraft('company-1', {
+      conditionType: 'contains', conditionValue: 'WALMART', transactionDirection: 'debit',
+    });
+    expect(credit.sample.map((s) => s.id)).toEqual(['t3']);
+    expect(debit.sample.map((s) => s.id)).toEqual(['t1']);
+    expect(credit.matchCount + debit.matchCount).toBe(2);
+  });
+
+  it('accepts the stored conditions array and honours its source-account scope', async () => {
+    const out = await previewRuleDraft('company-1', {
+      conditions: [
+        { field: 'description', operator: 'contains', value: 'WALMART' },
+        { field: 'bankAccountId', operator: 'equals', value: 'Bank-A' },
+      ],
+    });
+    expect(out.matchCount).toBe(1);
+    expect(out.sample.map((s) => s.id)).toEqual(['t1']);
+  });
+
+  it('caps the sample while counting every match', async () => {
+    previewReads.movements.mockResolvedValue(
+      Array.from({ length: 7 }, (_, i) => ({
+        id: `m${i}`, statementId: 's1', description: 'WALMART', amount: -10,
+        date: new Date(`2026-02-0${i + 1}T00:00:00.000Z`),
+      })),
+    );
+    const out = await previewRuleDraft('company-1', {
+      conditionType: 'contains', conditionValue: 'WALMART',
+    });
+    expect(out.matchCount).toBe(7);
+    expect(out.sample).toHaveLength(5);
+  });
+
+  it('reads candidates through the same query the apply-all path builds', async () => {
+    previewReads.pendingApprovals.mockResolvedValue([
+      { action: 'ai_classification_proposal', payload: { transactionId: 'hash-1' } },
+    ]);
+    await previewRuleDraft('company-1', {
+      conditionType: 'contains', conditionValue: 'WALMART',
+    });
+    expect(previewReads.statements).toHaveBeenCalledExactlyOnceWith({
+      where: { companyId: 'company-1' }, select: { id: true, bankAccountId: true },
+    });
+    expect(previewReads.movements).toHaveBeenCalledExactlyOnceWith({
+      where: { AND: [
+        { AND: [ELIGIBLE_FOR_CLASSIFICATION_FILTER, { statementId: { in: ['s1', 's2'] } }] },
+        { OR: [{ importHash: null }, { importHash: { notIn: ['hash-1'] } }] },
+        { status: { in: ['unreviewed', 'posted'] } },
+      ] },
+    });
   });
 });

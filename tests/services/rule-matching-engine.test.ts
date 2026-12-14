@@ -1,17 +1,27 @@
 import { describe, it, expect, vi } from 'vitest';
 
 // Mock db so findMatchingRule tests don't need a real database connection
-vi.mock('@/lib/db', () => ({
-  db: {
-    company: {
-      findUnique: vi.fn().mockResolvedValue(null),
-    },
-  },
+const mockDb = vi.hoisted(() => ({
+  company: { findUnique: vi.fn().mockResolvedValue(null) },
+  bankRule: { findMany: vi.fn() },
+  bankStatement: { findMany: vi.fn() },
+  bankTransaction: { findMany: vi.fn() },
+  pendingApproval: { findMany: vi.fn() },
+  entityContext: { findMany: vi.fn() },
 }));
+vi.mock('@/lib/db', () => ({ db: mockDb }));
+
+const mockJournalService = vi.hoisted(() => ({
+  createFromBankTransaction: vi.fn(),
+  recalculateBalance: vi.fn(),
+}));
+vi.mock('@/lib/services/journal-entry.service', () => ({ JournalEntryService: mockJournalService }));
+vi.mock('@/lib/fiscal-period-guard', () => ({ assertActiveFiscalPeriod: vi.fn() }));
 
 import { transactionMatchesRule, findMatchingRule, evaluateWinningRule } from '@/lib/services/rule-matching-engine';
 import type { Transaction, Rule, MatchingRule } from '@/lib/services/rule-matching-engine';
 import { evaluateTransactionAgainstRules } from '@/lib/services/rule-precedence-engine';
+import { matchTransactions, executeApplyAll } from '@/lib/services/apply-all-engine';
 import { runRuleEngineV2Shadow } from '@/lib/services/rule-engine-adapter';
 import type { RulePrecedenceRule } from '@/lib/services/rule-precedence-engine';
 
@@ -627,6 +637,229 @@ describe('BankRule.observedNameRole is provenance metadata, not matching input',
     expect(out.candidates[0].matchQuality).toBe(out.candidates[1].matchQuality);
     expect(out.winner).toBeUndefined();
     expect(out.reason).toBe('AMBIGUOUS');
+  });
+});
+
+// Apply All (the operator's manual path) must never pick a winner between two
+// active rules matching the same movement: the movement is excluded and the
+// competing rules are reported so the operator can decide which rule to keep.
+describe('Apply All reports rule conflicts instead of picking a winner', () => {
+  function applyAllRule(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'rule-a',
+      name: 'Gas Rule',
+      companyId: 'c1',
+      priority: 1,
+      conditions: null,
+      conditionType: 'contains',
+      conditionValue: 'gas',
+      transactionDirection: 'debit',
+      glAccountId: 'gl-a',
+      debitGlAccountId: null,
+      creditGlAccountId: null,
+      isActive: true,
+      ...overrides,
+    };
+  }
+
+  function movement(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'tx-1',
+      statementId: 'stmt-1',
+      date: new Date('2026-01-15T00:00:00.000Z'),
+      description: 'GAS STATION PAYMENT',
+      amount: -45.5,
+      isReconciled: false,
+      isIgnored: false,
+      journalEntryId: null,
+      matchedRuleId: null,
+      glAccountId: null,
+      importHash: null,
+      status: 'unreviewed',
+      updatedAt: new Date('2026-01-15T00:00:00.000Z'),
+      ...overrides,
+    };
+  }
+
+  function setupMatch(rules: any[], rows: any[]) {
+    mockDb.company.findUnique.mockResolvedValue({ entityFirstMode: false, maxApplyTransactions: 200 });
+    mockDb.bankRule.findMany.mockImplementation(async (args?: any) =>
+      args?.where?.isActive === undefined ? rules : rules.filter((r) => r.isActive === args.where.isActive));
+    mockDb.bankStatement.findMany.mockResolvedValue([{ id: 'stmt-1', bankAccountId: 'ba-1' }]);
+    mockDb.bankTransaction.findMany.mockResolvedValue(rows);
+    mockDb.entityContext.findMany.mockResolvedValue([]);
+    mockDb.pendingApproval.findMany.mockResolvedValue([]);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('RULE_ENGINE_ADAPTER_ENABLED', 'false');
+    vi.stubEnv('RULE_ENGINE_V2_ENABLED', 'false');
+  });
+
+  it('excludes a movement matched by two active rules and names both rules as a conflict', async () => {
+    const gasRule = applyAllRule({ id: 'rule-a', name: 'Gas Rule', priority: 1, conditionValue: 'gas' });
+    const stationRule = applyAllRule({ id: 'rule-b', name: 'Station Rule', priority: 2, conditionValue: 'station' });
+    const row = movement();
+    setupMatch([gasRule, stationRule], [row]);
+
+    const result = await matchTransactions('c1');
+
+    expect(result.matchedRules).toEqual([]);
+    expect(result.transactions).toEqual([]);
+    expect(result.totalCount).toBe(0);
+    expect(result.totalAmount).toBe(0);
+    expect(result.conflicts).toEqual([
+      {
+        transaction: {
+          id: 'tx-1',
+          date: row.date,
+          description: 'GAS STATION PAYMENT',
+          amount: -45.5,
+        },
+        rules: [
+          { id: 'rule-a', name: 'Gas Rule' },
+          { id: 'rule-b', name: 'Station Rule' },
+        ],
+      },
+    ]);
+  });
+
+  it('applies exactly as today when exactly one active rule matches and reports no conflicts', async () => {
+    const gasRule = applyAllRule({ id: 'rule-a', name: 'Gas Rule', priority: 1, conditionValue: 'gas' });
+    const row = movement();
+    setupMatch([gasRule], [row]);
+
+    const result = await matchTransactions('c1');
+
+    expect(result.conflicts).toBeUndefined();
+    expect(result.matchedRules).toHaveLength(1);
+    expect(result.matchedRules[0].rule).toEqual({ id: 'rule-a', name: 'Gas Rule', priority: 1 });
+    expect(result.matchedRules[0].txIds).toEqual(['tx-1']);
+    expect(result.transactions).toEqual([
+      { id: 'tx-1', amount: -45.5, description: 'GAS STATION PAYMENT' },
+    ]);
+    expect(result.totalCount).toBe(1);
+    expect(result.totalAmount).toBe(-45.5);
+  });
+
+  it('does not treat a matching inactive rule as a conflict: one active match still applies', async () => {
+    const activeRule = applyAllRule({ id: 'rule-active', name: 'Active Gas', conditionValue: 'gas', isActive: true });
+    const inactiveRule = applyAllRule({
+      id: 'rule-inactive', name: 'Inactive Station', conditionValue: 'station', priority: 1, isActive: false,
+    });
+    const row = movement();
+    setupMatch([activeRule, inactiveRule], [row]);
+
+    const result = await matchTransactions('c1');
+
+    expect(mockDb.bankRule.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { companyId: 'c1', isActive: true },
+    }));
+    expect(result.conflicts).toBeUndefined();
+    expect(result.matchedRules).toHaveLength(1);
+    expect(result.matchedRules[0].rule.id).toBe('rule-active');
+    expect(result.matchedRules[0].txIds).toEqual(['tx-1']);
+    expect(result.transactions.map((t) => t.id)).toEqual(['tx-1']);
+    expect(result.totalCount).toBe(1);
+  });
+
+  it('writes nothing for a conflicted movement while an unambiguous movement still applies', async () => {
+    const gasRule = applyAllRule({ id: 'rule-a', name: 'Gas Rule', priority: 1, conditionValue: 'gas', glAccountId: 'gl-a' });
+    const stationRule = applyAllRule({ id: 'rule-b', name: 'Station Rule', priority: 2, conditionValue: 'station', glAccountId: 'gl-b' });
+    const groceryRule = applyAllRule({ id: 'rule-c', name: 'Grocery Rule', priority: 3, conditionValue: 'grocery', glAccountId: 'gl-c' });
+    const conflicted = movement({ id: 'tx-conflict' });
+    const unambiguous = movement({ id: 'tx-ok', description: 'GROCERY MARKET', amount: -20 });
+    setupMatch([gasRule, stationRule, groceryRule], [conflicted, unambiguous]);
+
+    const match = await matchTransactions('c1');
+    expect(match.conflicts).toHaveLength(1);
+    expect(match.conflicts![0].transaction.id).toBe('tx-conflict');
+    expect(match.matchedRules.map((r) => [r.rule.id, r.txIds])).toEqual([['rule-c', ['tx-ok']]]);
+    expect(match.totalCount).toBe(1);
+    expect(match.totalAmount).toBe(-20);
+
+    mockJournalService.createFromBankTransaction.mockResolvedValue('je-1');
+    const writeCalls: any[] = [];
+    const tx = {
+      bankRule: { findMany: vi.fn().mockResolvedValue([gasRule, stationRule, groceryRule]) },
+      pendingApproval: { findMany: vi.fn().mockResolvedValue([]) },
+      bankTransaction: {
+        findMany: vi.fn(async (args: any) => {
+          if (args?.where?.glAccountId) {
+            return [{
+              id: 'tx-ok', date: unambiguous.date, amount: unambiguous.amount,
+              description: unambiguous.description, glAccountId: 'gl-c', statementId: 'stmt-1',
+            }];
+          }
+          if (args?.select?.date) return [{ id: 'tx-ok', date: unambiguous.date }];
+          return [{ id: 'tx-ok' }];
+        }),
+        updateManyAndReturn: vi.fn(async (args: any) => {
+          writeCalls.push(args);
+          const ids = args.where.AND[1].id.in as string[];
+          return ids.map((id) => ({ id }));
+        }),
+        updateMany: vi.fn(),
+      },
+      bankStatement: { findMany: vi.fn().mockResolvedValue([{ id: 'stmt-1', bankAccountId: 'ba-1' }]) },
+      bankAccount: { findMany: vi.fn().mockResolvedValue([{ id: 'ba-1', glAccountId: 'gl-bank' }]) },
+      journalEntry: { updateMany: vi.fn() },
+      ruleApplyRecord: { create: vi.fn().mockResolvedValue({ id: 'record-1' }) },
+    };
+
+    const applied = await executeApplyAll('c1', tx, match, { userId: 'u1', origin: 'batch' });
+
+    expect(applied.appliedCount).toBe(1);
+    expect(tx.bankTransaction.updateManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(writeCalls).toHaveLength(1);
+    expect(writeCalls[0].where.AND[1].id.in).toEqual(['tx-ok']);
+    expect(JSON.stringify(writeCalls)).not.toContain('tx-conflict');
+    expect(writeCalls[0].data).toEqual({ glAccountId: 'gl-c', matchedRuleId: 'rule-c' });
+    expect(mockJournalService.createFromBankTransaction).toHaveBeenCalledTimes(1);
+    expect(mockJournalService.createFromBankTransaction.mock.calls[0][1].bankTxId).toBe('tx-ok');
+    expect(tx.ruleApplyRecord.create).toHaveBeenCalledTimes(1);
+    expect(tx.bankTransaction.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['tx-ok'] } },
+      data: { ruleApplyRecordId: 'record-1' },
+    });
+    expect(tx.journalEntry.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['je-1'] } },
+      data: { ruleApplyRecordId: 'record-1' },
+    });
+  });
+
+  it('creates no apply record or write when every movement conflicts', async () => {
+    const gasRule = applyAllRule({ id: 'rule-a', name: 'Gas Rule', conditionValue: 'gas' });
+    const stationRule = applyAllRule({ id: 'rule-b', name: 'Station Rule', priority: 2, conditionValue: 'station' });
+    setupMatch([gasRule, stationRule], [movement({ id: 'tx-conflict' })]);
+
+    const match = await matchTransactions('c1');
+    expect(match.matchedRules).toEqual([]);
+    expect(match.conflicts).toHaveLength(1);
+
+    const tx = {
+      bankRule: { findMany: vi.fn().mockResolvedValue([gasRule, stationRule]) },
+      pendingApproval: { findMany: vi.fn().mockResolvedValue([]) },
+      bankTransaction: {
+        findMany: vi.fn().mockResolvedValue([]),
+        updateManyAndReturn: vi.fn(),
+        updateMany: vi.fn(),
+      },
+      bankStatement: { findMany: vi.fn().mockResolvedValue([]) },
+      bankAccount: { findMany: vi.fn().mockResolvedValue([]) },
+      journalEntry: { updateMany: vi.fn() },
+      ruleApplyRecord: { create: vi.fn() },
+    };
+
+    const applied = await executeApplyAll('c1', tx, match, { userId: 'u1', origin: 'batch' });
+
+    expect(applied).toMatchObject({ appliedCount: 0, journalEntryCount: 0 });
+    expect(tx.bankTransaction.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(tx.bankTransaction.updateMany).not.toHaveBeenCalled();
+    expect(tx.journalEntry.updateMany).not.toHaveBeenCalled();
+    expect(tx.ruleApplyRecord.create).not.toHaveBeenCalled();
+    expect(mockJournalService.createFromBankTransaction).not.toHaveBeenCalled();
   });
 });
 

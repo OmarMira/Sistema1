@@ -25,5 +25,8 @@ export const GET = apiHandler(async (request, context: RouteContext) => {
     warning: hasPendingButNoRules
       ? 'No active rules match pending transactions.'
       : null,
+    ...(result.conflicts && result.conflicts.length > 0
+      ? { conflicts: result.conflicts }
+      : {}),
   });
 });

@@ -30,10 +30,21 @@ vi.mock('@/lib/db', () => ({ db: {
   glAccount: { findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
   $queryRaw: m.query, $transaction: m.transaction,
 } }));
+const applyAllMocks = vi.hoisted(() => ({
+  useCase: vi.fn(), matchTransactions: vi.fn(),
+}));
+vi.mock('@/lib/services/apply-all-use-case', () => ({
+  executeApplyAllUseCase: applyAllMocks.useCase,
+}));
+vi.mock('@/lib/services/apply-all-engine', () => ({
+  matchTransactions: applyAllMocks.matchTransactions,
+}));
 import { db } from '@/lib/db';
 import { POST } from '@/app/api/bank-rules/route';
 import { POST as preview } from '@/app/api/bank-rules/preview/route';
 import { PUT } from '@/app/api/bank-rules/[id]/route';
+import { POST as applyAllPOST } from '@/app/api/bank-rules/apply-all/route';
+import { GET as applyAllPreviewGET } from '@/app/api/bank-rules/apply-all/preview/route';
 const conditions = [
   { field: 'description', operator: 'equals', value: 'PAYMENT' },
   { field: 'bankAccountId', operator: 'equals', value: 'Bank-A' },
@@ -273,5 +284,152 @@ describe('POST /api/bank-rules/preview answers what a draft matches, and writes 
     );
     expect(response.status).toBe(400);
     expect(m.movements).not.toHaveBeenCalled();
+  });
+});
+
+describe('apply-all and its preview expose rule conflicts additively', () => {
+  const conflict = {
+    transaction: {
+      id: 'tx-conflict',
+      date: new Date('2026-01-15T00:00:00.000Z'),
+      description: 'GAS STATION PAYMENT',
+      amount: -45.5,
+    },
+    rules: [
+      { id: 'r1', name: 'Gas Rule' },
+      { id: 'r2', name: 'Station Rule' },
+    ],
+  };
+  const matchWithConflict = {
+    matchedRules: [{
+      rule: { id: 'r3', name: 'Grocery Rule', priority: 3 },
+      txIds: ['tx-ok'],
+      confidenceDistribution: { high: 0, medium: 0, low: 0 },
+    }],
+    transactions: [{ id: 'tx-ok', amount: -20, description: 'GROCERY MARKET' }],
+    totalAmount: -20,
+    totalCount: 1,
+    remaining: 0,
+    conflicts: [conflict],
+  };
+  const serializedConflicts = [{
+    transaction: {
+      id: 'tx-conflict',
+      date: '2026-01-15T00:00:00.000Z',
+      description: 'GAS STATION PAYMENT',
+      amount: -45.5,
+    },
+    rules: [
+      { id: 'r1', name: 'Gas Rule' },
+      { id: 'r2', name: 'Station Rule' },
+    ],
+  }];
+
+  it('preview carries conflicts without changing its existing totals', async () => {
+    applyAllMocks.matchTransactions.mockResolvedValue(matchWithConflict);
+
+    const response = await applyAllPreviewGET(
+      new NextRequest('http://localhost/api/bank-rules/apply-all/preview'),
+      { params: Promise.resolve({}) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      totalTransactions: 1,
+      totalAmount: -20,
+      rulesToApply: 1,
+      remaining: 0,
+      warning: null,
+      conflicts: serializedConflicts,
+    });
+  });
+
+  it('preview omits conflicts when there are none', async () => {
+    applyAllMocks.matchTransactions.mockResolvedValue({
+      ...matchWithConflict, conflicts: undefined,
+    });
+
+    const response = await applyAllPreviewGET(
+      new NextRequest('http://localhost/api/bank-rules/apply-all/preview'),
+      { params: Promise.resolve({}) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).not.toHaveProperty('conflicts');
+  });
+
+  it('apply-all EXECUTED response carries conflicts without changing existing fields', async () => {
+    applyAllMocks.useCase.mockResolvedValue({
+      matchResult: matchWithConflict,
+      applyResult: { appliedCount: 1, journalEntryCount: 1 },
+    });
+
+    const response = await applyAllPOST(
+      new NextRequest('http://localhost/api/bank-rules/apply-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ companyId: 'c1' }),
+      }),
+      { params: Promise.resolve({}) },
+    );
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toMatchObject({
+      status: 'EXECUTED',
+      success: true,
+      matched: 1,
+      total: 1,
+      remaining: 0,
+      rulesApplied: [{ ruleId: 'r3', ruleName: 'Grocery Rule', count: 1 }],
+      conflicts: serializedConflicts,
+    });
+    expect(body).not.toHaveProperty('warning');
+    expect(body).not.toHaveProperty('policyObservation');
+  });
+
+  it('apply-all CONFIRMATION_REQUIRED response carries conflicts', async () => {
+    applyAllMocks.useCase.mockResolvedValue({
+      matchResult: matchWithConflict,
+      applyResult: { appliedCount: 0, journalEntryCount: 0 },
+      enforcement: {
+        status: 'CONFIRMATION_REQUIRED',
+        decision: { reasonCode: 'READINESS_NOT_MET', readinessStatus: 'NOT_READY' },
+        context: { transactionCount: 1, matchedRuleCount: 1 },
+      },
+    });
+
+    const response = await applyAllPOST(
+      new NextRequest('http://localhost/api/bank-rules/apply-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ companyId: 'c1' }),
+      }),
+      { params: Promise.resolve({}) },
+    );
+
+    const body = await response.json();
+    expect(body.status).toBe('CONFIRMATION_REQUIRED');
+    expect(body.conflicts).toEqual(serializedConflicts);
+  });
+
+  it('apply-all omits conflicts when there are none', async () => {
+    applyAllMocks.useCase.mockResolvedValue({
+      matchResult: { ...matchWithConflict, conflicts: undefined },
+      applyResult: { appliedCount: 1, journalEntryCount: 1 },
+    });
+
+    const response = await applyAllPOST(
+      new NextRequest('http://localhost/api/bank-rules/apply-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ companyId: 'c1' }),
+      }),
+      { params: Promise.resolve({}) },
+    );
+
+    const body = await response.json();
+    expect(body.status).toBe('EXECUTED');
+    expect(body).not.toHaveProperty('conflicts');
   });
 });

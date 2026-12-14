@@ -65,6 +65,8 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     })),
   }));
 
+  const conflicts = matchResult.conflicts;
+
   // Legacy cap warning (computed when transactions exceed server-side limit)
   let capWarning: string | undefined;
   if (matchResult.remaining > 0) {
@@ -93,6 +95,9 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
         if (ambiguousTransactions && ambiguousTransactions.length > 0) {
           body.ambiguousTransactions = ambiguousTransactions;
         }
+        if (conflicts && conflicts.length > 0) {
+          body.conflicts = conflicts;
+        }
         return NextResponse.json(body);
       }
 
@@ -106,12 +111,14 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           ...(ambiguousTransactions && ambiguousTransactions.length > 0
             ? { ambiguousTransactions }
             : {}),
+          ...(conflicts && conflicts.length > 0 ? { conflicts } : {}),
         });
 
       case 'BLOCKED':
         return NextResponse.json({
           status: 'BLOCKED',
           ...enforcement.block,
+          ...(conflicts && conflicts.length > 0 ? { conflicts } : {}),
         });
     }
   }
@@ -130,6 +137,9 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
   if (policyObservation) body.policyObservation = policyObservation;
   if (ambiguousTransactions && ambiguousTransactions.length > 0) {
     body.ambiguousTransactions = ambiguousTransactions;
+  }
+  if (conflicts && conflicts.length > 0) {
+    body.conflicts = conflicts;
   }
   return NextResponse.json(body);
 });

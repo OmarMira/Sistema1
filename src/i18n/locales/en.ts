@@ -580,6 +580,7 @@ const en = {
     conditionPreview: 'Condition Preview',
     conditionPreviewHint: 'Enter a condition value to preview',
     previewMatches: 'Matches {count} movements',
+    activateConfirmMatches: 'Movements it will start applying to:',
     previewNone: 'Matches no movements',
     previewWindow: 'Over {count} unclassified movements ({from} to {to})',
     previewWindowEmpty: 'There are no unclassified movements in this company',

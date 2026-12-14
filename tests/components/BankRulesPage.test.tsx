@@ -1281,6 +1281,83 @@ describe('BankRulesPage', () => {
       );
     });
 
+    function postCalls() {
+      return mockFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith('/api/bank-rules') &&
+          (init as RequestInit | undefined)?.method === 'POST',
+      );
+    }
+
+    async function fillNewRule(dialog: HTMLElement, user: ReturnType<typeof userEvent.setup>) {
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'Walmart rule');
+      await user.selectOptions(within(dialog).getByTestId('account-selector'), 'acc-1');
+      await user.type(within(dialog).getByPlaceholderText('WALMART'), 'WALMART');
+    }
+
+    it('saving active with matches asks for confirmation with the count and sends nothing before confirming', async () => {
+      setupPreviewFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await fillNewRule(dialog, user);
+      await waitFor(() =>
+        expect(within(dialog).getByTestId('rule-draft-preview-count')).toHaveTextContent(
+          'bankRules.previewMatches',
+        ),
+      );
+      const previewsBefore = previewCalls().length;
+
+      await user.click(within(dialog).getByText('common.save'));
+
+      const confirm = await screen.findByTestId('activate-rule-confirm');
+      expect(within(confirm).getByTestId('activate-rule-confirm-matches')).toHaveTextContent('23');
+      expect(postCalls()).toHaveLength(0);
+      expect(previewCalls().length).toBe(previewsBefore);
+
+      await user.click(within(confirm).getByRole('button', { name: 'accounts.activate' }));
+      await waitFor(() => expect(postCalls()).toHaveLength(1));
+      // Reuses the count already fetched for the preview.
+      expect(previewCalls().length).toBe(previewsBefore);
+    });
+
+    it('saving active with zero matches needs no extra step', async () => {
+      setupPreviewFetch({ matchCount: 0, sample: [], window: matched.window });
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await fillNewRule(dialog, user);
+      await waitFor(() =>
+        expect(within(dialog).getByTestId('rule-draft-preview-count')).toHaveTextContent(
+          'bankRules.previewNone',
+        ),
+      );
+
+      await user.click(within(dialog).getByText('common.save'));
+
+      await waitFor(() => expect(postCalls()).toHaveLength(1));
+      expect(screen.queryByTestId('activate-rule-confirm')).not.toBeInTheDocument();
+    });
+
+    it('saving inactive needs no extra step even when it matches movements', async () => {
+      setupPreviewFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await fillNewRule(dialog, user);
+      await waitFor(() =>
+        expect(within(dialog).getByTestId('rule-draft-preview-count')).toHaveTextContent(
+          'bankRules.previewMatches',
+        ),
+      );
+      await user.click(within(dialog).getByRole('switch'));
+      await user.click(within(dialog).getByText('common.save'));
+
+      await waitFor(() => expect(postCalls()).toHaveLength(1));
+      expect(screen.queryByTestId('activate-rule-confirm')).not.toBeInTheDocument();
+      expect(JSON.parse((postCalls()[0][1] as RequestInit).body as string).isActive).toBe(false);
+    });
+
     it('re-asks when the operator changes the condition', async () => {
       setupPreviewFetch();
       render(<BankRulesPage />);

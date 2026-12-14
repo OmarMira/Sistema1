@@ -178,6 +178,25 @@ const conditionTypes = [
   'amount_less',
 ];
 
+// The amount operators compare a movement amount instead of its description, so
+// the stored condition must carry the field they read — otherwise both rule
+// engines read the description text as a number and the rule never matches.
+function isAmountConditionType(conditionType: string): boolean {
+  return conditionType.startsWith('amount');
+}
+
+function conditionFieldFor(conditionType: string): 'amount' | 'description' {
+  return isAmountConditionType(conditionType) ? 'amount' : 'description';
+}
+
+// Amounts are stored in units (the currency amount the operator types, e.g.
+// 50000), the same value the rule engines compare. A non-numeric value can only
+// ever produce NaN, so the form refuses to save it.
+function isNumericAmount(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed !== '' && Number.isFinite(Number(trimmed));
+}
+
 const directions = ['any', 'debit', 'credit'];
 
 /* ─── Helpers ─── */
@@ -452,6 +471,9 @@ export function BankRulesPage() {
     form.glAccountId || form.debitGlAccountId || form.creditGlAccountId,
   );
 
+  const amountValueInvalid =
+    isAmountConditionType(form.conditionType) && !isNumericAmount(form.conditionValue);
+
   // Save rule — activation guard (Fase 3): saving a rule that would become
   // active first shows an explicit confirmation. "Cancelar" writes nothing;
   // "Activar" only flips the draft to active (future movements) and never
@@ -473,12 +495,14 @@ export function BankRulesPage() {
       const url = editingRule ? `/api/bank-rules/${editingRule.id}` : '/api/bank-rules';
       const method = editingRule ? 'PUT' : 'POST';
 
-      // V2 conditions: the simple form owns only the description condition, so
-      // an edit sends back the conditions the rule already had and only
-      // rewrites that one entry when the user actually changed it. A rule with
-      // several conditions is never flattened to one.
+      // V2 conditions: the simple form owns one condition — the one it shows,
+      // identified by the rule's loaded operator. An edit sends back the
+      // conditions the rule already had and only rewrites that entry when the
+      // user actually changed it. A rule with several conditions is never
+      // flattened to one, and an amount operator always carries `field: 'amount'`
+      // so both engines compare the movement amount instead of its description.
       const simpleCondition = {
-        field: 'description',
+        field: conditionFieldFor(payload.conditionType),
         operator: payload.conditionType,
         value: payload.conditionValue.trim(),
       };
@@ -487,12 +511,15 @@ export function BankRulesPage() {
         !!editingRule &&
         (payload.conditionType !== editingRule.conditionType ||
           payload.conditionValue.trim() !== editingRule.conditionValue);
+      const ownedSimpleSlot = (c: { field: string; operator: string }) =>
+        c.operator === editingRule?.conditionType ||
+        c.field === conditionFieldFor(editingRule?.conditionType ?? payload.conditionType);
       const conditions =
         loadedConditions.length === 0 || !editingRule
           ? [simpleCondition]
           : descriptionEdited
-            ? loadedConditions.some((c) => c.field === 'description')
-              ? loadedConditions.map((c) => (c.field === 'description' ? simpleCondition : c))
+            ? loadedConditions.some(ownedSimpleSlot)
+              ? loadedConditions.map((c) => (ownedSimpleSlot(c) ? simpleCondition : c))
               : [simpleCondition, ...loadedConditions]
             : loadedConditions;
 
@@ -910,10 +937,16 @@ export function BankRulesPage() {
                 <Input
                   value={form.conditionValue}
                   onChange={(e) => setForm((f) => ({ ...f, conditionValue: e.target.value }))}
-                  placeholder={form.conditionType.startsWith('amount') ? '1000' : 'WALMART'}
+                  placeholder={isAmountConditionType(form.conditionType) ? '1000' : 'WALMART'}
                 />
               </div>
             </div>
+
+            {amountValueInvalid && form.conditionValue.trim() !== '' && (
+              <p role="alert" className="text-xs text-destructive">
+                {t('bankRules.errors.amountValueMustBeNumber')}
+              </p>
+            )}
 
             {/* Direction */}
             <div className="space-y-2">
@@ -998,7 +1031,7 @@ export function BankRulesPage() {
             </Button>
             <Button
               onClick={handleSave}
-              disabled={saving || !form.name.trim() || !hasDestinationAccount}
+              disabled={saving || !form.name.trim() || !hasDestinationAccount || amountValueInvalid}
               className="gap-2"
             >
               {saving && <Loader2 className="size-4 animate-spin" />}

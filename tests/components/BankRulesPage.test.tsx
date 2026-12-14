@@ -1050,4 +1050,134 @@ describe('BankRulesPage', () => {
       }
     });
   });
+  // ── Amount conditions must be stored with the amount field ─────────
+  describe('amount conditions are stored with the amount field', () => {
+    const baseRule = {
+      companyId: 'test-company',
+      transactionDirection: 'any',
+      glAccountId: 'acc-1',
+      priority: 5,
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      glAccount: { id: 'acc-1', code: '5010', name: 'Cost of Goods', accountType: 'expense' },
+      _matchCount: 0,
+    };
+
+    function amountRule(
+      id: string,
+      conditionType: 'amount_greater' | 'amount_less',
+      conditionValue: string,
+    ) {
+      return {
+        ...baseRule,
+        id,
+        name: 'Monto',
+        conditionType,
+        conditionValue,
+        conditions: [{ field: 'amount', operator: conditionType, value: conditionValue }],
+      };
+    }
+
+    function descriptionRule() {
+      return {
+        ...baseRule,
+        id: 'r-desc',
+        name: 'Comercio',
+        conditionType: 'contains',
+        conditionValue: 'WALMART',
+        conditions: [{ field: 'description', operator: 'contains', value: 'WALMART' }],
+      };
+    }
+
+    async function openEditModal(ruleName: string) {
+      const user = userEvent.setup();
+      const row = screen.getByText(ruleName).closest('tr');
+      if (!row) throw new Error('row not found');
+      await user.dblClick(row as HTMLElement);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+      return { user, dialog: screen.getByRole('dialog') };
+    }
+
+    function putBodyFor(ruleId: string) {
+      const call = mockFetch.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith(`/api/bank-rules/${ruleId}`) &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      );
+      if (!call) return null;
+      return JSON.parse((call[1] as RequestInit).body as string);
+    }
+
+    it('editing an amount_greater rule keeps the amount field', async () => {
+      setupFetchSuccess([amountRule('r-gt', 'amount_greater', '50000')]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Monto')).toBeInTheDocument());
+
+      const { user, dialog } = await openEditModal('Monto');
+      const valueInput = within(dialog).getByPlaceholderText('1000');
+      await user.clear(valueInput);
+      await user.type(valueInput, '75000');
+      await user.click(within(dialog).getByText('common.save'));
+
+      await waitFor(() => expect(putBodyFor('r-gt')).not.toBeNull());
+      expect(putBodyFor('r-gt').conditions).toEqual([
+        { field: 'amount', operator: 'amount_greater', value: '75000' },
+      ]);
+    });
+
+    it('editing an amount_less rule keeps the amount field', async () => {
+      setupFetchSuccess([amountRule('r-lt', 'amount_less', '30000')]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Monto')).toBeInTheDocument());
+
+      const { user, dialog } = await openEditModal('Monto');
+      const valueInput = within(dialog).getByPlaceholderText('1000');
+      await user.clear(valueInput);
+      await user.type(valueInput, '25000');
+      await user.click(within(dialog).getByText('common.save'));
+
+      await waitFor(() => expect(putBodyFor('r-lt')).not.toBeNull());
+      expect(putBodyFor('r-lt').conditions).toEqual([
+        { field: 'amount', operator: 'amount_less', value: '25000' },
+      ]);
+    });
+
+    it('rejects a non-numeric amount value with a message and saves nothing', async () => {
+      setupFetchSuccess([amountRule('r-gt', 'amount_greater', '50000')]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Monto')).toBeInTheDocument());
+
+      const { user, dialog } = await openEditModal('Monto');
+      const valueInput = within(dialog).getByPlaceholderText('1000');
+      await user.clear(valueInput);
+      await user.type(valueInput, 'cincuenta mil');
+
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'bankRules.errors.amountValueMustBeNumber',
+      );
+      const saveButton = within(dialog).getByText('common.save');
+      expect(saveButton).toBeDisabled();
+      await user.click(saveButton);
+      expect(putBodyFor('r-gt')).toBeNull();
+    });
+
+    it('a description condition still stores the description field', async () => {
+      setupFetchSuccess([descriptionRule()]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Comercio')).toBeInTheDocument());
+
+      const { user, dialog } = await openEditModal('Comercio');
+      const valueInput = within(dialog).getByPlaceholderText('WALMART');
+      await user.clear(valueInput);
+      await user.type(valueInput, 'TARGET');
+      await user.click(within(dialog).getByText('common.save'));
+
+      await waitFor(() => expect(putBodyFor('r-desc')).not.toBeNull());
+      expect(putBodyFor('r-desc').conditions).toEqual([
+        { field: 'description', operator: 'contains', value: 'TARGET' },
+      ]);
+    });
+  });
+
 });

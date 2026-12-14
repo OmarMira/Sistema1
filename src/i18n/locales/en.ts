@@ -603,6 +603,7 @@ const en = {
       bulkDeleteFailed: 'Failed to delete rules',
       toggleFailed: 'Failed to toggle rule',
       duplicateName: 'A rule with this name already exists.',
+      amountValueMustBeNumber: 'The amount condition value must be a number.',
     },
   },
   reconciliation: {

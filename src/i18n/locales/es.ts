@@ -563,6 +563,22 @@ const es = {
     applySelectedRule: 'Aplicar',
     ambiguityResolved: 'Ambigüedad resuelta correctamente',
     transactionsCategorized: 'transacciones auto-categorizadas',
+    appliedBatches: {
+      title: 'Aplicaciones recientes',
+      description:
+        'Cada aplicación se puede deshacer mientras sus movimientos no estén conciliados.',
+      ruleLabel: 'Regla',
+      appliedAtLabel: 'Cuándo',
+      movementsLabel: 'Movimientos',
+      unknownRule: 'Regla eliminada',
+      undo: 'Deshacer aplicación',
+      undoConfirmTitle: 'Deshacer aplicación',
+      undoConfirmDesc:
+        'Se van a deshacer los movimientos aplicados por la regla "{rule}". Movimientos afectados: {count}.',
+      undoConfirmAction: 'Sí, deshacer',
+      undoSuccess: 'Aplicación deshecha',
+      undoFailed: 'No se pudo deshacer la aplicación',
+    },
     autoMatches: 'Auto-coincidencias',
     priorityCritical: 'Crítica',
     priorityHigh: 'Alta',

@@ -555,6 +555,22 @@ const en = {
     applySelectedRule: 'Apply',
     ambiguityResolved: 'Ambiguity resolved successfully',
     transactionsCategorized: 'transactions auto-categorized',
+    appliedBatches: {
+      title: 'Recent applications',
+      description:
+        'Each application can be undone while its movements are not reconciled.',
+      ruleLabel: 'Rule',
+      appliedAtLabel: 'When',
+      movementsLabel: 'Movements',
+      unknownRule: 'Deleted rule',
+      undo: 'Undo application',
+      undoConfirmTitle: 'Undo application',
+      undoConfirmDesc:
+        'This will undo the movements applied by the rule "{rule}". Affected movements: {count}.',
+      undoConfirmAction: 'Yes, undo',
+      undoSuccess: 'Application undone',
+      undoFailed: 'The application could not be undone',
+    },
     autoMatches: 'Auto-matches',
     priorityCritical: 'Critical',
     priorityHigh: 'High',

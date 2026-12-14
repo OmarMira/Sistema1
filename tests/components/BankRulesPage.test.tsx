@@ -863,4 +863,191 @@ describe('BankRulesPage', () => {
       expect(body.conditions).toEqual([{ field: 'description', operator: 'contains', value: '' }]);
     });
   });
+
+  // ── Deshacer aplicación (rollback de un lote aplicado) ─────────────
+  describe('Deshacer aplicación (rollback de un lote aplicado)', () => {
+    const appliedBatches = [
+      {
+        id: 'app-1',
+        ruleName: 'Regla supermercado',
+        appliedAt: '2026-02-01T10:00:00.000Z',
+        transactionCount: 7,
+      },
+      {
+        id: 'app-2',
+        ruleName: 'Regla transporte',
+        appliedAt: '2026-02-02T11:30:00.000Z',
+        transactionCount: 3,
+      },
+    ];
+
+    const reconciledMessage =
+      'Cannot revert: 2 transaction(s) are already reconciled (tx-a, tx-b). Unreconcile them before reverting.';
+
+    function rollbackCalls() {
+      return mockFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes('/rollback') &&
+          (init as RequestInit | undefined)?.method === 'POST',
+      );
+    }
+
+    function batchListFetches() {
+      return mockFetch.mock.calls.filter(
+        ([url]) =>
+          String(url).includes('/api/bank-rules/applications') && !String(url).includes('/rollback'),
+      ).length;
+    }
+
+    function setupRollbackFetch(
+      batches: unknown[] = appliedBatches,
+      rollbackResponse: (url: string) => Promise<unknown> = () =>
+        Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ status: 'reverted' }) }),
+    ) {
+      mockFetch.mockImplementation((url: string, opts?: RequestInit) => {
+        if (String(url).includes('/rollback')) {
+          return rollbackResponse(String(url));
+        }
+        if (String(url).includes('/api/bank-rules/applications')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: batches }) });
+        }
+        if (String(url).includes('/api/bank-rules') && opts?.method === 'PUT') {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        if (String(url).includes('/api/bank-rules') && opts?.method === 'DELETE') {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        if (String(url).includes('/api/bank-rules')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: mockRules }) });
+        }
+        if (String(url).includes('/api/journal/accounts')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: [] }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    async function openUndoConfirmation(batchId: string) {
+      const user = userEvent.setup();
+      await user.click(await screen.findByTestId(`undo-application-${batchId}`));
+      const confirm = await screen.findByTestId('undo-application-confirm');
+      return { user, confirm };
+    }
+
+    it('lists the applied batches and asks for confirmation before sending anything', async () => {
+      setupRollbackFetch();
+      render(<BankRulesPage />);
+
+      const batch = await screen.findByTestId('applied-batch-app-1');
+      expect(within(batch).getByText('Regla supermercado')).toBeInTheDocument();
+      expect(within(batch).getByText('7')).toBeInTheDocument();
+
+      const undoButton = screen.getByTestId('undo-application-app-1');
+      expect(undoButton).toHaveTextContent('bankRules.appliedBatches.undo');
+      expect(rollbackCalls()).toHaveLength(0);
+
+      const { user, confirm } = await openUndoConfirmation('app-1');
+      expect(
+        within(confirm).getByText('bankRules.appliedBatches.undoConfirmTitle'),
+      ).toBeInTheDocument();
+
+      // Nothing is sent until the user confirms.
+      expect(rollbackCalls()).toHaveLength(0);
+
+      // Cancelling writes nothing and closes the confirmation.
+      await user.click(within(confirm).getByText('common.cancel'));
+      await waitFor(() =>
+        expect(screen.queryByTestId('undo-application-confirm')).not.toBeInTheDocument(),
+      );
+      expect(rollbackCalls()).toHaveLength(0);
+    });
+
+    it('confirming calls the rollback endpoint with the batch id, then refreshes and confirms', async () => {
+      setupRollbackFetch();
+      render(<BankRulesPage />);
+
+      const { user, confirm } = await openUndoConfirmation('app-2');
+      const fetchesBefore = batchListFetches();
+
+      await user.click(within(confirm).getByTestId('undo-application-confirm-btn'));
+
+      await waitFor(() => expect(rollbackCalls()).toHaveLength(1));
+      expect(String(rollbackCalls()[0][0])).toBe('/api/bank-rules/applications/app-2/rollback');
+
+      await waitFor(() =>
+        expect(toast.success).toHaveBeenCalledWith('bankRules.appliedBatches.undoSuccess'),
+      );
+      await waitFor(() => expect(batchListFetches()).toBeGreaterThan(fetchesBefore));
+      await waitFor(() =>
+        expect(screen.queryByTestId('undo-application-confirm')).not.toBeInTheDocument(),
+      );
+    });
+
+    it('a 409 for reconciled movements shows the server message as-is and reports no success', async () => {
+      setupRollbackFetch(appliedBatches, () =>
+        Promise.resolve({
+          ok: false,
+          status: 409,
+          json: () => Promise.resolve({ error: reconciledMessage, code: 'CONFLICT' }),
+        }),
+      );
+      render(<BankRulesPage />);
+
+      const { user, confirm } = await openUndoConfirmation('app-1');
+      await user.click(within(confirm).getByTestId('undo-application-confirm-btn'));
+
+      await waitFor(() => expect(rollbackCalls()).toHaveLength(1));
+
+      const error = await screen.findByTestId('undo-application-error');
+      expect(error.textContent).toBe(reconciledMessage);
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(screen.queryByText('bankRules.appliedBatches.undoSuccess')).not.toBeInTheDocument();
+      // The batch is still applied: nothing was undone.
+      expect(screen.getByTestId('applied-batch-app-1')).toBeInTheDocument();
+    });
+
+    it('never offers the action for a batch with nothing applied', async () => {
+      setupRollbackFetch([
+        {
+          id: 'app-empty',
+          ruleName: 'Regla sin movimientos',
+          appliedAt: '2026-02-03T09:00:00.000Z',
+          transactionCount: 0,
+        },
+      ]);
+      render(<BankRulesPage />);
+
+      expect(await screen.findByTestId('applied-batch-app-empty')).toBeInTheDocument();
+      expect(screen.queryByTestId('undo-application-app-empty')).not.toBeInTheDocument();
+    });
+
+    it('states the rule and the movement count in Spanish before undoing (ES, real locale)', async () => {
+      const resolveLocale =
+        (locale: unknown) =>
+        (key: string): string => {
+          const resolved = key
+            .split('.')
+            .reduce<unknown>((acc, part) => (acc as Record<string, unknown>)?.[part], locale);
+          return typeof resolved === 'string' ? resolved : key;
+        };
+      const realT = resolveLocale(esLocale);
+      mockLangState.t = realT;
+      try {
+        setupRollbackFetch();
+        render(<BankRulesPage />);
+
+        const { confirm } = await openUndoConfirmation('app-1');
+
+        expect(within(confirm).getByText('Deshacer aplicación')).toBeInTheDocument();
+        expect(
+          within(confirm).getByText(
+            'Se van a deshacer los movimientos aplicados por la regla "Regla supermercado". Movimientos afectados: 7.',
+          ),
+        ).toBeInTheDocument();
+        expect(rollbackCalls()).toHaveLength(0);
+      } finally {
+        mockLangState.t = tFn;
+      }
+    });
+  });
 });

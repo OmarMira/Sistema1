@@ -504,7 +504,7 @@ const es = {
     condition: 'Condición',
     conditionType: 'Tipo de Condición',
     conditionValue: 'Valor de Condición',
-    direction: 'Dirección',
+    direction: '¿Aplica a?',
     assignToAccount: 'Asignar a Cuenta',
     debitAccount: 'Cuenta de débito (salidas)',
     creditAccount: 'Cuenta de crédito (entradas)',
@@ -515,9 +515,9 @@ const es = {
     equals: 'Igual a',
     amountGreater: 'Monto mayor que',
     amountLess: 'Monto menor que',
-    debit: 'Cargo',
-    credit: 'Abono',
-    anyDirection: 'Cualquiera',
+    debit: 'Débito',
+    credit: 'Crédito',
+    anyDirection: 'Ambas',
     confirmDelete: '¿Estás seguro de que deseas eliminar esta regla?',
     noRules: 'No hay reglas de categorización configuradas.',
     applyNoneNothingPending: 'No hay transacciones pendientes: ya están todas categorizadas.',
@@ -632,7 +632,7 @@ const es = {
       bifurcatedAccountsIncomplete:
         'Indica la cuenta de débito y la de crédito que necesita la dirección de la regla, o limpia el par y usa la cuenta única.',
       anyDirectionNeedsTwoAccounts:
-        'La dirección «Cualquiera» necesita una cuenta de débito y una de crédito. Elegí una dirección específica o indicá las dos cuentas.',
+        'La opción «Ambas» necesita una cuenta de débito y una de crédito. Elegí una dirección específica o indicá las dos cuentas.',
       accountNormalBalanceMismatchDebit:
         'La cuenta elegida tiene saldo normal de crédito y no sirve para movimientos de débito. Elegí una cuenta de naturaleza débito o cambiá la dirección a crédito.',
       accountNormalBalanceMismatchCredit:

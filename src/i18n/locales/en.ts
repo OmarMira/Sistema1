@@ -496,7 +496,7 @@ const en = {
     condition: 'Condition',
     conditionType: 'Condition Type',
     conditionValue: 'Condition Value',
-    direction: 'Direction',
+    direction: 'Applies to?',
     assignToAccount: 'Assign to Account',
     debitAccount: 'Debit account (outgoing)',
     creditAccount: 'Credit account (incoming)',
@@ -509,7 +509,7 @@ const en = {
     amountLess: 'Amount less than',
     debit: 'Debit',
     credit: 'Credit',
-    anyDirection: 'Any',
+    anyDirection: 'Both',
     confirmDelete: 'Are you sure you want to delete this rule?',
     noRules: 'No bank matching rules configured.',
     applyNoneNothingPending: 'No pending transactions: they are all already categorized.',
@@ -624,7 +624,7 @@ const en = {
       bifurcatedAccountsIncomplete:
         'Give both the debit and the credit account this rule direction needs, or clear the pair and use the single account.',
       anyDirectionNeedsTwoAccounts:
-        'The "Any" direction needs both a debit account and a credit account. Pick a specific direction or give both accounts.',
+        'The "Both" option needs a debit account and a credit account. Pick a specific direction or give both accounts.',
       accountNormalBalanceMismatchDebit:
         'The selected account has a credit normal balance and cannot be used for debit transactions. Pick an account of debit nature or change the direction to credit.',
       accountNormalBalanceMismatchCredit:

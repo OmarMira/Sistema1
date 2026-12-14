@@ -10,6 +10,10 @@ import { JournalEntryService } from '@/lib/services/journal-entry.service';
 import { appendEntryToJournalChain } from '@/lib/journal-chain';
 import { excludePendingHumanDecisions } from '@/lib/services/single-rule-apply.service';
 import {
+  deriveMovementDirection,
+  resolveEffectiveRuleGlAccountId,
+} from '@/lib/services/active-rule-integrity';
+import {
   transactionMatchesRule,
   loadEntityFirstContext,
   evaluateWinningRule,
@@ -82,6 +86,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
         matchedByRule: 0,
         matchedByAmount: 0,
         journalEntriesCreated: 0,
+        unresolvedRuleMatches: 0,
         total: 0,
         message: 'No unreconciled transactions found.',
       };
@@ -93,6 +98,11 @@ export const POST = apiHandler(async (request: NextRequest) => {
       string,
       { ruleId: string; ruleName: string; glAccountId: string; journalEntryId?: string }
     >();
+
+    // Movements matched by a rule whose destination account cannot be resolved
+    // for their own direction are refused (not written) and reported here.
+    let unresolvedRuleMatches = 0;
+    const unresolvedTxIds = new Set<string>();
 
     const rolePriorities = await loadRolePriorities();
     const entityContexts = await db.entityContext.findMany({
@@ -123,11 +133,26 @@ export const POST = apiHandler(async (request: NextRequest) => {
         // BRE-012: canonical classifier may emit AMBIGUOUS (semantic tie) — no
         // winner, the transaction is left unmatched (like V2's ambiguous path).
         if (!winner) continue;
+
+        // Direction-aware destination (the shared resolver every other flow uses):
+        // when the rule defines bifurcated accounts, the destination comes from the
+        // movement's own direction, never from the legacy `glAccountId` column.
+        // An unresolvable direction means the movement is refused, not posted.
+        const resolvedGlAccountId = resolveEffectiveRuleGlAccountId(
+          winner,
+          deriveMovementDirection(Number(t.amount)),
+        );
+        if (!resolvedGlAccountId) {
+          unresolvedRuleMatches++;
+          unresolvedTxIds.add(t.id);
+          continue;
+        }
+
         matchedTxIds.add(t.id);
         matchMap.set(t.id, {
           ruleId: winner.id,
           ruleName: winner.name,
-          glAccountId: winner.glAccountId || '',
+          glAccountId: resolvedGlAccountId,
         });
       }
     }
@@ -177,6 +202,8 @@ export const POST = apiHandler(async (request: NextRequest) => {
       // Match remaining transactions by amount
       for (const t of unreconciledTransactions) {
         if (matchedTxIds.has(t.id)) continue;
+        // A movement whose rule cannot resolve its own direction stays refused.
+        if (unresolvedTxIds.has(t.id)) continue;
 
         const txDate = t.date.toISOString().split('T')[0];
         const txAmount = t.amount;
@@ -332,6 +359,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
       matchedByRule,
       matchedByAmount,
       journalEntriesCreated,
+      unresolvedRuleMatches,
       total: unreconciledTransactions.length,
     };
   });
@@ -347,6 +375,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
       matchedByRule: 0,
       matchedByAmount: 0,
       journalEntriesCreated: 0,
+      unresolvedRuleMatches: 0,
       message: result.message,
     });
   }
@@ -358,6 +387,7 @@ export const POST = apiHandler(async (request: NextRequest) => {
     matchedByRule: result.matchedByRule,
     matchedByAmount: result.matchedByAmount,
     journalEntriesCreated: result.journalEntriesCreated,
+    unresolvedRuleMatches: result.unresolvedRuleMatches,
   });
 });
 

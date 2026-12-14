@@ -655,4 +655,197 @@ describe('H4 — POST /api/reconciliation/auto', () => {
       }),
     ).toBe(0);
   });
+
+  // ── Direction-aware destination account (bifurcated rules) ────────────
+
+  it('bifurcated: postea el movimiento a la cuenta de SU direccion, no a glAccountId', async () => {
+    const user = await createTestUser('h4-bifurcated@example.com');
+    const company = await createTestCompany('H4 Bifurcated');
+    await createTestCompanyMember(user.id, company.id);
+    mockGetSessionUserId.mockResolvedValue(user.id);
+
+    const cashGl = await createTestGlAccount({ companyId: company.id, code: '1016', name: 'Cash7', normalBalance: 'debit' });
+    const legacyGl = await createTestGlAccount({ companyId: company.id, code: '4016', name: 'Legacy', normalBalance: 'credit' });
+    const debitGl = await createTestGlAccount({ companyId: company.id, code: '4017', name: 'Debit leg', normalBalance: 'debit' });
+    const creditGl = await createTestGlAccount({ companyId: company.id, code: '4018', name: 'Credit leg', normalBalance: 'credit' });
+    const bankAccount = await createTestBankAccount(company.id, cashGl.id);
+    const statement = await createTestBankStatement(company.id, bankAccount.id);
+    // amount > 0 => 'credit' movement direction
+    const bankTx = await createTestBankTransaction(company.id, statement.id, {
+      date: '2025-06-15',
+      amount: 500,
+      description: 'CLIENT PAYMENT',
+    });
+
+    const rule = await db.bankRule.create({
+      data: {
+        companyId: company.id,
+        name: 'Bifurcated Client',
+        conditionType: 'contains',
+        conditionValue: 'CLIENT',
+        transactionDirection: 'any',
+        glAccountId: legacyGl.id,
+        debitGlAccountId: debitGl.id,
+        creditGlAccountId: creditGl.id,
+        priority: 10,
+        isActive: true,
+      },
+    });
+
+    const res = await postAutoReconcile(company.id, bankAccount.id);
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.matched).toBe(1);
+
+    const row = await db.bankTransaction.findUnique({ where: { id: bankTx.id } });
+    expect(row?.glAccountId).toBe(creditGl.id);
+    expect(row?.glAccountId).not.toBe(legacyGl.id);
+    expect(row?.matchedRuleId).toBe(rule.id);
+    expect(row?.isReconciled).toBe(true);
+
+    // Both journal legs follow the same direction-aware destination.
+    const entry = await db.journalEntry.findUnique({
+      where: { id: row!.journalEntryId! },
+      include: { lines: true },
+    });
+    expect(entry?.lines).toHaveLength(2);
+    const counterpartyLine = entry!.lines.find((l) => l.glAccountId !== cashGl.id);
+    expect(counterpartyLine?.glAccountId).toBe(creditGl.id);
+    expect(Number(counterpartyLine?.credit)).toBe(500);
+  });
+
+  it('bifurcated sin cuenta para la direccion del movimiento: no reconcilia y no escribe nada', async () => {
+    const user = await createTestUser('h4-bifurcated-missing@example.com');
+    const company = await createTestCompany('H4 Bifurcated Missing');
+    await createTestCompanyMember(user.id, company.id);
+    mockGetSessionUserId.mockResolvedValue(user.id);
+
+    const cashGl = await createTestGlAccount({ companyId: company.id, code: '1017', name: 'Cash8', normalBalance: 'debit' });
+    const legacyGl = await createTestGlAccount({ companyId: company.id, code: '4019', name: 'Legacy Missing', normalBalance: 'credit' });
+    const creditGl = await createTestGlAccount({ companyId: company.id, code: '4020', name: 'Credit leg only', normalBalance: 'credit' });
+    const otherGl = await createTestGlAccount({ companyId: company.id, code: '5020', name: 'Expense', normalBalance: 'debit' });
+    const bankAccount = await createTestBankAccount(company.id, cashGl.id);
+    const statement = await createTestBankStatement(company.id, bankAccount.id);
+    // amount < 0 => 'debit' movement direction, which the rule does not define.
+    const bankTx = await createTestBankTransaction(company.id, statement.id, {
+      date: '2025-06-15',
+      amount: -500,
+      description: 'CLIENT PAYMENT',
+    });
+
+    // A posted entry with the same date and net bank amount exists, so the amount
+    // matcher would claim the movement if the refusal did not hold.
+    await db.journalEntry.create({
+      data: {
+        companyId: company.id,
+        date: new Date('2025-06-15'),
+        description: 'Entrada previa',
+        status: 'posted',
+        lines: {
+          create: [
+            { glAccountId: otherGl.id, description: 'Entrada previa', debit: 500, credit: 0 },
+            { glAccountId: cashGl.id, description: 'Entrada previa', debit: 0, credit: 500 },
+          ],
+        },
+      },
+    });
+
+    await db.bankRule.create({
+      data: {
+        companyId: company.id,
+        name: 'Bifurcated Credit Only',
+        conditionType: 'contains',
+        conditionValue: 'CLIENT',
+        transactionDirection: 'any',
+        glAccountId: legacyGl.id,
+        creditGlAccountId: creditGl.id,
+        priority: 10,
+        isActive: true,
+      },
+    });
+
+    const { POST } = await import('../../src/app/api/reconciliation/auto/route');
+    const res = await POST(
+      new NextRequest(
+        `http://localhost/api/reconciliation/auto?companyId=${company.id}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            bankAccountId: bankAccount.id,
+            createJournalEntries: false,
+            matchByAmount: true,
+          }),
+        },
+      ),
+      { params: Promise.resolve({}) },
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.matched).toBe(0);
+    expect(body.matchedByRule).toBe(0);
+    expect(body.matchedByAmount).toBe(0);
+    expect(body.unresolvedRuleMatches).toBe(1);
+
+    const row = await db.bankTransaction.findUnique({ where: { id: bankTx.id } });
+    expect(row?.glAccountId).toBeNull();
+    expect(row?.matchedRuleId).toBeNull();
+    expect(row?.isReconciled).toBe(false);
+    expect(row?.journalEntryId).toBeNull();
+
+    // Only the pre-existing entry remains: nothing was written for the movement.
+    expect(await db.journalEntry.count({ where: { companyId: company.id } })).toBe(1);
+  });
+
+  it('legacy con solo glAccountId: reconcilia exactamente como antes', async () => {
+    const user = await createTestUser('h4-legacy@example.com');
+    const company = await createTestCompany('H4 Legacy');
+    await createTestCompanyMember(user.id, company.id);
+    mockGetSessionUserId.mockResolvedValue(user.id);
+
+    const cashGl = await createTestGlAccount({ companyId: company.id, code: '1018', name: 'Cash9', normalBalance: 'debit' });
+    const legacyGl = await createTestGlAccount({ companyId: company.id, code: '4021', name: 'Legacy Only', normalBalance: 'credit' });
+    const bankAccount = await createTestBankAccount(company.id, cashGl.id);
+    const statement = await createTestBankStatement(company.id, bankAccount.id);
+    const bankTx = await createTestBankTransaction(company.id, statement.id, {
+      date: '2025-06-15',
+      amount: 500,
+      description: 'CLIENT PAYMENT',
+    });
+
+    const rule = await db.bankRule.create({
+      data: {
+        companyId: company.id,
+        name: 'Legacy Client',
+        conditionType: 'contains',
+        conditionValue: 'CLIENT',
+        transactionDirection: 'any',
+        glAccountId: legacyGl.id,
+        priority: 10,
+        isActive: true,
+      },
+    });
+
+    const res = await postAutoReconcile(company.id, bankAccount.id);
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.matched).toBe(1);
+    expect(body.unresolvedRuleMatches).toBe(0);
+
+    const row = await db.bankTransaction.findUnique({ where: { id: bankTx.id } });
+    expect(row?.glAccountId).toBe(legacyGl.id);
+    expect(row?.matchedRuleId).toBe(rule.id);
+    expect(row?.isReconciled).toBe(true);
+
+    const entry = await db.journalEntry.findUnique({
+      where: { id: row!.journalEntryId! },
+      include: { lines: true },
+    });
+    expect(entry?.lines).toHaveLength(2);
+    const counterpartyLine = entry!.lines.find((l) => l.glAccountId !== cashGl.id);
+    expect(counterpartyLine?.glAccountId).toBe(legacyGl.id);
+  });
 });

@@ -181,6 +181,18 @@ const defaultForm: RuleForm = {
   creditGlAccountId: null,
 };
 
+// The accounts the form actually shows, mirroring the server's resolution: once
+// either side of the debit/credit pair exists it is the destination, and only
+// a rule with no pair falls back to the legacy single glAccountId.
+function effectiveAccountIds(draft: RuleForm): { debit: string | null; credit: string | null } {
+  const hasBifurcated = Boolean(draft.debitGlAccountId || draft.creditGlAccountId);
+  const legacy = hasBifurcated ? null : draft.glAccountId;
+  return {
+    debit: draft.debitGlAccountId ?? legacy,
+    credit: draft.creditGlAccountId ?? legacy,
+  };
+}
+
 const conditionTypes = [
   'contains',
   'starts_with',
@@ -363,6 +375,7 @@ export function BankRulesPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<BankRule | null>(null);
   const [form, setForm] = useState<RuleForm>(defaultForm);
+  const [accountsTouched, setAccountsTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   // Draft preview: how many movements the draft the form shows would match.
   const [conditionPreview, setConditionPreview] = useState<RuleDraftPreview | null>(null);
@@ -499,12 +512,14 @@ export function BankRulesPage() {
   const handleCreate = () => {
     setEditingRule(null);
     setForm(defaultForm);
+    setAccountsTouched(false);
     setModalOpen(true);
   };
 
   // Open edit modal
   const handleEdit = (rule: BankRule) => {
     setEditingRule(rule);
+    setAccountsTouched(false);
     setForm({
       name: rule.name,
       conditionType: rule.conditionType,
@@ -520,46 +535,67 @@ export function BankRulesPage() {
     setModalOpen(true);
   };
 
-  // A rule can take its GL destination from the legacy glAccountId or from the
-  // bifurcated debit/credit pair, so either one is enough to save. Once either
-  // side of the pair is given it becomes the destination the server and the
-  // matcher read (no fallback to glAccountId), so the direction decides which
-  // sides must be present: an "any" rule needs both, a one-way rule needs its
-  // own — the same rule validateActiveRuleAccountingIntegrity enforces.
-  const bifurcatedProvided = Boolean(form.debitGlAccountId || form.creditGlAccountId);
+  // The operator changed the visible account. When an untouched legacy rule
+  // still has a single glAccountId, seed the other visible side so changing one
+  // selector does not make the other one disappear.
+  const updateAccount = (side: 'debit' | 'credit', id: string | null) => {
+    setAccountsTouched(true);
+    setForm((f) => {
+      if (f.transactionDirection === 'any') {
+        const legacy = !f.debitGlAccountId && !f.creditGlAccountId ? f.glAccountId : null;
+        const nextDebit = side === 'debit' ? id : (f.debitGlAccountId ?? legacy);
+        const nextCredit = side === 'credit' ? id : (f.creditGlAccountId ?? legacy);
+        return {
+          ...f,
+          debitGlAccountId: nextDebit,
+          creditGlAccountId: nextCredit,
+          glAccountId: nextDebit === null && nextCredit === null ? null : f.glAccountId,
+        };
+      }
+      const otherSide = side === 'debit' ? f.creditGlAccountId : f.debitGlAccountId;
+      return {
+        ...f,
+        ...(side === 'debit' ? { debitGlAccountId: id } : { creditGlAccountId: id }),
+        glAccountId: id === null && !otherSide ? null : f.glAccountId,
+      };
+    });
+  };
 
-  function bifurcatedAccountsComplete(draft: RuleForm): boolean {
-    if (draft.transactionDirection === 'debit') return Boolean(draft.debitGlAccountId);
-    if (draft.transactionDirection === 'credit') return Boolean(draft.creditGlAccountId);
-    return Boolean(draft.debitGlAccountId && draft.creditGlAccountId);
-  }
-
-  const bifurcatedPairIncomplete = bifurcatedProvided && !bifurcatedAccountsComplete(form);
-
-  const hasDestinationAccount = bifurcatedProvided
-    ? bifurcatedAccountsComplete(form)
-    : Boolean(form.glAccountId);
-
-  // Mirror of the server's direction-profile guard for the single-account path:
-  // an "any" rule needs both a debit and a credit account, and a one-way rule
-  // can only use an account whose normal balance matches. Judged only from the
-  // account metadata already loaded; what the form cannot see stays with the
-  // server, which remains the authority.
-  const singleAccount =
-    !bifurcatedProvided && form.glAccountId
-      ? accounts.find((a) => a.id === form.glAccountId) ?? null
-      : null;
+  // Mirror of the server's direction-profile guard for the accounts the form
+  // actually shows: a one-way rule needs its own account and that account must
+  // match its normal balance; an "any" rule needs both accounts.
+  const effectiveAccounts = effectiveAccountIds(form);
 
   let accountDirectionIssue: string | null = null;
-  if (singleAccount) {
-    if (form.transactionDirection === 'any') {
+  if (form.transactionDirection === 'any') {
+    if (
+      (effectiveAccounts.debit || effectiveAccounts.credit) &&
+      !(effectiveAccounts.debit && effectiveAccounts.credit)
+    ) {
       accountDirectionIssue = t('bankRules.errors.anyDirectionNeedsTwoAccounts');
-    } else if (form.transactionDirection === 'debit' && singleAccount.normalBalance === 'credit') {
+    }
+  } else if (form.transactionDirection === 'debit') {
+    const account = effectiveAccounts.debit
+      ? accounts.find((a) => a.id === effectiveAccounts.debit)
+      : null;
+    if (account?.normalBalance === 'credit') {
       accountDirectionIssue = t('bankRules.errors.accountNormalBalanceMismatchDebit');
-    } else if (form.transactionDirection === 'credit' && singleAccount.normalBalance === 'debit') {
+    }
+  } else {
+    const account = effectiveAccounts.credit
+      ? accounts.find((a) => a.id === effectiveAccounts.credit)
+      : null;
+    if (account?.normalBalance === 'debit') {
       accountDirectionIssue = t('bankRules.errors.accountNormalBalanceMismatchCredit');
     }
   }
+
+  const hasDestinationAccount =
+    form.transactionDirection === 'any'
+      ? Boolean(effectiveAccounts.debit && effectiveAccounts.credit)
+      : form.transactionDirection === 'debit'
+        ? Boolean(effectiveAccounts.debit)
+        : Boolean(effectiveAccounts.credit);
 
   const amountValueInvalid =
     isAmountConditionType(form.conditionType) && !isNumericAmount(form.conditionValue);
@@ -648,40 +684,28 @@ export function BankRulesPage() {
 
       const conditions = buildFormConditions(payload, editingRule);
 
-      // Account fields: a create derives the bifurcated columns from the chosen
-      // direction; an edit sends only the fields the user actually changed, so
-      // untouched values are never overwritten by a recomputed one (which
-      // would collapse distinct debit/credit accounts and bypass the server's
-      // legacy-vs-bifurcated guard). When the operator gives the debit/credit
-      // pair, that pair is the destination: the server accepts it on its own
-      // (POST only requires glAccountId when neither side was given).
-      const accountFields: Record<string, string | null> = editingRule
-        ? {}
-        : bifurcatedProvided
-          ? {
-              debitGlAccountId: payload.debitGlAccountId,
-              creditGlAccountId: payload.creditGlAccountId,
-            }
-          : {
-              glAccountId: payload.glAccountId,
-              debitGlAccountId:
-                payload.transactionDirection === 'debit' || payload.transactionDirection === 'any'
-                  ? payload.glAccountId
-                  : null,
-              creditGlAccountId:
-                payload.transactionDirection === 'credit' || payload.transactionDirection === 'any'
-                  ? payload.glAccountId
-                  : null,
-            };
-      if (editingRule) {
-        if (payload.glAccountId !== editingRule.glAccountId) {
-          accountFields.glAccountId = payload.glAccountId;
-        }
-        if (payload.debitGlAccountId !== editingRule.debitGlAccountId) {
-          accountFields.debitGlAccountId = payload.debitGlAccountId;
-        }
-        if (payload.creditGlAccountId !== editingRule.creditGlAccountId) {
-          accountFields.creditGlAccountId = payload.creditGlAccountId;
+      // Account fields: the server accepts a single glAccountId for a one-way
+      // rule and the debit/credit pair for an "any" rule. An edit that leaves
+      // the accounts untouched sends none of them, so stored accounts are never
+      // overwritten by a recomputed value.
+      const savedAccounts = effectiveAccountIds(payload);
+      const accountFields: Record<string, string | null> = {};
+      if (!editingRule || accountsTouched) {
+        if (payload.transactionDirection === 'any') {
+          accountFields.debitGlAccountId = savedAccounts.debit;
+          accountFields.creditGlAccountId = savedAccounts.credit;
+        } else if (payload.transactionDirection === 'debit') {
+          accountFields.glAccountId = savedAccounts.debit;
+          if (editingRule) {
+            accountFields.debitGlAccountId = savedAccounts.debit;
+            accountFields.creditGlAccountId = null;
+          }
+        } else {
+          accountFields.glAccountId = savedAccounts.credit;
+          if (editingRule) {
+            accountFields.debitGlAccountId = null;
+            accountFields.creditGlAccountId = savedAccounts.credit;
+          }
         }
       }
 
@@ -1199,44 +1223,54 @@ export function BankRulesPage() {
               </Select>
             </div>
 
-            {/* GL Account */}
-            <div className="space-y-2">
-              <Label>{t('bankRules.assignToAccount')}</Label>
-              <AccountSelector
-                accounts={accounts}
-                value={form.glAccountId}
-                onChange={(id) => setForm((f) => ({ ...f, glAccountId: id }))}
-                placeholder={t('journal.selectAccount')}
-              />
-            </div>
-
-            {/* Destination accounts: the single account above stays the fast
-                path; either side of the debit/credit pair, when given, becomes
-                the destination the movement's direction reads. */}
-            <div className="grid grid-cols-2 gap-3">
+            {/* Destination accounts: only what the chosen direction needs. */}
+            {form.transactionDirection === 'any' ? (
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-2">
+                  <Label>{t('bankRules.debitAccount')}</Label>
+                  <AccountSelector
+                    accounts={accounts}
+                    value={effectiveAccounts.debit}
+                    onChange={(id) => updateAccount('debit', id)}
+                    placeholder={t('bankRules.debitAccount')}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>{t('bankRules.creditAccount')}</Label>
+                  <AccountSelector
+                    accounts={accounts}
+                    value={effectiveAccounts.credit}
+                    onChange={(id) => updateAccount('credit', id)}
+                    placeholder={t('bankRules.creditAccount')}
+                  />
+                </div>
+              </div>
+            ) : (
               <div className="space-y-2">
-                <Label>{t('bankRules.debitAccount')}</Label>
+                <Label>
+                  {t(
+                    form.transactionDirection === 'debit'
+                      ? 'bankRules.debitAccount'
+                      : 'bankRules.creditAccount',
+                  )}
+                </Label>
                 <AccountSelector
                   accounts={accounts}
-                  value={form.debitGlAccountId}
-                  onChange={(id) => setForm((f) => ({ ...f, debitGlAccountId: id }))}
-                  placeholder={t('bankRules.debitAccount')}
+                  value={
+                    form.transactionDirection === 'debit'
+                      ? effectiveAccounts.debit
+                      : effectiveAccounts.credit
+                  }
+                  onChange={(id) =>
+                    updateAccount(form.transactionDirection === 'debit' ? 'debit' : 'credit', id)
+                  }
+                  placeholder={t(
+                    form.transactionDirection === 'debit'
+                      ? 'bankRules.debitAccount'
+                      : 'bankRules.creditAccount',
+                  )}
                 />
               </div>
-              <div className="space-y-2">
-                <Label>{t('bankRules.creditAccount')}</Label>
-                <AccountSelector
-                  accounts={accounts}
-                  value={form.creditGlAccountId}
-                  onChange={(id) => setForm((f) => ({ ...f, creditGlAccountId: id }))}
-                  placeholder={t('bankRules.creditAccount')}
-                />
-              </div>
-            </div>
-            {bifurcatedPairIncomplete && (
-              <p role="alert" className="text-xs text-destructive">
-                {t('bankRules.errors.bifurcatedAccountsIncomplete')}
-              </p>
             )}
             {accountDirectionIssue && (
               <p role="alert" className="text-xs text-destructive">

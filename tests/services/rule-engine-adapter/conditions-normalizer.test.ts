@@ -125,6 +125,19 @@ describe('normalize', () => {
     })
   })
 
+  // Shape written by the bank rules form for the amount operators it offers.
+  describe('amount conditions written by the rules form', () => {
+    it('normalizes the stored amount_greater condition to amount_gt', () => {
+      const input = [{ field: 'amount', operator: 'amount_greater', value: '50000' }]
+      expect(normalize(input)).toEqual([{ type: 'amount_gt', value: '50000' }])
+    })
+
+    it('normalizes the stored amount_less condition to amount_lt', () => {
+      const input = [{ field: 'amount', operator: 'amount_less', value: '50000' }]
+      expect(normalize(input)).toEqual([{ type: 'amount_lt', value: '50000' }])
+    })
+  })
+
   describe('multiple conditions', () => {
     it('normalizes multiple v1 conditions', () => {
       const input = [

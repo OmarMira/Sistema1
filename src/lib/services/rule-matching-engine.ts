@@ -96,11 +96,14 @@ function evaluateCondition(tx: Transaction, cond: RuleCondition): boolean {
     case 'greater_than':
     case 'greaterThan':
     case 'amount_greater':
-      return Math.abs(Number(txValue)) > Math.abs(Number(value));
+      // Amount operators compare the movement amount, never the field the
+      // condition was stored under: the rules form used to write them with
+      // `field: 'description'`, which made the comparison read text as a number.
+      return Math.abs(Number(tx.amount)) > Math.abs(Number(value));
     case 'less_than':
     case 'lessThan':
     case 'amount_less':
-      return Math.abs(Number(txValue)) < Math.abs(Number(value));
+      return Math.abs(Number(tx.amount)) < Math.abs(Number(value));
     default:
       return false;
   }

@@ -726,3 +726,108 @@ describe('runRuleEngineV2Shadow — classification follows the canonical winner'
     expect(result.classification?.glAccountId).toBe('gl-priority');
   });
 });
+
+// The rules screen writes amount rules as `{ field, operator, value }`. Whatever
+// the form writes must classify the same movement the same way in the legacy
+// engine and in the canonical engine: an operator the form offers may never be
+// stored in a shape that silently never matches.
+describe('amount conditions agree across the legacy and canonical engines', () => {
+  function amountRule(
+    conditionType: 'amount_greater' | 'amount_less',
+    conditionValue: string,
+    field: 'amount' | 'description' = 'amount',
+  ) {
+    return {
+      id: 'r-amount',
+      companyId: 'company-1',
+      name: 'Monto',
+      priority: 5,
+      isActive: true,
+      conditionType,
+      conditionValue,
+      conditions: [{ field, operator: conditionType, value: conditionValue }],
+      transactionDirection: 'any',
+      glAccountId: 'gl-1',
+      debitGlAccountId: 'gl-1',
+      creditGlAccountId: 'gl-1',
+    };
+  }
+
+  function legacyMatches(amount: number, rule: any): boolean {
+    return transactionMatchesRule(tx({ amount, description: 'Transferencia recibida' }), rule);
+  }
+
+  function canonicalVerdict(amount: number, rule: any): 'matched' | 'no_match' {
+    const result = runRuleEngineV2Shadow(
+      {
+        id: 'tx-amount',
+        date: new Date('2026-01-01'),
+        description: 'Transferencia recibida',
+        amount,
+        bankAccountId: 'Bank-A',
+      },
+      [rule],
+      { status: 'not_run' },
+      'company-1',
+    );
+    return result.outcome === 'matched' ? 'matched' : 'no_match';
+  }
+
+  describe('amount_greater', () => {
+    const rule = amountRule('amount_greater', '50000');
+
+    it('legacy engine matches above the amount and rejects below', () => {
+      expect(legacyMatches(-60000, rule)).toBe(true);
+      expect(legacyMatches(-40000, rule)).toBe(false);
+    });
+
+    it('canonical engine matches above the amount and rejects below', () => {
+      expect(canonicalVerdict(-60000, rule)).toBe('matched');
+      expect(canonicalVerdict(-40000, rule)).toBe('no_match');
+    });
+
+    it('both engines reach the same verdict', () => {
+      for (const amount of [-60000, -40000]) {
+        expect(legacyMatches(amount, rule)).toBe(canonicalVerdict(amount, rule) === 'matched');
+      }
+    });
+
+    it('both engines agree on a rule already saved with the description field', () => {
+      const staleRule = amountRule('amount_greater', '50000', 'description');
+      for (const amount of [-60000, -40000]) {
+        expect(legacyMatches(amount, staleRule)).toBe(canonicalVerdict(amount, staleRule) === 'matched');
+      }
+      expect(legacyMatches(-60000, staleRule)).toBe(true);
+      expect(legacyMatches(-40000, staleRule)).toBe(false);
+    });
+  });
+
+  describe('amount_less', () => {
+    const rule = amountRule('amount_less', '50000');
+
+    it('legacy engine matches below the amount and rejects above', () => {
+      expect(legacyMatches(-40000, rule)).toBe(true);
+      expect(legacyMatches(-60000, rule)).toBe(false);
+    });
+
+    it('canonical engine matches below the amount and rejects above', () => {
+      expect(canonicalVerdict(-40000, rule)).toBe('matched');
+      expect(canonicalVerdict(-60000, rule)).toBe('no_match');
+    });
+
+    it('both engines reach the same verdict', () => {
+      for (const amount of [-40000, -60000]) {
+        expect(legacyMatches(amount, rule)).toBe(canonicalVerdict(amount, rule) === 'matched');
+      }
+    });
+
+    it('both engines agree on a rule already saved with the description field', () => {
+      const staleRule = amountRule('amount_less', '50000', 'description');
+      for (const amount of [-40000, -60000]) {
+        expect(legacyMatches(amount, staleRule)).toBe(canonicalVerdict(amount, staleRule) === 'matched');
+      }
+      expect(legacyMatches(-40000, staleRule)).toBe(true);
+      expect(legacyMatches(-60000, staleRule)).toBe(false);
+    });
+  });
+});

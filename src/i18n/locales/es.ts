@@ -611,6 +611,7 @@ const es = {
       bulkDeleteFailed: 'Error al eliminar reglas',
       toggleFailed: 'Error al cambiar estado de regla',
       duplicateName: 'Ya existe una regla con este nombre.',
+      amountValueMustBeNumber: 'El valor de la condición de monto debe ser un número.',
     },
   },
   reconciliation: {

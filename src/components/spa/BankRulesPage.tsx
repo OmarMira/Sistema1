@@ -60,6 +60,7 @@ import { useAuthStore } from '@/store/auth-store';
 import { toast } from 'sonner';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { EntityOnboardingModal } from '@/components/learning/EntityOnboardingModal';
+import { AppliedBatchesPanel } from '@/components/rules/AppliedBatchesPanel';
 
 /* ─── Types ─── */
 
@@ -324,6 +325,10 @@ export function BankRulesPage() {
 
   // Entity onboarding / unified movement review modal
   const [entityOnboardingOpen, setEntityOnboardingOpen] = useState(false);
+
+  // Bumped after every successful application so the applied-batches list below
+  // the table shows the batch the user just applied, ready to be undone.
+  const [appliedBatchesRefreshToken, setAppliedBatchesRefreshToken] = useState(0);
 
   // Fetch accounts for dropdown
   const fetchAccounts = useCallback(async () => {
@@ -629,6 +634,7 @@ export function BankRulesPage() {
         } else {
           setApplyState({ view: 'result', data });
           fetchRules();
+          setAppliedBatchesRefreshToken((n) => n + 1);
         }
       } else {
         setApplyState({ view: 'idle', data: null });
@@ -667,6 +673,7 @@ export function BankRulesPage() {
         setApplyDialogOpen(false);
         setApplyState({ view: 'idle', data: null });
         fetchRules();
+        setAppliedBatchesRefreshToken((n) => n + 1);
       } else {
         const err = await res.json().catch(() => ({}));
         toast.error(err.message || t('bankRules.errors.resolveFailed'));
@@ -847,6 +854,10 @@ export function BankRulesPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Applied batches: the place a user who just applied something looks
+          for the action that undoes it. */}
+      <AppliedBatchesPanel refreshToken={appliedBatchesRefreshToken} />
 
       {/* Create/Edit Modal */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>

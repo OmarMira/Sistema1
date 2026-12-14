@@ -976,6 +976,20 @@ describe('BankRulesPage', () => {
       return { user, confirm };
     }
 
+    it('asks the applications list for the active company so a company context exists', async () => {
+      setupRollbackFetch();
+      render(<BankRulesPage />);
+
+      await screen.findByTestId('applied-batch-app-1');
+      const listCalls = mockFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/api/bank-rules/applications'),
+      );
+      expect(listCalls.length).toBeGreaterThan(0);
+      expect(String(listCalls[0][0])).toBe(
+        '/api/bank-rules/applications?companyId=test-company',
+      );
+    });
+
     it('lists the applied batches and asks for confirmation before sending anything', async () => {
       setupRollbackFetch();
       render(<BankRulesPage />);
@@ -1014,7 +1028,9 @@ describe('BankRulesPage', () => {
       await user.click(within(confirm).getByTestId('undo-application-confirm-btn'));
 
       await waitFor(() => expect(rollbackCalls()).toHaveLength(1));
-      expect(String(rollbackCalls()[0][0])).toBe('/api/bank-rules/applications/app-2/rollback');
+      expect(String(rollbackCalls()[0][0])).toBe(
+        '/api/bank-rules/applications/app-2/rollback?companyId=test-company',
+      );
 
       await waitFor(() =>
         expect(toast.success).toHaveBeenCalledWith('bankRules.appliedBatches.undoSuccess'),
@@ -1255,7 +1271,9 @@ describe('BankRulesPage', () => {
     }
 
     function previewCalls() {
-      return mockFetch.mock.calls.filter(([url]) => String(url) === '/api/bank-rules/preview');
+      return mockFetch.mock.calls.filter(([url]) =>
+        String(url).includes('/api/bank-rules/preview'),
+      );
     }
 
     function previewBodies() {
@@ -1307,6 +1325,19 @@ describe('BankRulesPage', () => {
       expect(within(dialog).getByText(/bankRules.conditionPreviewHint/)).toBeInTheDocument();
       await new Promise((resolve) => setTimeout(resolve, 400));
       expect(previewCalls()).toHaveLength(0);
+    });
+
+    it('asks the preview for the active company so a company context exists', async () => {
+      setupPreviewFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await user.type(within(dialog).getByPlaceholderText('WALMART'), 'WALMART');
+
+      await waitFor(() => expect(previewCalls().length).toBeGreaterThan(0));
+      expect(String(previewCalls()[0][0])).toBe(
+        '/api/bank-rules/preview?companyId=test-company',
+      );
     });
 
     it('says plainly when nothing matches', async () => {

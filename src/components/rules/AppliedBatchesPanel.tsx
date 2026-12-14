@@ -23,6 +23,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { useLanguageStore } from '@/store/language-store';
+import { useAuthStore } from '@/store/auth-store';
 import { toast } from 'sonner';
 
 /* ─── Types ─── */
@@ -61,6 +62,8 @@ function parseBatches(payload: unknown): AppliedBatch[] {
 
 export function AppliedBatchesPanel({ refreshToken = 0 }: { refreshToken?: number }) {
   const t = useLanguageStore((s) => s.t);
+  const activeCompany = useAuthStore((s) => s.activeCompany);
+  const companyId = activeCompany?.id ?? null;
 
   const [batches, setBatches] = useState<AppliedBatch[]>([]);
   const [confirmBatch, setConfirmBatch] = useState<AppliedBatch | null>(null);
@@ -70,14 +73,18 @@ export function AppliedBatchesPanel({ refreshToken = 0 }: { refreshToken?: numbe
   // The list is a convenience, never a gate: a failed read leaves the rules
   // screen untouched and simply shows no revertible applications.
   const fetchBatches = useCallback(async () => {
+    if (!companyId) {
+      setBatches([]);
+      return;
+    }
     try {
-      const res = await fetch('/api/bank-rules/applications');
+      const res = await fetch(`/api/bank-rules/applications?companyId=${companyId}`);
       if (!res.ok) return;
       setBatches(parseBatches(await res.json()));
     } catch {
       setBatches([]);
     }
-  }, []);
+  }, [companyId]);
 
   // refreshToken changes after a new application, so a batch that was just
   // applied shows up here without a page reload.
@@ -91,13 +98,16 @@ export function AppliedBatchesPanel({ refreshToken = 0 }: { refreshToken?: numbe
   };
 
   const handleUndo = async () => {
-    if (!confirmBatch) return;
+    if (!confirmBatch || !companyId) return;
     setUndoing(true);
     setUndoError(null);
     try {
-      const res = await fetch(`/api/bank-rules/applications/${confirmBatch.id}/rollback`, {
-        method: 'POST',
-      });
+      const res = await fetch(
+        `/api/bank-rules/applications/${confirmBatch.id}/rollback?companyId=${companyId}`,
+        {
+          method: 'POST',
+        },
+      );
       if (!res.ok) {
         // The server names what blocks the revert — how many movements are
         // already reconciled and which ones — so it is shown verbatim and the

@@ -564,6 +564,15 @@ const es = {
     transaction: 'Transacción',
     applySelectedRule: 'Aplicar',
     ambiguityResolved: 'Ambigüedad resuelta correctamente',
+    conflicts: {
+      title: 'Reglas en conflicto',
+      description:
+        'Más de una regla activa coincide con estos movimientos, así que no se aplicaron. Elegí qué regla sigue activa: las demás se desactivan.',
+      blockedCount: '{count} movimientos bloqueados por conflicto entre reglas',
+      reason: 'El mismo movimiento coincide con más de una regla activa',
+      keepActive: 'Dejar activa «{name}»',
+      hint: 'Al elegir una regla, las otras se desactivan. No se vuelve a aplicar nada automáticamente.',
+    },
     transactionsCategorized: 'transacciones auto-categorizadas',
     appliedBatches: {
       title: 'Aplicaciones recientes',

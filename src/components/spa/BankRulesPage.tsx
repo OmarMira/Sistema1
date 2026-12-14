@@ -61,6 +61,7 @@ import { toast } from 'sonner';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
 import { EntityOnboardingModal } from '@/components/learning/EntityOnboardingModal';
 import { AppliedBatchesPanel } from '@/components/rules/AppliedBatchesPanel';
+import { RuleConflictsPanel, type RuleConflict } from '@/components/rules/RuleConflictsPanel';
 
 /* ─── Types ─── */
 
@@ -95,6 +96,7 @@ interface ApplyAllExecuted {
   warning?: string;
   policyObservation?: unknown;
   ambiguousTransactions?: AmbiguousTx[];
+  conflicts?: RuleConflict[];
 }
 
 interface ApplyAllConfirmation {
@@ -388,6 +390,12 @@ export function BankRulesPage() {
     view: 'idle' | 'loading' | 'result' | 'confirm' | 'blocked';
     data: ApplyAllResponse | null;
   }>({ view: 'idle', data: null });
+
+  // Conflicts reported by the last apply-all run: movements that were not
+  // applied because more than one active rule matched them. Shown until the
+  // operator decides which rule stays active; nothing is resolved on its own.
+  const [ruleConflicts, setRuleConflicts] = useState<RuleConflict[]>([]);
+  const [resolvingConflictTxId, setResolvingConflictTxId] = useState<string | null>(null);
 
   // Entity onboarding / unified movement review modal
   const [entityOnboardingOpen, setEntityOnboardingOpen] = useState(false);
@@ -731,29 +739,61 @@ export function BankRulesPage() {
   // Toggle active. Deactivating needs no confirmation; activating goes through
   // the same explicit confirmation the modal uses. Both write through the same
   // endpoint the modal path uses.
-  const performToggleActive = async (rule: BankRule, isActive: boolean) => {
-    if (!activeCompany?.id) return;
+  const performToggleActive = async (rule: { id: string }, isActive: boolean): Promise<boolean> => {
+    if (!activeCompany?.id) return false;
     try {
       const res = await fetch(`/api/bank-rules/${rule.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isActive, companyId: activeCompany.id }),
       });
-      if (!res.ok) toast.error(t('bankRules.errors.toggleFailed'));
+      if (!res.ok) {
+        toast.error(t('bankRules.errors.toggleFailed'));
+        fetchRules();
+        return false;
+      }
       fetchRules();
+      return true;
     } catch {
       toast.error(t('bankRules.errors.toggleFailed'));
+      return false;
     }
   };
 
-  const handleToggleActive = async (rule: BankRule) => {
-    if (!activeCompany?.id) return;
+  const handleToggleActive = async (rule: BankRule): Promise<boolean> => {
+    if (!activeCompany?.id) return false;
     if (rule.isActive) {
-      await performToggleActive(rule, false);
-      return;
+      return performToggleActive(rule, false);
     }
     setPendingToggleRule(rule);
     setActivateConfirmOpen(true);
+    return false;
+  };
+
+  // The operator chose which competing rule stays active: every other rule in
+  // the conflict is deactivated through the same update path (and the same
+  // confirmation rules) the list switch uses. Nothing is applied and apply-all
+  // is never re-run here; the resolved movement only leaves the list once the
+  // write succeeded.
+  const handleChooseConflictRule = async (conflict: RuleConflict, keptRuleId: string) => {
+    setResolvingConflictTxId(conflict.transaction.id);
+    try {
+      let allDeactivated = true;
+      for (const other of conflict.rules.filter((r) => r.id !== keptRuleId)) {
+        const rule = rules.find((r) => r.id === other.id);
+        const deactivated = rule
+          ? await handleToggleActive(rule)
+          : await performToggleActive(other, false);
+        if (!deactivated) allDeactivated = false;
+      }
+      if (allDeactivated) {
+        setRuleConflicts((prev) =>
+          prev.filter((c) => c.transaction.id !== conflict.transaction.id),
+        );
+      }
+    } finally {
+      setResolvingConflictTxId(null);
+    }
   };
 
   // Delete
@@ -799,6 +839,7 @@ export function BankRulesPage() {
           setApplyState({ view: 'blocked', data });
         } else {
           setApplyState({ view: 'result', data });
+          setRuleConflicts(Array.isArray(data.conflicts) ? data.conflicts : []);
           fetchRules();
           setAppliedBatchesRefreshToken((n) => n + 1);
         }
@@ -900,6 +941,16 @@ export function BankRulesPage() {
           </Button>
         </div>
       </div>
+
+      {/* Conflicts from the last apply-all run: the operator decides which rule
+          stays active. It sits beside the rules table, never over it. */}
+      <RuleConflictsPanel
+        conflicts={ruleConflicts}
+        onChooseRule={(conflict, keptRuleId) => {
+          void handleChooseConflictRule(conflict, keptRuleId);
+        }}
+        resolvingTransactionId={resolvingConflictTxId}
+      />
 
       {/* Rules Table */}
       <Card>

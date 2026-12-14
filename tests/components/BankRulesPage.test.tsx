@@ -1559,4 +1559,143 @@ describe('BankRulesPage', () => {
       expect(screen.getByTestId('rule-active-switch-r2')).not.toBeChecked();
     });
   });
+
+  // ── A conflict between active rules is a human decision ──
+  describe('conflicts between active rules are shown for the operator to resolve', () => {
+    const conflictingRules = [
+      { ...mockRules[0], isActive: true },
+      { ...mockRules[0], id: 'r3', name: 'Pago a proveedores', isActive: true },
+    ];
+
+    const conflictResponse = {
+      status: 'EXECUTED',
+      success: true,
+      matched: 1,
+      total: 2,
+      remaining: 0,
+      rulesApplied: [],
+      conflicts: [
+        {
+          transaction: {
+            id: 'tx-conflict-1',
+            date: '2026-02-01T00:00:00.000Z',
+            description: 'PAGO WALMART SA',
+            amount: 50000,
+          },
+          rules: [
+            { id: 'r1', name: 'Walmart purchases' },
+            { id: 'r3', name: 'Pago a proveedores' },
+          ],
+        },
+      ],
+    };
+
+    function setupConflictFetch(applyAllResponse: Record<string, unknown>) {
+      mockFetch.mockImplementation((url: string, opts?: RequestInit) => {
+        if (url.includes('/api/bank-rules/apply-all')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(applyAllResponse) });
+        }
+        if (url.includes('/api/bank-rules') && opts?.method === 'PUT') {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        if (url.includes('/api/bank-rules')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: conflictingRules }) });
+        }
+        if (url.includes('/api/journal/accounts')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: [] }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    function putCalls(ruleId: string) {
+      return mockFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith(`/api/bank-rules/${ruleId}`) &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      );
+    }
+
+    function applyAllCalls() {
+      return mockFetch.mock.calls.filter(([url]) => String(url).includes('/api/bank-rules/apply-all'));
+    }
+
+    async function runApplyAllAndClose() {
+      const user = userEvent.setup();
+      await user.click(screen.getByText('bankRules.applyAll'));
+      const dialog = await screen.findByRole('dialog');
+      await user.click(within(dialog).getByText('bankRules.applyAll'));
+      await waitFor(() =>
+        expect(within(dialog).getByText('bankRules.transactionsCategorized')).toBeInTheDocument(),
+      );
+      await user.click(within(dialog).getByText('common.confirm'));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      return user;
+    }
+
+    it('renders the blocked movement and both competing rule names', async () => {
+      setupConflictFetch(conflictResponse);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getAllByText('Pago a proveedores').length).toBeGreaterThan(0));
+
+      await runApplyAllAndClose();
+
+      const panel = await screen.findByTestId('rule-conflicts-panel');
+      expect(within(panel).getByText('bankRules.conflicts.blockedCount')).toBeInTheDocument();
+      expect(within(panel).getByText('PAGO WALMART SA')).toBeInTheDocument();
+      expect(within(panel).getByText('Pago a proveedores')).toBeInTheDocument();
+      expect(within(panel).getByText('Walmart purchases')).toBeInTheDocument();
+      // The panel is not a dialog: the rest of the rules screen stays usable.
+      expect(screen.getByText('bankRules.ruleName')).toBeInTheDocument();
+    });
+
+    it('choosing a rule deactivates the other one and sends nothing before the click', async () => {
+      setupConflictFetch(conflictResponse);
+      render(<BankRulesPage />);
+      await waitFor(() =>
+        expect(screen.getAllByText('Pago a proveedores').length).toBeGreaterThan(0),
+      );
+
+      const user = await runApplyAllAndClose();
+      const panel = await screen.findByTestId('rule-conflicts-panel');
+
+      // Nothing is written until the operator chooses.
+      expect(putCalls('r1')).toHaveLength(0);
+      expect(putCalls('r3')).toHaveLength(0);
+      expect(applyAllCalls()).toHaveLength(1);
+
+      await user.click(within(panel).getByTestId('conflict-keep-r1'));
+
+      await waitFor(() => expect(putCalls('r3')).toHaveLength(1));
+      expect(putCalls('r1')).toHaveLength(0);
+      const body = JSON.parse((putCalls('r3')[0][1] as RequestInit).body as string);
+      expect(body).toMatchObject({ isActive: false, companyId: 'test-company' });
+      // Deactivation keeps the list toggle's confirmation rules (none needed).
+      expect(screen.queryByTestId('activate-rule-confirm')).not.toBeInTheDocument();
+      // The conflict list is refreshed, and apply-all is never re-run silently.
+      await waitFor(() =>
+        expect(screen.queryByTestId('rule-conflict-tx-conflict-1')).not.toBeInTheDocument(),
+      );
+      expect(applyAllCalls()).toHaveLength(1);
+    });
+
+    it('renders nothing new when the run reports no conflicts', async () => {
+      setupConflictFetch({
+        status: 'EXECUTED',
+        success: true,
+        matched: 1,
+        total: 1,
+        remaining: 0,
+        rulesApplied: [],
+      });
+      render(<BankRulesPage />);
+      await waitFor(() =>
+        expect(screen.getAllByText('Pago a proveedores').length).toBeGreaterThan(0),
+      );
+
+      await runApplyAllAndClose();
+
+      expect(screen.queryByTestId('rule-conflicts-panel')).not.toBeInTheDocument();
+    });
+  });
 });

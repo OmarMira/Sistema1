@@ -579,7 +579,14 @@ export function BankRulesPage() {
   // applies it to history.
   const handleSave = async () => {
     if (!activeCompany?.id || !hasDestinationAccount || !form.name.trim()) return;
-    if (!editingRule?.isActive && form.isActive) {
+    const preview = conditionPreview;
+    // Active rule whose preview already counted matches: always pause and show
+    // that count before writing. A preview that answered zero matches needs no
+    // confirmation step; without a preview, keep the existing Fase 3 guard.
+    const matchesMovements = form.isActive && preview !== null && preview.matchCount > 0;
+    const zeroMatches = preview !== null && preview.matchCount === 0;
+    const needsActivationGuard = !editingRule?.isActive && form.isActive;
+    if (matchesMovements || (!zeroMatches && needsActivationGuard)) {
       setActivateConfirmOpen(true);
       return;
     }
@@ -1528,6 +1535,17 @@ export function BankRulesPage() {
                 <span className="text-xs text-muted-foreground italic">—</span>
               )}
             </div>
+            {conditionPreview !== null && conditionPreview.matchCount > 0 && (
+              <p
+                data-testid="activate-rule-confirm-matches"
+                className="text-sm font-medium"
+              >
+                {t('bankRules.activateConfirmMatches')}{' '}
+                <span data-testid="activate-rule-confirm-matches-count">
+                  {conditionPreview.matchCount}
+                </span>
+              </p>
+            )}
             <p className="text-xs text-muted-foreground">{t('learning.ruleConsequence')}</p>
           </div>
           <AlertDialogFooter>

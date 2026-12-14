@@ -161,6 +161,47 @@ describe('account-scoped inactive rule creation', () => {
   });
 });
 
+describe('duplicate detection covers every rule of the company, active or inactive', () => {
+  it('rejects a second identical inactive draft with 409 and writes nothing', async () => {
+    expect((await create()).status).toBe(201);
+    m.rules.mockResolvedValue([{
+      id: 'r1', name: 'Reviewed payment', transactionDirection: 'debit',
+      conditions, conditionType: 'equals', conditionValue: 'PAYMENT', priority: 10, isActive: false,
+    }]);
+    const second = await create();
+    expect(second.status).toBe(409);
+    const body = await second.json();
+    expect(body).toMatchObject({
+      conflictingRuleId: 'r1',
+      conflictingRuleName: 'Reviewed payment',
+    });
+    expect(body.error).toContain('identical conditions');
+    expect(body.error).toContain('Reviewed payment');
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(m.rows).toHaveLength(1);
+  });
+
+  it('rejects an identical inactive legacy draft against an inactive stored rule', async () => {
+    const legacy = {
+      name: 'Legacy draft', conditionType: 'contains', conditionValue: 'PAYMENT',
+      glAccountId: 'gl-1', isActive: false,
+    };
+    m.rules.mockResolvedValue([{
+      id: 'r2', name: 'Old draft', transactionDirection: 'any',
+      conditions: null, conditionType: 'contains', conditionValue: 'PAYMENT', priority: 10, isActive: false,
+    }]);
+    const response = await create(legacy);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ conflictingRuleId: 'r2' });
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it('queries duplicates for the company across active and inactive rules', async () => {
+    await create();
+    expect(m.rules.mock.calls[0][0].where).toEqual({ companyId: 'c1' });
+  });
+});
+
 describe('POST /api/bank-rules/preview answers what a draft matches, and writes nothing', () => {
   const previewRequest = (payload: unknown) => preview(
     new NextRequest('http://localhost/api/bank-rules/preview', {

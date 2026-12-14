@@ -588,6 +588,7 @@ const es = {
     conditionPreview: 'Vista Previa',
     conditionPreviewHint: 'Ingresa un valor de condición para previsualizar',
     previewMatches: 'Coincide con {count} movimientos',
+    activateConfirmMatches: 'Movimientos a los que se empezará a aplicar:',
     previewNone: 'No coincide con ningún movimiento',
     previewWindow: 'Sobre {count} movimientos sin clasificar (del {from} al {to})',
     previewWindowEmpty: 'No hay movimientos sin clasificar en esta empresa',

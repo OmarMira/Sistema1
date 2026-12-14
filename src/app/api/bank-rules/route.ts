@@ -374,15 +374,16 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     // ─────────────────────────────────────────────────────────────────
 
     // ─── Conflict detection ──────────────────────────────────────────
-    // Fetch all active rules for this company to check for duplicates / overlaps
-    // Inactive scoped drafts defer conflicts to the faithful, fresh preview.
+    // Fetch every rule of this company (active and inactive) so two identical
+    // drafts cannot coexist, whichever creation path produced them.
     const legacyCondition = scope.bankAccountId
       ? conditions.find((c: { field: string }) => c.field !== 'bankAccountId') : conditions[0];
-    const existingRules = scope.bankAccountId ? [] : await db.bankRule.findMany({
-      where: { companyId, isActive: true },
+    const existingRules = await db.bankRule.findMany({
+      where: { companyId },
       select: {
         id: true,
         name: true,
+        isActive: true,
         transactionDirection: true,
         conditions: true,
         conditionType: true,
@@ -423,7 +424,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       if (incomingNorm === existingNorm && dirCompatible) {
         return NextResponse.json(
           {
-            error: 'A rule with identical conditions and direction already exists.',
+            error: `A rule with identical conditions and direction already exists ("${existing.name}", ${existing.isActive ? 'active' : 'inactive'}). Edit that rule instead of creating a duplicate.`,
             conflictingRuleId: existing.id,
             conflictingRuleName: existing.name,
           },

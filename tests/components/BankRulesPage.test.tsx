@@ -33,6 +33,7 @@ vi.mock('@/components/spa/journal/AccountSelector', () => ({
   AccountSelector: ({ value, onChange }: { value: string | null; onChange: (id: string) => void }) => (
     <select data-testid="account-selector" value={value || ''} onChange={(e) => onChange(e.target.value)}>
       <option value="">Select account</option>
+      <option value="acc-1">5010</option>
     </select>
   ),
 }));
@@ -697,6 +698,169 @@ describe('BankRulesPage', () => {
         /apply|activate|apply-preview|transactions/.test(String(url)),
       );
       expect(historyCalls).toHaveLength(0);
+    });
+  });
+
+  // ── Editing must never reshape the stored rule ─────────────────
+  describe('editing sends back the rule that was loaded, not a rebuilt one', () => {
+    const baseRule = {
+      companyId: 'test-company',
+      conditionType: 'contains',
+      conditionValue: 'WALMART',
+      transactionDirection: 'any',
+      glAccountId: 'acc-1',
+      priority: 5,
+      isActive: true,
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      glAccount: { id: 'acc-1', code: '5010', name: 'Cost of Goods', accountType: 'expense' },
+      _matchCount: 3,
+    };
+
+    // Two conditions (description + amount) with distinct bifurcated accounts.
+    const twoConditionRule = {
+      ...baseRule,
+      id: 'r-two',
+      name: 'Two conditions',
+      conditions: [
+        { field: 'description', operator: 'contains', value: 'WALMART' },
+        { field: 'amount', operator: 'amount_greater', value: '1000' },
+      ],
+      debitGlAccountId: 'acc-debit',
+      creditGlAccountId: 'acc-credit',
+    };
+
+    // Purely bifurcated rule: no legacy glAccountId at all.
+    const bifurcatedRule = {
+      ...baseRule,
+      id: 'r-bifurcated',
+      name: 'Bifurcated accounts',
+      glAccountId: null,
+      glAccount: null,
+      conditions: [{ field: 'description', operator: 'contains', value: 'WALMART' }],
+      debitGlAccountId: 'acc-debit',
+      creditGlAccountId: 'acc-credit',
+    };
+
+    async function openEditModalFor(ruleName: string) {
+      const user = userEvent.setup();
+      const row = screen.getByText(ruleName).closest('tr');
+      if (!row) throw new Error('row not found');
+      await user.dblClick(row as HTMLElement);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+      return screen.getByRole('dialog');
+    }
+
+    function putBodyFor(ruleId: string) {
+      const call = mockFetch.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith(`/api/bank-rules/${ruleId}`) &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      );
+      if (!call) return null;
+      return JSON.parse((call[1] as RequestInit).body as string);
+    }
+
+    it('an unrelated edit sends every loaded condition back unchanged', async () => {
+      setupFetchSuccess([twoConditionRule]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Two conditions')).toBeInTheDocument());
+
+      const dialog = await openEditModalFor('Two conditions');
+      const user = userEvent.setup();
+      const nameInput = within(dialog).getByLabelText('bankRules.ruleName');
+      await user.clear(nameInput);
+      await user.type(nameInput, 'Two conditions renamed');
+      await user.click(within(dialog).getByText('common.save'));
+
+      await waitFor(() => expect(putBodyFor('r-two')).not.toBeNull());
+
+      const body = putBodyFor('r-two');
+      expect(body.name).toBe('Two conditions renamed');
+      expect(body.conditions).toEqual(twoConditionRule.conditions);
+      expect(body.conditions).toHaveLength(2);
+    });
+
+    it('an unrelated edit never collapses distinct debit/credit accounts', async () => {
+      setupFetchSuccess([twoConditionRule]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Two conditions')).toBeInTheDocument());
+
+      const dialog = await openEditModalFor('Two conditions');
+      const user = userEvent.setup();
+      const nameInput = within(dialog).getByLabelText('bankRules.ruleName');
+      await user.type(nameInput, '!');
+      await user.click(within(dialog).getByText('common.save'));
+
+      await waitFor(() => expect(putBodyFor('r-two')).not.toBeNull());
+
+      // Untouched account fields must stay out of the request: sending them
+      // back recomputed overwrites the rule and defeats the server's guard.
+      const body = putBodyFor('r-two');
+      expect(body).not.toHaveProperty('debitGlAccountId');
+      expect(body).not.toHaveProperty('creditGlAccountId');
+      expect(body).not.toHaveProperty('glAccountId');
+    });
+
+    it('saving a rule whose accounts are purely bifurcated is permitted', async () => {
+      setupFetchSuccess([bifurcatedRule]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Bifurcated accounts')).toBeInTheDocument());
+
+      const dialog = await openEditModalFor('Bifurcated accounts');
+      const user = userEvent.setup();
+      const saveBtn = within(dialog).getByText('common.save');
+      expect(saveBtn).toBeEnabled();
+      await user.click(saveBtn);
+
+      await waitFor(() => expect(putBodyFor('r-bifurcated')).not.toBeNull());
+      expect(putBodyFor('r-bifurcated').companyId).toBe('test-company');
+      expect(putBodyFor('r-bifurcated').conditions).toEqual(bifurcatedRule.conditions);
+    });
+
+    it('creating a rule keeps the simple-form condition and direction-derived accounts', async () => {
+      setupFetchSuccess([mockRules[0]]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      const user = userEvent.setup();
+      await user.click(screen.getByText('bankRules.newRule'));
+      const dialog = await screen.findByRole('dialog');
+
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'New rule');
+      await user.selectOptions(within(dialog).getByTestId('account-selector'), 'acc-1');
+      await user.click(within(dialog).getByText('common.save'));
+
+      // A rule created as active still goes through the activation confirmation.
+      const confirm = await screen.findByTestId('activate-rule-confirm');
+      await user.click(within(confirm).getByRole('button', { name: 'accounts.activate' }));
+
+      await waitFor(() => {
+        expect(
+          mockFetch.mock.calls.find(
+            ([url, init]) =>
+              String(url).endsWith('/api/bank-rules') &&
+              (init as RequestInit | undefined)?.method === 'POST',
+          ),
+        ).toBeDefined();
+      });
+
+      const post = mockFetch.mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith('/api/bank-rules') &&
+          (init as RequestInit | undefined)?.method === 'POST',
+      );
+      const body = JSON.parse((post![1] as RequestInit).body as string);
+      expect(body).toMatchObject({
+        companyId: 'test-company',
+        name: 'New rule',
+        conditionType: 'contains',
+        transactionDirection: 'any',
+        glAccountId: 'acc-1',
+        debitGlAccountId: 'acc-1',
+        creditGlAccountId: 'acc-1',
+      });
+      expect(body.conditions).toEqual([{ field: 'description', operator: 'contains', value: '' }]);
     });
   });
 });

@@ -20,7 +20,7 @@ vi.mock('@/lib/sessions', () => ({
   getSessionUserId: mockGetSessionUserId,
 }));
 
-describe('4.9 - Classification-only rollback (integration, accountexpress_test)', () => {
+describe('4.9 - Apply posts the entry and rollback voids it (integration, accountexpress_test)', () => {
   beforeEach(async () => {
     await clearDatabase();
     mockGetSessionUserId.mockReset();
@@ -30,7 +30,7 @@ describe('4.9 - Classification-only rollback (integration, accountexpress_test)'
     await clearDatabase();
   });
 
-  it('action=apply creates a durable record without journal; rollback clears classification and keeps the FK', async () => {
+  it('action=apply creates a durable record and posts the entry; rollback clears classification and voids it', async () => {
     const user = await createTestUser('class49@example.com');
     const company = await createTestCompany('Class Only 4.9');
     await createTestCompanyMember(user.id, company.id);
@@ -62,7 +62,7 @@ describe('4.9 - Classification-only rollback (integration, accountexpress_test)'
     const rule = await db.bankRule.create({
       data: {
         companyId: company.id,
-        name: 'Classify Only Rule',
+        name: 'Classify And Post Rule',
         conditionType: 'contains',
         conditionValue: 'CLASSIFY',
         transactionDirection: 'any',
@@ -98,18 +98,40 @@ describe('4.9 - Classification-only rollback (integration, accountexpress_test)'
     expect(record.ruleId).toBe(rule.id);
     expect(record.state).toBe('applied');
 
-    // No journal, no line.
-    expect(await db.journalEntry.count({ where: { companyId: company.id } })).toBe(0);
-    expect(await db.journalLine.count({ where: { entry: { companyId: company.id } } })).toBe(0);
+    // Applying ALWAYS posts: one posted entry with its two lines, anchored to
+    // the durable record so a rollback voids it with the classification.
+    expect(await db.journalEntry.count({ where: { companyId: company.id } })).toBe(1);
+    expect(await db.journalLine.count({ where: { entry: { companyId: company.id } } })).toBe(2);
+    const entryPosted = await db.journalEntry.findFirstOrThrow({
+      where: { companyId: company.id },
+      include: { lines: true },
+    });
+    expect(entryPosted.status).toBe('posted');
+    expect(entryPosted.ruleApplyRecordId).toBe(record.id);
+    // Deposit (amount > 0): debit the bank account, credit the rule's account.
+    expect(entryPosted.lines).toHaveLength(2);
+    const debitLine = entryPosted.lines.find((l) => l.glAccountId === bankGl.id);
+    const creditLine = entryPosted.lines.find((l) => l.glAccountId === expenseGl.id);
+    expect(Number(debitLine?.debit)).toBe(100);
+    expect(Number(debitLine?.credit)).toBe(0);
+    expect(Number(creditLine?.debit)).toBe(0);
+    expect(Number(creditLine?.credit)).toBe(100);
 
-    // Transaction classified: glAccountId + matchedRuleId + ruleApplyRecordId.
+    // Transaction classified: glAccountId + matchedRuleId + ruleApplyRecordId,
+    // and linked to the posted entry. journalLineId is the reconciliation-link
+    // column (only the audit link route sets it), so it stays null here.
     let txApplied = await db.bankTransaction.findUniqueOrThrow({ where: { id: tx.id } });
     expect(txApplied.glAccountId).toBe(expenseGl.id);
     expect(txApplied.matchedRuleId).toBe(rule.id);
     expect(txApplied.ruleApplyRecordId).toBe(record.id);
-    // journalEntryId/journalLineId stay null (classification-only).
-    expect(txApplied.journalEntryId).toBeNull();
+    expect(txApplied.journalEntryId).toBe(entryPosted.id);
     expect(txApplied.journalLineId).toBeNull();
+
+    // Posting moved the books: bank +100 (debit-normal), expense -100.
+    const expenseApplied = await db.glAccount.findUniqueOrThrow({ where: { id: expenseGl.id } });
+    const bankApplied = await db.glAccount.findUniqueOrThrow({ where: { id: bankGl.id } });
+    expect(Number(bankApplied.balance)).toBe(100);
+    expect(Number(expenseApplied.balance)).toBe(-100);
 
     const recordId = record.id;
 
@@ -121,7 +143,7 @@ describe('4.9 - Classification-only rollback (integration, accountexpress_test)'
     const recordPost = await db.ruleApplyRecord.findUniqueOrThrow({ where: { id: recordId } });
     expect(recordPost.state).toBe('reverted');
 
-    // Classification cleared; links stay null; FK preserved (1-table model).
+    // Classification cleared and journal unlinked; FK preserved (1-table model).
     const txPost = await db.bankTransaction.findUniqueOrThrow({ where: { id: tx.id } });
     expect(txPost.glAccountId).toBeNull();
     expect(txPost.matchedRuleId).toBeNull();
@@ -129,10 +151,16 @@ describe('4.9 - Classification-only rollback (integration, accountexpress_test)'
     expect(txPost.journalLineId).toBeNull();
     expect(txPost.ruleApplyRecordId).toBe(recordId);
 
-    // Not matchingRule cleared journal nor balances: still zero journals and
-    // balances identical to initial (no recalc side effect).
-    expect(await db.journalEntry.count({ where: { companyId: company.id } })).toBe(0);
-    expect(await db.journalLine.count({ where: { entry: { companyId: company.id } } })).toBe(0);
+    // The entry this apply posted is voided, not deleted: still one entry and
+    // its two lines, still anchored to the reverted record.
+    expect(await db.journalEntry.count({ where: { companyId: company.id } })).toBe(1);
+    expect(await db.journalLine.count({ where: { entry: { companyId: company.id } } })).toBe(2);
+    const entryPost = await db.journalEntry.findUniqueOrThrow({ where: { id: entryPosted.id } });
+    expect(entryPost.status).toBe('void');
+    expect(entryPost.ruleApplyRecordId).toBe(recordId);
+
+    // Voiding the entry drives the recalculation back: balances identical to
+    // initial (rollback compensates the posting, it does not leave it counted).
     const expensePost = await db.glAccount.findUniqueOrThrow({ where: { id: expenseGl.id } });
     const bankPost = await db.glAccount.findUniqueOrThrow({ where: { id: bankGl.id } });
     expect(Number(expensePost.balance)).toBe(Number(initialExpense.balance));

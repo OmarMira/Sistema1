@@ -8,6 +8,11 @@ import {
   lockBankTransactionsForDecision,
   withoutPendingHumanDecision,
 } from '@/lib/services/transaction-invariants';
+import {
+  findConflictingMovement,
+  postJournalEntriesForClassifiedMovements,
+} from '@/lib/services/apply-all-engine';
+import { ScopedRuleWriteError } from '@/lib/services/scoped-bank-rule-write';
 
 // ─── Pending human-decision guard (E2E Decision-Learning Loop §6) ──────
 //
@@ -57,6 +62,12 @@ export interface SingleRuleApplyResult {
  * to journals ONLY for actually acquired rows. A concurrent loser that acquires
  * zero rows creates no durable record and cannot overwrite another apply's
  * ruleApplyRecordId.
+ *
+ * Applying a rule ALWAYS posts the accounting entry (product decision, Step 6):
+ * the classified rows get the SAME posted journal entry Apply All posts, written
+ * through the ONE shared posting routine on this same transaction — so the
+ * classification and its entry commit or roll back together, and a movement
+ * that already carries an entry is never posted twice.
  */
 export async function executeSingleRuleClassificationApply(
   tx: any,
@@ -75,6 +86,45 @@ export async function executeSingleRuleClassificationApply(
   const pendingHumanDecision = withoutPendingHumanDecision(
     await loadPendingHumanDecisionRefs(tx, companyId),
   );
+
+  // Conflict refusal: the SAME write-path conflict notion Apply All reports —
+  // a movement matched by more than one ACTIVE rule is never applied. Runs
+  // inside the locked transaction, before any write, so a conflict leaves
+  // neither a classification nor an entry behind.
+  const candidateIds = [...new Set([...debitIds, ...creditIds])];
+  if (candidateIds.length > 0) {
+    const candidateRows = await tx.bankTransaction.findMany({
+      where: { id: { in: candidateIds } },
+      select: { id: true, date: true, description: true, amount: true, statementId: true },
+    });
+    const candidateStatementIds = [...new Set<string>(candidateRows.map((r: any) => r.statementId))];
+    const candidateStatements = await tx.bankStatement.findMany({
+      where: { id: { in: candidateStatementIds } },
+      select: { id: true, bankAccountId: true },
+    });
+    const bankAccountByStatement = new Map<string, string>(
+      candidateStatements.map((s: any) => [s.id, s.bankAccountId]),
+    );
+    const conflict = await findConflictingMovement(
+      tx,
+      companyId,
+      candidateRows.map((row: any) => ({
+        id: row.id,
+        date: row.date,
+        description: row.description,
+        amount: Number(row.amount),
+        bankAccountId: bankAccountByStatement.get(row.statementId),
+      })),
+    );
+    if (conflict) {
+      throw new ScopedRuleWriteError(
+        `Conflict: movement ${conflict.transactionId} is matched by more than one active rule (${conflict.rules
+          .map((r) => r.name)
+          .join(', ')}). Resolve the conflict before applying.`,
+        409,
+      );
+    }
+  }
 
   if (debitIds.length > 0) {
     const debitAccountId = rule.debitGlAccountId || rule.glAccountId;
@@ -127,6 +177,25 @@ export async function executeSingleRuleClassificationApply(
     await tx.bankTransaction.updateMany({
       where: { id: { in: acquiredIds } },
       data: { ruleApplyRecordId: record.id },
+    });
+  }
+
+  // Post the accounting entry for exactly the rows this apply acquired. Inside
+  // THIS transaction: a posting failure rolls the classification back too, and
+  // the writer skips rows that already carry an entry (idempotency).
+  const { journalEntryByTx } = await postJournalEntriesForClassifiedMovements(
+    tx,
+    companyId,
+    acquiredIds,
+  );
+
+  // Anchor the generated entries to the apply record, as Apply All does: the
+  // revert/rollback path voids this record's journal entries, so an unlinked
+  // entry would survive a revert of the classification that produced it.
+  if (applyRecordId && journalEntryByTx.size > 0) {
+    await tx.journalEntry.updateMany({
+      where: { id: { in: [...journalEntryByTx.values()] } },
+      data: { ruleApplyRecordId: applyRecordId },
     });
   }
 

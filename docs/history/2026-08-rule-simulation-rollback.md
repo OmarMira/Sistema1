@@ -16,7 +16,8 @@ condiciones, no un pronóstico fiel del apply.
 | **Guard fiscal** | Validación de período fiscal por fecha dentro de apply y revert (sin TOCTOU); cualquier período cerrado aborta todo |
 | **Rollback compensatorio** | Reversión por void de journals + recálculo de balances + desvinculación de FKs + CAS `applied → reverted`; idempotente; sin hard-delete ni `reversalOfId` |
 | **Simulación read-only** | Pronóstico que reutiliza el matcher real; orden canónico determinista; sin claims contables; coexiste con la ruta legacy |
-| **Entry point** | Ruta propia de rollback; `action=apply` crea registro classification-only |
+| **Entry point** | Ruta propia de rollback; en el contrato original `action=apply` creaba un registro classification-only (**superado**, ver fila siguiente) |
+| **Aplicar siempre publica el asiento** | Decisión posterior del owner que supera el contrato classification-only del camino `single-rule`/reviewed: `action=apply` publica ahora el MISMO asiento que apply-all, con la MISMA rutina y la MISMA transacción (clasificación + asiento atómicos, re-apply idempotente, asiento vinculado al `RuleApplyRecord` para que el rollback lo vaya, conflicto de dos reglas activas rechazado con 409); el test de integración 4.9 se actualizó en consecuencia |
 | **Tests 4.1–4.10** | Unit (CAS 0-row, idempotencia), integración real-DB (atomicidad, rollback, fiscal, concurrencia de revert, classification), simulación, E2E apply→rollback→reapply |
 | **Carrera apply-vs-apply** | Descubierta post-implementación: dos applies concurrentes sobre la MISMA fila podían persistir un `RuleApplyRecord` espurio — el perdedor trataba IDs candidatos como adquiridos, creaba un registro vacío y repuntaba `ruleApplyRecordId` |
 | **Evidencia roja** | Tests deterministas reprodujeron el defecto en ambos caminos (engine y single-rule): registros espurios y `ruleApplyRecordId` apuntando al perdedor |

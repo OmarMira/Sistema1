@@ -1,6 +1,7 @@
 import { inspectRuleAccountScope, withScopedBankAccount, ScopedRuleWriteError } from './scoped-bank-rule-write';
 import { matchReviewedRuleCandidate, type MatchResult } from './apply-all-engine';
 import { db } from '@/lib/db';
+import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
 import { type RuleRecord } from '@/lib/services/rule-precedence-import-resolver';
 import { executeSingleRuleClassificationApply, type SingleRuleApplyInput } from './single-rule-apply.service';
 import { validateActiveRuleAccountingIntegrity } from './active-rule-integrity';
@@ -408,6 +409,22 @@ export async function applyReviewedRule(
     debitIds,
     creditIds,
   };
+
+  // Dates of exactly the movements this apply targets, read through the ONE
+  // existing date loader (same helper the preview period uses).
+  const targetedIds = [...debitIds, ...creditIds];
+  const dateById = await loadTxDates(targetedIds);
+
+  // Fiscal-period guard, mirroring the single-rule POST path
+  // (`app/api/bank-rules/[id]/route.ts`): every movement this apply would
+  // classify is asserted BEFORE the write transaction starts. ANY closed or
+  // locked period aborts the WHOLE apply (no partial classification) and the
+  // guard's own error propagates unchanged, so the API answers with the same
+  // fiscal error shape as the single-rule path.
+  for (const txId of targetedIds) {
+    const date = dateById.get(txId);
+    if (date) await assertActiveFiscalPeriod(companyId, date);
+  }
 
   const result = await db.$transaction(async (tx) => {
     return executeSingleRuleClassificationApply(tx, applyInput);

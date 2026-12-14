@@ -2,7 +2,7 @@ import { db } from '@/lib/db';
 import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
 import { JournalEntryService } from '@/lib/services/journal-entry.service';
 import { createAuditLogWithRetry } from '@/lib/audit';
-import { NotFoundError } from '@/lib/api-error';
+import { ConflictError, NotFoundError } from '@/lib/api-error';
 
 export interface RevertApplyResult {
   status: 'reverted' | 'already-reverted';
@@ -16,6 +16,10 @@ export interface RevertApplyResult {
  * the record to `reverted` via a guarded compare-and-swap.
  *
  * - If the record state is not `applied`, the call is an idempotent no-op.
+ * - If ANY affected transaction is already reconciled, the WHOLE revert aborts
+ *   and nothing persists: unlinking a reconciled movement would leave it
+ *   counted as reconciled while unclassified, and the reconciliation report and
+ *   the general ledger would silently disagree.
  * - If ANY affected transaction falls in a closed/locked fiscal period, the
  *   WHOLE revert aborts and nothing persists.
  * - The CAS `updateMany({ where: { id, state: 'applied' } })` is the concurrency
@@ -32,7 +36,7 @@ export async function revertApplyRecord(
     const record = await tx.ruleApplyRecord.findUnique({
       where: { id: applicationId },
       include: {
-        transactions: { select: { id: true, date: true } },
+        transactions: { select: { id: true, date: true, isReconciled: true } },
         journalEntries: {
           include: { lines: { select: { glAccountId: true } } },
         },
@@ -51,6 +55,20 @@ export async function revertApplyRecord(
     const relatedJournals = record.journalEntries;
     const bankTransactionIds = relatedTransactions.map((t: any) => t.id as string);
     const journalEntryIds = relatedJournals.map((j: any) => j.id as string);
+
+    // Reconciled-movement guard. A reconciled transaction must never be
+    // unclassified: nulling its links would keep `isReconciled: true` on a
+    // movement the general ledger no longer knows about, so the reconciliation
+    // report and the ledger would disagree with nothing to undo it. ANY
+    // reconciled transaction aborts the WHOLE revert, keeping the batch atomic.
+    const reconciledTransactionIds = relatedTransactions
+      .filter((t: any) => t.isReconciled === true)
+      .map((t: any) => t.id as string);
+    if (reconciledTransactionIds.length > 0) {
+      throw new ConflictError(
+        `Cannot revert: ${reconciledTransactionIds.length} transaction(s) are already reconciled (${reconciledTransactionIds.join(', ')}). Unreconcile them before reverting.`,
+      );
+    }
 
     // Per-transaction-date fiscal guard. ANY locked period aborts the WHOLE revert.
     for (const bt of relatedTransactions) {

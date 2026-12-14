@@ -151,8 +151,25 @@ export interface ApplyExecutionContext {
   requiresReview?: boolean;
 }
 
+/**
+ * What the shared matching pass does when more than one active rule matches a
+ * movement.
+ *
+ * - `'report'` (default): the write path never picks a winner. The movement is
+ *   excluded from `matchedRules` and named in `MatchResult.conflicts`.
+ * - `'legacy-winner'`: the legacy engine decides and its single winner is
+ *   reported. This is the read-only simulator's documented contract (BR-01).
+ */
+export type ConflictPolicy = 'report' | 'legacy-winner';
+
 export interface MatchOptions {
   limit?: number;
+  /**
+   * Stated explicitly by the diagnostic that needs the legacy answer
+   * (`simulateApply` asks for `'legacy-winner'`); omitting it keeps the safe
+   * write-path behaviour of never guessing between two active rules.
+   */
+  conflictPolicy?: ConflictPolicy;
 }
 
 // Internal — not exported
@@ -291,6 +308,7 @@ async function adapterMatchingRules(
 async function executeMatching(
   companyId: string,
   mode: MatchingMode,
+  conflictPolicy: ConflictPolicy,
   options?: MatchOptions,
   reviewed?: {
     reader: RuleMatchReader;
@@ -430,10 +448,12 @@ async function executeMatching(
     };
 
     // Product decision: when more than one active rule matches a movement,
-    // Apply All never picks a winner. The movement is excluded from
+    // the write path never picks a winner. The movement is excluded from
     // application and reported as a conflict for the operator to resolve.
-    // Reviewed-candidate matching keeps its own attribution semantics.
-    if (!reviewed) {
+    // Callers that need the legacy answer instead (the read-only simulator,
+    // BR-01) pass conflictPolicy 'legacy-winner'. Reviewed-candidate matching
+    // keeps its own attribution semantics.
+    if (!reviewed && conflictPolicy === 'report') {
       const matchingRules = isRuleEngineAdapterEnabled()
         ? await adapterMatchingRules(movement, ruleRecords)
         : legacyMatchingRules(movement, ruleRecords, efCtx);
@@ -576,6 +596,7 @@ export async function matchReviewedRuleCandidate(
   const result = await executeMatching(
     companyId,
     { shadow: 'disabled' },
+    'report',
     undefined,
     { reader, candidate, periodRange: options?.periodRange },
   );
@@ -589,7 +610,12 @@ export async function matchTransactions(
   companyId: string,
   options?: MatchOptions,
 ): Promise<MatchResult> {
-  const { matchResult } = await executeMatching(companyId, { shadow: 'disabled' }, options);
+  const { matchResult } = await executeMatching(
+    companyId,
+    { shadow: 'disabled' },
+    options?.conflictPolicy ?? 'report',
+    options,
+  );
   return matchResult;
 }
 
@@ -600,7 +626,7 @@ export async function matchTransactionsWithShadow(
   options?: MatchOptions,
 ): Promise<MatchTransactionsWithShadowResult> {
   const { matchResult, shadowSummary } = await executeMatching(
-    companyId, { shadow: 'collect' }, options,
+    companyId, { shadow: 'collect' }, options?.conflictPolicy ?? 'report', options,
   );
 
   if (!shadowSummary) {

@@ -5,11 +5,18 @@ import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
 import { requireCompanyContext } from '@/lib/context-storage';
 
 import {
-  transactionMatchesRule,
   loadEntityFirstContext,
+  evaluateWinningRule,
+  loadRolePriorities,
   type Transaction,
-  type Rule,
+  type MatchingRule,
 } from '@/lib/services/rule-matching-engine';
+import { matchingActiveRules, type ApplyAllConflict } from '@/lib/services/apply-all-engine';
+import { isRuleEngineAdapterEnabled } from '@/lib/rule-engine/flag';
+import {
+  deriveMovementDirection,
+  resolveEffectiveRuleGlAccountId,
+} from '@/lib/services/active-rule-integrity';
 
 // ─── POST /api/reconciliation/auto-preview ─────────────────────────────────
 // Preview auto-reconcile using bank rules + amount matching without making changes.
@@ -64,22 +71,60 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
   }
 
   // ── Step 1: Match by rules ──
+  // The preview reports the same verdict the real path would: a movement
+  // matched by more than one active rule is a conflict (nothing applied), and
+  // a single match must win and resolve its destination exactly as auto does.
   const matchedTxIds = new Set<string>();
+  const conflictedTxIds = new Set<string>();
+  const conflicts: ApplyAllConflict[] = [];
+  const rolePriorities = await loadRolePriorities();
+  const entityContexts = await db.entityContext.findMany({
+    where: { companyId },
+    select: { pattern: true, role: true },
+  });
 
-  for (const rule of rules) {
-    for (const tx of unreconciledTransactions) {
-      if (matchedTxIds.has(tx.id)) continue;
-      if (
-        transactionMatchesRule(
-          { ...tx, bankAccountId: bankAccount.id } as Transaction,
-          rule as Rule,
-          efCtx.knownSocioPatterns,
-          efCtx.entityFirstMode,
-        )
-      ) {
-        matchedTxIds.add(tx.id);
-      }
+  for (const tx of unreconciledTransactions) {
+    const movement = {
+      id: tx.id,
+      date: tx.date,
+      description: tx.description,
+      amount: Number(tx.amount),
+      bankAccountId: bankAccount.id,
+    };
+    const matchingRules = await matchingActiveRules(
+      movement,
+      rules,
+      { knownSocioPatterns: efCtx.knownSocioPatterns, entityFirstMode: efCtx.entityFirstMode },
+      isRuleEngineAdapterEnabled(),
+    );
+
+    if (matchingRules.length > 1) {
+      conflictedTxIds.add(tx.id);
+      conflicts.push({
+        transaction: {
+          id: tx.id,
+          date: tx.date,
+          description: tx.description,
+          amount: Number(tx.amount),
+        },
+        rules: matchingRules.map((rule) => ({ id: rule.id, name: rule.name })),
+      });
+      continue;
     }
+
+    if (matchingRules.length === 0) continue;
+
+    const winner = evaluateWinningRule(
+      matchingRules as unknown as MatchingRule[],
+      { ...tx, bankAccountId: bankAccount.id } as Transaction,
+      companyId,
+      rolePriorities,
+      entityContexts,
+    );
+    if (!winner) continue;
+    if (!resolveEffectiveRuleGlAccountId(winner, deriveMovementDirection(Number(tx.amount)))) continue;
+
+    matchedTxIds.add(tx.id);
   }
 
   const matchedByRule = matchedTxIds.size;
@@ -117,6 +162,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
 
     for (const tx of unreconciledTransactions) {
       if (matchedTxIds.has(tx.id)) continue;
+      if (conflictedTxIds.has(tx.id)) continue;
 
       const txDate = tx.date.toISOString().split('T')[0];
       const txAmount = tx.amount;
@@ -138,6 +184,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
     total: unreconciledTransactions.length,
     matchedByRule,
     matchedByAmount,
+    ...(conflicts.length > 0 ? { conflicts } : {}),
   });
 });
 

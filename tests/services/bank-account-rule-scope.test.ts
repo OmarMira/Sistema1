@@ -3,12 +3,40 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const previewReads = vi.hoisted(() => ({
   statements: vi.fn(), movements: vi.fn(), pendingApprovals: vi.fn(),
 }));
+const importReads = vi.hoisted(() => ({
+  parse: vi.fn(), bankAccount: vi.fn(), rules: vi.fn(), statementFindFirst: vi.fn(),
+  statementCreate: vi.fn(), insert: vi.fn(), transaction: vi.fn(), companyKnowledge: vi.fn(),
+  memoryItem: vi.fn(), evidence: vi.fn(), journal: vi.fn(), audit: vi.fn(), ruleAudit: vi.fn(),
+}));
 vi.mock('@/lib/db', () => ({ db: {
-  company: { findUnique: vi.fn() }, entityContext: { findMany: vi.fn() },
-  bankStatement: { findMany: previewReads.statements },
-  bankTransaction: { findMany: previewReads.movements },
+  company: { findUnique: vi.fn(async () => null) }, entityContext: { findMany: vi.fn(async () => []) },
+  bankStatement: {
+    findMany: previewReads.statements, findFirst: importReads.statementFindFirst,
+    create: importReads.statementCreate,
+  },
+  bankTransaction: { findMany: previewReads.movements, createMany: importReads.insert },
   pendingApproval: { findMany: previewReads.pendingApprovals },
+  bankRule: { findMany: importReads.rules },
+  bankAccount: { findFirst: importReads.bankAccount, update: vi.fn(async () => ({})) },
+  companyKnowledge: { findMany: importReads.companyKnowledge },
+  memoryItem: { findMany: importReads.memoryItem },
+  ruleExecutionAudit: { create: importReads.ruleAudit },
+  $transaction: importReads.transaction,
 } }));
+vi.mock('@/lib/ofx-parser', () => ({ parseOFX: importReads.parse }));
+vi.mock('@/lib/pdf-processor', () => ({ parsePDFAsync: vi.fn() }));
+vi.mock('@/lib/services/bank-profile-proposal.service', () => ({
+  createBankProfileProposal: vi.fn(), resolveApprovedBankProfile: vi.fn(),
+}));
+vi.mock('@/lib/services/journal-entry.service', () => ({ JournalEntryService: {
+  createFromBankTransaction: importReads.journal, recalculateBalance: vi.fn(async () => {}),
+} }));
+vi.mock('@/lib/fiscal-period-guard', () => ({ assertActiveFiscalPeriod: vi.fn(async () => {}) }));
+vi.mock('@/lib/audit', () => ({ createAuditLogWithRetry: importReads.audit }));
+vi.mock('@/memory/classification-knowledge', async importOriginal => ({
+  ...await importOriginal<typeof import('@/memory/classification-knowledge')>(),
+  recordRuleExecutionEvidence: importReads.evidence,
+}));
 vi.mock('@/lib/services/entity-classifier', () => ({ getKnownSocioPatterns: vi.fn() }));
 const flags = vi.hoisted(() => ({ adapter: false, v2: false }));
 vi.mock('@/lib/rule-engine/flag', async importOriginal => ({
@@ -24,6 +52,7 @@ import { evaluateCondition } from '@/lib/rule-engine/conditions';
 import { normalize } from '@/lib/services/rule-engine-adapter/conditions-normalizer';
 import { previewRuleDraft } from '@/lib/services/rule-draft-preview';
 import { ELIGIBLE_FOR_CLASSIFICATION_FILTER } from '@/lib/services/transaction-invariants';
+import { ImportService } from '@/lib/services/import.service';
 
 const tx = {
   id: 't1', companyId: 'company-1', bankAccountId: 'Bank-A',
@@ -265,5 +294,114 @@ describe('a rule draft is previewed over the candidate movements apply all scans
         { status: { in: ['unreviewed', 'posted'] } },
       ] },
     });
+  });
+});
+
+// Import applies matching rules while the file is processed. A movement that
+// two active rules match must not be silently resolved there either: nothing
+// is applied and the competing rules are named in the import result.
+describe('import reports active rule conflicts instead of picking a winner', () => {
+  const activeRule = (overrides: Record<string, unknown> = {}) => ({
+    id: 'r1', name: 'Payment', companyId: 'c1', priority: 10, isActive: true,
+    conditions: null, conditionType: 'contains', conditionValue: 'PAYMENT',
+    transactionDirection: 'debit', glAccountId: 'gl-1', debitGlAccountId: 'gl-1',
+    creditGlAccountId: null, glAccount: null, debitGlAccount: null, creditGlAccount: null,
+    ...overrides,
+  });
+  let rows: Array<Record<string, unknown>> = [];
+  const setRules = (rules: Array<Record<string, unknown>>) => {
+    importReads.rules.mockImplementation(async (args?: { where?: { isActive?: boolean } }) =>
+      args?.where?.isActive === undefined
+        ? rules
+        : rules.filter((rule) => rule.isActive === args.where!.isActive));
+  };
+  const runImport = () => ImportService.importFile({
+    companyId: 'c1', bankAccountId: 'bank-1', fileName: 'synthetic.ofx', extension: 'ofx',
+    buffer: Buffer.from('synthetic'), content: 'synthetic', userId: 'u1',
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    rows = [];
+    flags.adapter = false;
+    flags.v2 = false;
+    vi.stubEnv('BANK_RULE_ENGINE', '');
+    vi.stubEnv('RULE_ENGINE_ADAPTER_ENABLED', 'false');
+    vi.stubEnv('RULE_ENGINE_V2_ENABLED', 'false');
+    importReads.parse.mockReturnValue({ bankName: 'Synthetic', transactions: [
+      { date: new Date('2026-01-01'), description: 'PAYMENT', amount: -10 },
+    ] });
+    importReads.bankAccount.mockResolvedValue({
+      id: 'bank-1', companyId: 'c1', accountName: 'Synthetic', accountNo: '001', glAccountId: 'bank-gl',
+    });
+    previewReads.statements.mockResolvedValue([]);
+    importReads.statementFindFirst.mockResolvedValue(null);
+    importReads.statementCreate.mockResolvedValue({ id: 'stmt-1' });
+    importReads.companyKnowledge.mockResolvedValue([]);
+    importReads.memoryItem.mockResolvedValue([]);
+    importReads.evidence.mockResolvedValue({ ok: true });
+    importReads.journal.mockResolvedValue('je-1');
+    importReads.audit.mockResolvedValue({});
+    importReads.ruleAudit.mockResolvedValue({});
+    importReads.insert.mockImplementation(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+      rows = data.map((row, index) => ({ ...row, id: `tx-${index + 1}` }));
+      return { count: data.length };
+    });
+    previewReads.movements.mockImplementation(async (args?: { where?: Record<string, any> }) => {
+      const where = args?.where ?? {};
+      if (where.importHash) return [];
+      let out = rows;
+      if (where.statementId) out = out.filter((row) => row.statementId === where.statementId);
+      if (where.glAccountId?.not === null) out = out.filter((row) => row.glAccountId != null);
+      if (where.matchedRuleId?.not === null) out = out.filter((row) => row.matchedRuleId != null);
+      return out.map((row) => ({ ...row }));
+    });
+    importReads.transaction.mockImplementation(async (work: (client: unknown) => Promise<unknown>) =>
+      work((await import('@/lib/db')).db));
+  });
+
+  it('applies nothing for a movement matched by two active rules and names both rules', async () => {
+    setRules([
+      activeRule({ id: 'r1', name: 'Payment' }),
+      activeRule({ id: 'r2', name: 'Rent', priority: 20 }),
+    ]);
+
+    const result = await runImport();
+
+    expect(result).toMatchObject({ transactionCount: 1, autoCategorizedCount: 0 });
+    expect(result.conflicts).toEqual([{
+      rowIndex: 1, date: '2026-01-01', description: 'PAYMENT', amount: -10,
+      rules: [{ id: 'r1', name: 'Payment' }, { id: 'r2', name: 'Rent' }],
+    }]);
+    expect(rows[0]).toMatchObject({ glAccountId: null, matchedRuleId: null });
+    expect(importReads.evidence).not.toHaveBeenCalled();
+    expect(importReads.journal).not.toHaveBeenCalled();
+  });
+
+  it('applies a single active matching rule exactly as today and reports no conflicts', async () => {
+    setRules([activeRule()]);
+
+    const result = await runImport();
+
+    expect(result).toMatchObject({ transactionCount: 1, autoCategorizedCount: 1 });
+    expect(result).not.toHaveProperty('conflicts');
+    expect(rows[0]).toMatchObject({ glAccountId: 'gl-1', matchedRuleId: 'r1' });
+    expect(importReads.evidence).toHaveBeenCalledOnce();
+  });
+
+  it('never treats a matching inactive rule as a conflict', async () => {
+    setRules([
+      activeRule(),
+      activeRule({ id: 'r2', name: 'Inactive Rent', isActive: false, priority: 1 }),
+    ]);
+
+    const result = await runImport();
+
+    expect(result).toMatchObject({ transactionCount: 1, autoCategorizedCount: 1 });
+    expect(result).not.toHaveProperty('conflicts');
+    expect(rows[0]).toMatchObject({ glAccountId: 'gl-1', matchedRuleId: 'r1' });
+    expect(importReads.rules).toHaveBeenCalledWith(expect.objectContaining({
+      where: { companyId: 'c1', isActive: true },
+    }));
   });
 });

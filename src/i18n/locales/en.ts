@@ -556,6 +556,15 @@ const en = {
     transaction: 'Transaction',
     applySelectedRule: 'Apply',
     ambiguityResolved: 'Ambiguity resolved successfully',
+    conflicts: {
+      title: 'Conflicting rules',
+      description:
+        'More than one active rule matches these movements, so they were not applied. Choose which rule stays active: the others are deactivated.',
+      blockedCount: '{count} movements blocked by a rule conflict',
+      reason: 'The same movement matches more than one active rule',
+      keepActive: 'Keep «{name}» active',
+      hint: 'Choosing a rule deactivates the others. Nothing is applied again automatically.',
+    },
     transactionsCategorized: 'transactions auto-categorized',
     appliedBatches: {
       title: 'Recent applications',

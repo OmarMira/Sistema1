@@ -34,10 +34,12 @@ vi.mock('@/components/spa/journal/AccountSelector', () => ({
     value,
     onChange,
     placeholder,
+    accounts,
   }: {
     value: string | null;
     onChange: (id: string) => void;
     placeholder?: string;
+    accounts?: unknown[];
   }) => (
     <select
       data-testid={
@@ -45,6 +47,7 @@ vi.mock('@/components/spa/journal/AccountSelector', () => ({
           ? `account-selector:${placeholder}`
           : 'account-selector'
       }
+      data-accounts-loaded={accounts?.length ?? 0}
       value={value || ''}
       onChange={(e) => onChange(e.target.value)}
     >
@@ -1727,6 +1730,193 @@ describe('BankRulesPage', () => {
       await runApplyAllAndClose();
 
       expect(screen.queryByTestId('rule-conflicts-panel')).not.toBeInTheDocument();
+    });
+  });
+
+  // ── Account direction compatibility is explained before saving ──
+  describe('account direction compatibility is explained before saving', () => {
+    beforeEach(() => {
+      Element.prototype.hasPointerCapture = vi.fn(() => false);
+      Element.prototype.setPointerCapture = vi.fn();
+      Element.prototype.releasePointerCapture = vi.fn();
+      Element.prototype.scrollIntoView = vi.fn();
+    });
+
+    const accountsWithBalance = [
+      { id: 'acc-1', code: '5010', name: 'Cost of Goods', accountType: 'expense', normalBalance: 'debit' },
+      { id: 'acc-debit', code: '5020', name: 'Debit Expense', accountType: 'expense', normalBalance: 'debit' },
+      { id: 'acc-credit', code: '5030', name: 'Credit Revenue', accountType: 'revenue', normalBalance: 'credit' },
+    ];
+
+    function setupAccountsFetch() {
+      mockFetch.mockImplementation((url: string, opts?: RequestInit) => {
+        if (url.includes('/api/journal/accounts')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: accountsWithBalance }),
+          });
+        }
+        if (url.includes('/api/bank-rules/preview')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({ matchCount: 0, sample: [], window: { movements: 0, from: null, to: null } }),
+          });
+        }
+        if (url.includes('/api/bank-rules') && opts?.method === 'PUT') {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        if (url.includes('/api/bank-rules')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: mockRules }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    function postCalls() {
+      return mockFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith('/api/bank-rules') &&
+          (init as RequestInit | undefined)?.method === 'POST',
+      );
+    }
+
+    async function openNewRuleForm() {
+      const user = userEvent.setup();
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+      await user.click(screen.getByText('bankRules.newRule'));
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() =>
+        expect(within(dialog).getByTestId('account-selector')).toHaveAttribute(
+          'data-accounts-loaded',
+          '3',
+        ),
+      );
+      return { user, dialog };
+    }
+
+    async function selectDirection(
+      user: ReturnType<typeof userEvent.setup>,
+      dialog: HTMLElement,
+      optionKey: string,
+    ) {
+      const trigger = within(dialog)
+        .getByText(/bankRules\.(anyDirection|debit|credit)$/)
+        .closest('button');
+      if (!trigger) throw new Error('direction trigger not found');
+      await user.click(trigger);
+      const option = await screen.findByRole('option', { name: optionKey });
+      await user.click(option);
+    }
+
+    it('"Cualquiera" with a single account explains the missing pair and disables Save', async () => {
+      setupAccountsFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'Any single account');
+      await user.selectOptions(within(dialog).getByTestId('account-selector'), 'acc-1');
+
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'bankRules.errors.anyDirectionNeedsTwoAccounts',
+      );
+      const saveBtn = within(dialog).getByText('common.save');
+      expect(saveBtn).toBeDisabled();
+      await user.click(saveBtn);
+      expect(postCalls()).toHaveLength(0);
+    });
+
+    it('"Débito" with a débito-normal account is allowed', async () => {
+      setupAccountsFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'Debit rule');
+      await user.selectOptions(within(dialog).getByTestId('account-selector'), 'acc-1');
+      await selectDirection(user, dialog, 'bankRules.debit');
+
+      expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+      const saveBtn = within(dialog).getByText('common.save');
+      expect(saveBtn).toBeEnabled();
+      await user.click(saveBtn);
+      await screen.findByTestId('activate-rule-confirm');
+      expect(postCalls()).toHaveLength(0);
+    });
+
+    it('"Crédito" with a débito-normal account is blocked with the explanation', async () => {
+      setupAccountsFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'Credit mismatch');
+      await user.selectOptions(within(dialog).getByTestId('account-selector'), 'acc-1');
+      await selectDirection(user, dialog, 'bankRules.credit');
+
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'bankRules.errors.accountNormalBalanceMismatchCredit',
+      );
+      const saveBtn = within(dialog).getByText('common.save');
+      expect(saveBtn).toBeDisabled();
+      await user.click(saveBtn);
+      expect(postCalls()).toHaveLength(0);
+    });
+
+    it('a bifurcated debit and credit pair with "Cualquiera" is allowed', async () => {
+      setupAccountsFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'Bifurcated any');
+      await user.selectOptions(
+        within(dialog).getByTestId('account-selector:bankRules.debitAccount'),
+        'acc-debit',
+      );
+      await user.selectOptions(
+        within(dialog).getByTestId('account-selector:bankRules.creditAccount'),
+        'acc-credit',
+      );
+
+      expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+      const saveBtn = within(dialog).getByText('common.save');
+      expect(saveBtn).toBeEnabled();
+    });
+
+    it('renders the Spanish explanation for "Cualquiera" with a single account (ES, real locale)', async () => {
+      const resolveLocale =
+        (locale: unknown) =>
+        (key: string): string => {
+          const resolved = key
+            .split('.')
+            .reduce<unknown>((acc, part) => (acc as Record<string, unknown>)?.[part], locale);
+          return typeof resolved === 'string' ? resolved : key;
+        };
+      const realT = resolveLocale(esLocale);
+      mockLangState.t = realT;
+      try {
+        setupAccountsFetch();
+        render(<BankRulesPage />);
+        const user = userEvent.setup();
+        await waitFor(() =>
+          expect(screen.getByText('Walmart purchases')).toBeInTheDocument(),
+        );
+        await user.click(screen.getByText('Nueva Regla'));
+        const dialog = await screen.findByRole('dialog');
+        const singleAccountSelector = within(dialog).getByTestId(
+          `account-selector:${realT('journal.selectAccount')}`,
+        );
+        await waitFor(() =>
+          expect(singleAccountSelector).toHaveAttribute('data-accounts-loaded', '3'),
+        );
+        await user.type(within(dialog).getByLabelText('Nombre de Regla'), 'Any single');
+        await user.selectOptions(singleAccountSelector, 'acc-1');
+
+        expect(within(dialog).getByRole('alert')).toHaveTextContent(
+          'La dirección «Cualquiera» necesita una cuenta de débito y una de crédito. Elegí una dirección específica o indicá las dos cuentas.',
+        );
+      } finally {
+        mockLangState.t = tFn;
+      }
     });
   });
 });

@@ -623,6 +623,12 @@ const en = {
       amountValueMustBeNumber: 'The amount condition value must be a number.',
       bifurcatedAccountsIncomplete:
         'Give both the debit and the credit account this rule direction needs, or clear the pair and use the single account.',
+      anyDirectionNeedsTwoAccounts:
+        'The "Any" direction needs both a debit account and a credit account. Pick a specific direction or give both accounts.',
+      accountNormalBalanceMismatchDebit:
+        'The selected account has a credit normal balance and cannot be used for debit transactions. Pick an account of debit nature or change the direction to credit.',
+      accountNormalBalanceMismatchCredit:
+        'The selected account has a debit normal balance and cannot be used for credit transactions. Pick an account of credit nature or change the direction to debit.',
     },
   },
   reconciliation: {

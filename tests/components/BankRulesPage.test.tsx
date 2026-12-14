@@ -30,10 +30,28 @@ vi.mock('sonner', () => ({
 }));
 
 vi.mock('@/components/spa/journal/AccountSelector', () => ({
-  AccountSelector: ({ value, onChange }: { value: string | null; onChange: (id: string) => void }) => (
-    <select data-testid="account-selector" value={value || ''} onChange={(e) => onChange(e.target.value)}>
+  AccountSelector: ({
+    value,
+    onChange,
+    placeholder,
+  }: {
+    value: string | null;
+    onChange: (id: string) => void;
+    placeholder?: string;
+  }) => (
+    <select
+      data-testid={
+        placeholder && placeholder !== 'journal.selectAccount'
+          ? `account-selector:${placeholder}`
+          : 'account-selector'
+      }
+      value={value || ''}
+      onChange={(e) => onChange(e.target.value)}
+    >
       <option value="">Select account</option>
       <option value="acc-1">5010</option>
+      <option value="acc-debit">5020</option>
+      <option value="acc-credit">5030</option>
     </select>
   ),
 }));
@@ -818,6 +836,30 @@ describe('BankRulesPage', () => {
       expect(putBodyFor('r-bifurcated').conditions).toEqual(bifurcatedRule.conditions);
     });
 
+    it('opening a bifurcated rule shows both accounts and saving without touching them keeps them', async () => {
+      setupFetchSuccess([bifurcatedRule]);
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Bifurcated accounts')).toBeInTheDocument());
+
+      const dialog = await openEditModalFor('Bifurcated accounts');
+      expect(within(dialog).getByTestId('account-selector:bankRules.debitAccount')).toHaveValue(
+        'acc-debit',
+      );
+      expect(within(dialog).getByTestId('account-selector:bankRules.creditAccount')).toHaveValue(
+        'acc-credit',
+      );
+
+      const user = userEvent.setup();
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), '!');
+      await user.click(within(dialog).getByText('common.save'));
+
+      await waitFor(() => expect(putBodyFor('r-bifurcated')).not.toBeNull());
+      const body = putBodyFor('r-bifurcated');
+      expect(body).not.toHaveProperty('debitGlAccountId');
+      expect(body).not.toHaveProperty('creditGlAccountId');
+      expect(body).not.toHaveProperty('glAccountId');
+    });
+
     it('creating a rule keeps the simple-form condition and direction-derived accounts', async () => {
       setupFetchSuccess([mockRules[0]]);
       render(<BankRulesPage />);
@@ -1377,4 +1419,144 @@ describe('BankRulesPage', () => {
     });
   });
 
+  // ── Destination accounts: the pair the assistant path already accepts ──
+  describe('a hand-made rule can give debit and credit accounts separately', () => {
+    function postCalls() {
+      return mockFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith('/api/bank-rules') &&
+          (init as RequestInit | undefined)?.method === 'POST',
+      );
+    }
+
+    async function openNewRuleForm() {
+      const user = userEvent.setup();
+      await user.click(screen.getByText('bankRules.newRule'));
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+      return { user, dialog: screen.getByRole('dialog') };
+    }
+
+    it('creating with distinct debit and credit accounts sends that pair and no single glAccountId', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      const { user, dialog } = await openNewRuleForm();
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'Bifurcated rule');
+      await user.selectOptions(
+        within(dialog).getByTestId('account-selector:bankRules.debitAccount'),
+        'acc-debit',
+      );
+      await user.selectOptions(
+        within(dialog).getByTestId('account-selector:bankRules.creditAccount'),
+        'acc-credit',
+      );
+      await user.click(within(dialog).getByText('common.save'));
+
+      // Creating as active still asks for the explicit activation confirmation.
+      const confirm = await screen.findByTestId('activate-rule-confirm');
+      await user.click(within(confirm).getByRole('button', { name: 'accounts.activate' }));
+
+      await waitFor(() => expect(postCalls()).toHaveLength(1));
+      const body = JSON.parse((postCalls()[0][1] as RequestInit).body as string);
+      expect(body.debitGlAccountId).toBe('acc-debit');
+      expect(body.creditGlAccountId).toBe('acc-credit');
+      expect(body).not.toHaveProperty('glAccountId');
+    });
+
+    it('a one-sided pair for an "any" rule is refused before it reaches the server', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      const { user, dialog } = await openNewRuleForm();
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'Half pair');
+      await user.selectOptions(
+        within(dialog).getByTestId('account-selector:bankRules.debitAccount'),
+        'acc-debit',
+      );
+
+      // Server: an active "any" rule requires both a debit and a credit account.
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'bankRules.errors.bifurcatedAccountsIncomplete',
+      );
+      const saveBtn = within(dialog).getByText('common.save');
+      expect(saveBtn).toBeDisabled();
+      await user.click(saveBtn);
+      expect(postCalls()).toHaveLength(0);
+    });
+
+    it('the simple single account stays the default and still saves alone', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      const { user, dialog } = await openNewRuleForm();
+      await user.type(within(dialog).getByLabelText('bankRules.ruleName'), 'Simple rule');
+      await user.selectOptions(within(dialog).getByTestId('account-selector'), 'acc-1');
+      await user.click(within(dialog).getByText('common.save'));
+
+      const confirm = await screen.findByTestId('activate-rule-confirm');
+      await user.click(within(confirm).getByRole('button', { name: 'accounts.activate' }));
+
+      await waitFor(() => expect(postCalls()).toHaveLength(1));
+      const body = JSON.parse((postCalls()[0][1] as RequestInit).body as string);
+      expect(body.glAccountId).toBe('acc-1');
+      expect(body.debitGlAccountId).toBe('acc-1');
+      expect(body.creditGlAccountId).toBe('acc-1');
+    });
+  });
+
+  // ── The list offers the switch the dead handler never rendered ──
+  describe('the rules list switches a rule on and off', () => {
+    function putCalls(ruleId: string) {
+      return mockFetch.mock.calls.filter(
+        ([url, init]) =>
+          String(url).endsWith(`/api/bank-rules/${ruleId}`) &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      );
+    }
+
+    it('activating from the list confirms first, then writes through the same endpoint as the modal', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Uber rides')).toBeInTheDocument());
+
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId('rule-active-switch-r2'));
+
+      const confirm = await screen.findByTestId('activate-rule-confirm');
+      expect(within(confirm).getByText('Uber rides')).toBeInTheDocument();
+      expect(putCalls('r2')).toHaveLength(0);
+
+      await user.click(within(confirm).getByRole('button', { name: 'accounts.activate' }));
+
+      await waitFor(() => expect(putCalls('r2')).toHaveLength(1));
+      const body = JSON.parse((putCalls('r2')[0][1] as RequestInit).body as string);
+      expect(body).toMatchObject({ isActive: true, companyId: 'test-company' });
+    });
+
+    it('deactivating from the list needs no confirmation and writes immediately', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId('rule-active-switch-r1'));
+
+      await waitFor(() => expect(putCalls('r1')).toHaveLength(1));
+      expect(screen.queryByTestId('activate-rule-confirm')).not.toBeInTheDocument();
+      const body = JSON.parse((putCalls('r1')[0][1] as RequestInit).body as string);
+      expect(body).toMatchObject({ isActive: false, companyId: 'test-company' });
+    });
+
+    it('shows for each rule whether it is active', async () => {
+      setupFetchSuccess();
+      render(<BankRulesPage />);
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+
+      expect(screen.getByTestId('rule-active-switch-r1')).toBeChecked();
+      expect(screen.getByTestId('rule-active-switch-r2')).not.toBeChecked();
+    });
+  });
 });

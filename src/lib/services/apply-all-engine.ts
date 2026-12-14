@@ -756,6 +756,133 @@ function selectPrimaryRuleId(appliedByRule: Map<string, number>): string | null 
   return primary;
 }
 
+/**
+ * Write-path conflict guard shared by the single/reviewed apply door: the SAME
+ * conflict notion Apply All reports (PR #173) — every ACTIVE rule that matches
+ * the movement through the engine that owns the resolution. More than one is a
+ * conflict: the movement is never applied. Read-only, runs on the caller's tx.
+ */
+export async function findConflictingMovement(
+  reader: Pick<typeof db, 'company' | 'bankRule' | 'entityContext'>,
+  companyId: string,
+  movements: ActiveRuleMovement[],
+): Promise<{ transactionId: string; rules: Array<{ id: string; name: string }> } | null> {
+  if (movements.length === 0) return null;
+
+  const efCtx = await loadEntityFirstContext(companyId, reader);
+  const activeRules = await reader.bankRule.findMany({
+    where: { companyId, isActive: true },
+    orderBy: { priority: 'asc' },
+  });
+  // One matching rule can never be a conflict.
+  if (activeRules.length < 2) return null;
+
+  const ruleRecords = activeRules.map(toRuleRecord);
+  const adapterEnabled = isRuleEngineAdapterEnabled();
+  for (const movement of movements) {
+    const matching = await matchingActiveRules(movement, ruleRecords, efCtx, adapterEnabled);
+    if (matching.length > 1) {
+      return {
+        transactionId: movement.id,
+        rules: matching.map((rule) => ({ id: rule.id, name: rule.name })),
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Posts the canonical accounting entry for every classified movement of a batch
+ * — the ONE posting routine both apply doors use (Apply All and single/reviewed
+ * apply). Runs on the caller's transaction, so the classification and its entry
+ * commit or roll back together, and a movement that already carries a journal
+ * entry is skipped, so re-applying can never post a second one.
+ */
+export async function postJournalEntriesForClassifiedMovements(
+  tx: any,
+  companyId: string,
+  candidateTxIds: string[],
+  options?: { requiresReview?: boolean },
+): Promise<{
+  journalEntryByTx: Map<string, string>;
+  journalEntryCount: number;
+  draftEntryCount: number;
+}> {
+  const journalEntryByTx = new Map<string, string>();
+  if (candidateTxIds.length === 0) {
+    return { journalEntryByTx, journalEntryCount: 0, draftEntryCount: 0 };
+  }
+
+  const matchedTxs = await tx.bankTransaction.findMany({
+    where: { id: { in: candidateTxIds }, glAccountId: { not: null }, journalEntryId: null },
+    select: { id: true, date: true, amount: true, description: true, glAccountId: true, statementId: true },
+  });
+
+  const statementIds = [...new Set<string>(matchedTxs.map((t: any) => t.statementId))];
+  const statements = await tx.bankStatement.findMany({
+    where: { id: { in: statementIds } },
+    select: { id: true, bankAccountId: true },
+  });
+  const bankAccountIds = [...new Set<string>(statements.map((s: any) => s.bankAccountId))];
+  const bankAccounts = await tx.bankAccount.findMany({
+    where: { id: { in: bankAccountIds } },
+    select: { id: true, glAccountId: true },
+  });
+
+  const bankGlByStatement = new Map<string, string>();
+  for (const st of statements) {
+    const ba = bankAccounts.find((b: any) => b.id === st.bankAccountId);
+    if (ba) bankGlByStatement.set(st.id, ba.glAccountId);
+  }
+
+  let journalEntryCount = 0;
+  let draftEntryCount = 0;
+  const affectedGlAccountIds = new Set<string>();
+  const reviewRequired = options?.requiresReview === true;
+  for (const bt of matchedTxs) {
+    const bankGl = bankGlByStatement.get(bt.statementId);
+    if (!bankGl || !bt.glAccountId) continue;
+
+    const entryId = reviewRequired
+      ? await createDraftEntryForReview(tx, {
+          bankTxId: bt.id,
+          bankTxDate: bt.date,
+          bankTxAmount: Number(bt.amount),
+          bankTxDescription: bt.description,
+          bankGlAccountId: bankGl,
+          counterpartyGlAccountId: bt.glAccountId,
+          companyId,
+        })
+      : await JournalEntryService.createFromBankTransaction(tx, {
+          bankTxId: bt.id,
+          bankTxDate: bt.date,
+          bankTxAmount: Number(bt.amount),
+          bankTxDescription: bt.description,
+          bankGlAccountId: bankGl,
+          counterpartyGlAccountId: bt.glAccountId,
+          companyId,
+          skipRecalculate: true,
+        });
+
+    if (entryId) {
+      journalEntryCount++;
+      if (reviewRequired) draftEntryCount++;
+      journalEntryByTx.set(bt.id, entryId);
+      affectedGlAccountIds.add(bankGl);
+      affectedGlAccountIds.add(bt.glAccountId);
+    }
+  }
+  // Draft entries contribute nothing to any balance, so a review-mode batch
+  // skips the recalculation entirely.
+  if (!reviewRequired) {
+    for (const glAccountId of affectedGlAccountIds) {
+      await JournalEntryService.recalculateBalance(tx, glAccountId);
+    }
+  }
+
+  return { journalEntryByTx, journalEntryCount, draftEntryCount };
+}
+
 export async function executeApplyAll(
   companyId: string,
   tx: any,
@@ -861,73 +988,13 @@ export async function executeApplyAll(
     }
   }
 
-  const matchedTxs = await tx.bankTransaction.findMany({
-    where: { id: { in: allCandidateIds }, glAccountId: { not: null }, journalEntryId: null },
-    select: { id: true, date: true, amount: true, description: true, glAccountId: true, statementId: true },
+  const {
+    journalEntryByTx,
+    journalEntryCount,
+    draftEntryCount,
+  } = await postJournalEntriesForClassifiedMovements(tx, companyId, allCandidateIds, {
+    requiresReview: ctx?.requiresReview === true,
   });
-
-  const statementIds = [...new Set<string>(matchedTxs.map((t: any) => t.statementId))];
-  const statements = await tx.bankStatement.findMany({
-    where: { id: { in: statementIds } },
-    select: { id: true, bankAccountId: true },
-  });
-  const bankAccountIds = [...new Set<string>(statements.map((s: any) => s.bankAccountId))];
-  const bankAccounts = await tx.bankAccount.findMany({
-    where: { id: { in: bankAccountIds } },
-    select: { id: true, glAccountId: true },
-  });
-
-  const bankGlByStatement = new Map<string, string>();
-  for (const st of statements) {
-    const ba = bankAccounts.find((b: any) => b.id === st.bankAccountId);
-    if (ba) bankGlByStatement.set(st.id, ba.glAccountId);
-  }
-
-  let journalEntryCount = 0;
-  let draftEntryCount = 0;
-  const journalEntryByTx = new Map<string, string>();
-  const affectedGlAccountIds = new Set<string>();
-  const reviewRequired = ctx?.requiresReview === true;
-  for (const bt of matchedTxs) {
-    const bankGl = bankGlByStatement.get(bt.statementId);
-    if (!bankGl || !bt.glAccountId) continue;
-
-    const entryId = reviewRequired
-      ? await createDraftEntryForReview(tx, {
-          bankTxId: bt.id,
-          bankTxDate: bt.date,
-          bankTxAmount: Number(bt.amount),
-          bankTxDescription: bt.description,
-          bankGlAccountId: bankGl,
-          counterpartyGlAccountId: bt.glAccountId,
-          companyId,
-        })
-      : await JournalEntryService.createFromBankTransaction(tx, {
-          bankTxId: bt.id,
-          bankTxDate: bt.date,
-          bankTxAmount: Number(bt.amount),
-          bankTxDescription: bt.description,
-          bankGlAccountId: bankGl,
-          counterpartyGlAccountId: bt.glAccountId,
-          companyId,
-          skipRecalculate: true,
-        });
-
-    if (entryId) {
-      journalEntryCount++;
-      if (reviewRequired) draftEntryCount++;
-      journalEntryByTx.set(bt.id, entryId);
-      affectedGlAccountIds.add(bankGl);
-      affectedGlAccountIds.add(bt.glAccountId);
-    }
-  }
-  // Draft entries contribute nothing to any balance, so a review-mode batch
-  // skips the recalculation entirely.
-  if (!reviewRequired) {
-    for (const glAccountId of affectedGlAccountIds) {
-      await JournalEntryService.recalculateBalance(tx, glAccountId);
-    }
-  }
 
   // Durable anchor: create the RuleApplyRecord and link via FK on affected
   // BankTransactions and generated JournalEntries inside the SAME transaction.

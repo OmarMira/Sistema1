@@ -561,7 +561,7 @@ export function BankRulesPage() {
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch('/api/bank-rules/preview', {
+        const res = await fetch(`/api/bank-rules/preview?companyId=${draftCompanyId}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

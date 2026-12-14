@@ -28,6 +28,11 @@ export interface SimulationResult {
  * rules come back ordered by `priority asc`, and each rule's `txIds` are
  * sorted ascending — matching the ordering a real `executeApplyAll` applies.
  *
+ * BR-01: this diagnostic reports what the legacy engine decides for each
+ * movement, so when two active rules match it keeps the concrete winner. The
+ * write path's conflict refusal (`conflictPolicy: 'report'`, a movement matched
+ * twice is excluded and named in `conflicts`) belongs to the apply, not here.
+ *
  * This method NEVER writes: no transactions, journals, balances, audit events,
  * and no durable RuleApplyRecord. It makes no ledger-accuracy claim.
  */
@@ -35,7 +40,10 @@ export async function simulateApply(
   companyId: string,
   options?: SimulationOptions,
 ): Promise<SimulationResult> {
-  const matchResult = await matchTransactions(companyId, options);
+  const matchResult = await matchTransactions(companyId, {
+    ...options,
+    conflictPolicy: 'legacy-winner',
+  });
 
   const canonicalMatchResult: MatchResult = {
     ...matchResult,

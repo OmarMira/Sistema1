@@ -10,7 +10,10 @@ import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
 import {
   loadEntityFirstContext,
   loadRolePriorities,
+  transactionMatchesRule,
+  type Rule,
 } from '@/lib/services/rule-matching-engine';
+import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope';
 import {
   resolveApplyAllRule,
   type LegacyRuleContext,
@@ -38,7 +41,7 @@ import {
   type ComparisonEvidence,
   type DivergenceClassification,
 } from '@/lib/services/rule-precedence-shadow';
-import type { RulePrecedenceRule, RulePrecedenceTransaction } from '@/lib/services/rule-precedence-engine';
+import { evaluateTransactionAgainstRules, type RulePrecedenceRule, type RulePrecedenceTransaction } from '@/lib/services/rule-precedence-engine';
 import { getEngineMode, isRuleEngineAdapterEnabled, isRuleEngineV2Enabled } from '@/lib/rule-engine/flag';
 
 function toRuleRecord(rule: {
@@ -102,6 +105,16 @@ export interface AmbiguousTxEntry {
   }>;
 }
 
+export interface ApplyAllConflict {
+  transaction: {
+    id: string;
+    date: Date;
+    description: string;
+    amount: number;
+  };
+  rules: Array<{ id: string; name: string }>;
+}
+
 export interface MatchResult {
   matchedRules: Array<{
     rule: { id: string; name: string; priority: number | null };
@@ -113,6 +126,7 @@ export interface MatchResult {
   totalCount: number;
   remaining: number;
   ambiguousTransactions?: AmbiguousTxEntry[];
+  conflicts?: ApplyAllConflict[];
 }
 
 export interface ApplyResult {
@@ -137,8 +151,25 @@ export interface ApplyExecutionContext {
   requiresReview?: boolean;
 }
 
+/**
+ * What the shared matching pass does when more than one active rule matches a
+ * movement.
+ *
+ * - `'report'` (default): the write path never picks a winner. The movement is
+ *   excluded from `matchedRules` and named in `MatchResult.conflicts`.
+ * - `'legacy-winner'`: the legacy engine decides and its single winner is
+ *   reported. This is the read-only simulator's documented contract (BR-01).
+ */
+export type ConflictPolicy = 'report' | 'legacy-winner';
+
 export interface MatchOptions {
   limit?: number;
+  /**
+   * Stated explicitly by the diagnostic that needs the legacy answer
+   * (`simulateApply` asks for `'legacy-winner'`); omitting it keeps the safe
+   * write-path behaviour of never guessing between two active rules.
+   */
+  conflictPolicy?: ConflictPolicy;
 }
 
 // Internal — not exported
@@ -224,9 +255,60 @@ interface ExecuteMatchingResult {
   reviewedSnapshot?: ReviewedRuleSnapshot;
 }
 
+/** Active legacy rules that satisfy every matching rule of the movement. */
+function legacyMatchingRules(
+  movement: { description: string; amount: number; bankAccountId?: string },
+  rules: RuleRecord[],
+  entityFirst: { knownSocioPatterns: string[]; entityFirstMode: boolean },
+): RuleRecord[] {
+  return rules.filter((rule) => {
+    if (!rule.isActive) return false;
+    const ruleForMatch: Rule = {
+      conditions: hasBankAccountScope(rule.conditions) ? rule.conditions as Rule['conditions'] : undefined,
+      conditionType: rule.conditionType,
+      conditionValue: rule.conditionValue,
+      transactionDirection: rule.transactionDirection,
+    };
+    return transactionMatchesRule(
+      movement,
+      ruleForMatch,
+      entityFirst.knownSocioPatterns,
+      entityFirst.entityFirstMode,
+    );
+  });
+}
+
+/** Active canonical rules that evaluate as candidates for the movement. */
+async function adapterMatchingRules(
+  movement: {
+    id: string;
+    date: Date;
+    description: string;
+    amount: number;
+    bankAccountId?: string;
+  },
+  rules: RuleRecord[],
+): Promise<RuleRecord[]> {
+  if (!movement.bankAccountId) return [];
+  const canonicalRules = rules.map((rule) => toRulePrecedenceRule(rule));
+  const match = await evaluateTransactionAgainstRules(
+    {
+      id: movement.id,
+      date: movement.date,
+      description: movement.description,
+      amount: movement.amount,
+      bankAccountId: movement.bankAccountId,
+    },
+    canonicalRules,
+  );
+  const candidateIds = new Set((match?.candidates ?? []).map((candidate) => candidate.ruleId));
+  return rules.filter((rule) => rule.isActive && candidateIds.has(rule.id));
+}
+
 async function executeMatching(
   companyId: string,
   mode: MatchingMode,
+  conflictPolicy: ConflictPolicy,
   options?: MatchOptions,
   reviewed?: {
     reader: RuleMatchReader;
@@ -323,6 +405,7 @@ async function executeMatching(
   // callers can attribute them without a second engine run.
   const otherWinnerMap: Map<string, WinnerBucket> | null = reviewed ? new Map() : null;
   const ambiguousTxs: AmbiguousTxEntry[] = [];
+  const conflictTxs: ApplyAllConflict[] = [];
   const rolePriorities = await loadRolePriorities();
   const entityContexts = await reader.entityContext.findMany({
     where: { companyId },
@@ -356,14 +439,40 @@ async function executeMatching(
     // A generic rule must not silently resolve an unanswered mixed loan payment.
     // Keep it eligible for explicit review without consuming another row's slot.
     if (requiresMovementBreakdown(tx.description)) continue;
+    const movement = {
+      id: tx.id,
+      date: tx.date,
+      description: tx.description,
+      amount: Number(tx.amount),
+      bankAccountId: bankAccountByStatement.get(tx.statementId),
+    };
+
+    // Product decision: when more than one active rule matches a movement,
+    // the write path never picks a winner. The movement is excluded from
+    // application and reported as a conflict for the operator to resolve.
+    // Callers that need the legacy answer instead (the read-only simulator,
+    // BR-01) pass conflictPolicy 'legacy-winner'. Reviewed-candidate matching
+    // keeps its own attribution semantics.
+    if (!reviewed && conflictPolicy === 'report') {
+      const matchingRules = isRuleEngineAdapterEnabled()
+        ? await adapterMatchingRules(movement, ruleRecords)
+        : legacyMatchingRules(movement, ruleRecords, efCtx);
+      if (matchingRules.length > 1) {
+        conflictTxs.push({
+          transaction: {
+            id: tx.id,
+            date: tx.date,
+            description: tx.description,
+            amount: movement.amount,
+          },
+          rules: matchingRules.map((rule) => ({ id: rule.id, name: rule.name })),
+        });
+        continue;
+      }
+    }
+
     const resolution = await resolveApplyAllRule(
-      {
-        id: tx.id,
-        date: tx.date,
-        description: tx.description,
-        amount: Number(tx.amount),
-        bankAccountId: bankAccountByStatement.get(tx.statementId),
-      },
+      movement,
       ruleRecords,
       companyId,
       legacyCtx,
@@ -453,6 +562,7 @@ async function executeMatching(
       totalCount,
       remaining,
       ambiguousTransactions: ambiguousTxs.length > 0 ? ambiguousTxs : undefined,
+      conflicts: conflictTxs.length > 0 ? conflictTxs : undefined,
     };
   })();
 
@@ -486,6 +596,7 @@ export async function matchReviewedRuleCandidate(
   const result = await executeMatching(
     companyId,
     { shadow: 'disabled' },
+    'report',
     undefined,
     { reader, candidate, periodRange: options?.periodRange },
   );
@@ -499,7 +610,12 @@ export async function matchTransactions(
   companyId: string,
   options?: MatchOptions,
 ): Promise<MatchResult> {
-  const { matchResult } = await executeMatching(companyId, { shadow: 'disabled' }, options);
+  const { matchResult } = await executeMatching(
+    companyId,
+    { shadow: 'disabled' },
+    options?.conflictPolicy ?? 'report',
+    options,
+  );
   return matchResult;
 }
 
@@ -510,7 +626,7 @@ export async function matchTransactionsWithShadow(
   options?: MatchOptions,
 ): Promise<MatchTransactionsWithShadowResult> {
   const { matchResult, shadowSummary } = await executeMatching(
-    companyId, { shadow: 'collect' }, options,
+    companyId, { shadow: 'collect' }, options?.conflictPolicy ?? 'report', options,
   );
 
   if (!shadowSummary) {
@@ -636,7 +752,12 @@ export async function executeApplyAll(
     rulesMap.set(r.id, r);
   }
 
-  const allTxIds = matchResult.matchedRules.flatMap((r) => r.txIds);
+  const conflictedTxIds = new Set(
+    (matchResult.conflicts ?? []).map((conflict) => conflict.transaction.id),
+  );
+  const allTxIds = matchResult.matchedRules
+    .flatMap((r) => r.txIds)
+    .filter((id) => !conflictedTxIds.has(id));
 
   // Level 1 + Level 2 lock before re-reading PendingApproval and claiming rows:
   // prevents TOCTOU races with concurrent conflict creation or resolution.
@@ -684,7 +805,7 @@ export async function executeApplyAll(
     const creditIds: string[] = [];
 
     for (const txId of txIds) {
-      if (!unmatchedSet.has(txId)) continue;
+      if (conflictedTxIds.has(txId) || !unmatchedSet.has(txId)) continue;
       const tx = matchResult.transactions.find((t) => t.id === txId);
       if (!tx) continue;
       if (tx.amount < 0) debitIds.push(txId);

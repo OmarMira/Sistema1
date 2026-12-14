@@ -11,7 +11,7 @@ export const GET = apiHandler(async (request, context: RouteContext) => {
   const { companyId } = requireCompanyContext();
   await requireModuleEntitlement('banking');
 
-  const result = await matchTransactions(companyId, { limit: 200 });
+  const result = await matchTransactions(companyId, { limit: 200, conflictPolicy: 'report' });
 
   // Warning only when there ARE pending transactions but none matched (no active rules)
   // When everything is 0, that's just "nothing to process" — normal state, no warning
@@ -25,5 +25,8 @@ export const GET = apiHandler(async (request, context: RouteContext) => {
     warning: hasPendingButNoRules
       ? 'No active rules match pending transactions.'
       : null,
+    ...(result.conflicts && result.conflicts.length > 0
+      ? { conflicts: result.conflicts }
+      : {}),
   });
 });

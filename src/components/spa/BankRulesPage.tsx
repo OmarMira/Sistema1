@@ -155,6 +155,16 @@ interface RuleForm {
   creditGlAccountId: string | null;
 }
 
+// The real preview the server answers for a draft (POST /api/bank-rules/preview).
+interface RuleDraftPreview {
+  matchCount: number;
+  sample: { id: string; date: string; description: string; amount: number }[];
+  window: { movements: number; from: string | null; to: string | null };
+}
+
+// Typing a condition asks once the operator pauses, not once per keystroke.
+const DRAFT_PREVIEW_DEBOUNCE_MS = 300;
+
 const defaultForm: RuleForm = {
   name: '',
   conditionType: 'contains',
@@ -198,6 +208,39 @@ function isNumericAmount(value: string): boolean {
 }
 
 const directions = ['any', 'debit', 'credit'];
+
+// V2 conditions the simple form owns: the one condition it shows, identified by
+// the rule's loaded operator. An edit sends back the conditions the rule already
+// had and only rewrites that entry when the user actually changed it. A rule
+// with several conditions is never flattened to one, and an amount operator
+// always carries `field: 'amount'` so both engines compare the movement amount
+// instead of its description. Shared with the draft preview, so the preview
+// answers for exactly the rule the save would persist.
+function buildFormConditions(
+  payload: { conditionType: string; conditionValue: string },
+  editingRule: BankRule | null,
+): { field: string; operator: string; value: string }[] {
+  const simpleCondition = {
+    field: conditionFieldFor(payload.conditionType),
+    operator: payload.conditionType,
+    value: payload.conditionValue.trim(),
+  };
+  const loadedConditions = editingRule?.conditions ?? [];
+  const descriptionEdited =
+    !!editingRule &&
+    (payload.conditionType !== editingRule.conditionType ||
+      payload.conditionValue.trim() !== editingRule.conditionValue);
+  const ownedSimpleSlot = (c: { field: string; operator: string }) =>
+    c.operator === editingRule?.conditionType ||
+    c.field === conditionFieldFor(editingRule?.conditionType ?? payload.conditionType);
+  return loadedConditions.length === 0 || !editingRule
+    ? [simpleCondition]
+    : descriptionEdited
+      ? loadedConditions.some(ownedSimpleSlot)
+        ? loadedConditions.map((c) => (ownedSimpleSlot(c) ? simpleCondition : c))
+        : [simpleCondition, ...loadedConditions]
+      : loadedConditions;
+}
 
 /* ─── Helpers ─── */
 function getPriorityBadge(priority: number, t: (k: string) => string) {
@@ -319,6 +362,8 @@ export function BankRulesPage() {
   const [editingRule, setEditingRule] = useState<BankRule | null>(null);
   const [form, setForm] = useState<RuleForm>(defaultForm);
   const [saving, setSaving] = useState(false);
+  // Draft preview: how many movements the draft the form shows would match.
+  const [conditionPreview, setConditionPreview] = useState<RuleDraftPreview | null>(null);
 
   // Fase 3: explicit activation confirmation. A draft only becomes active
   // through this step; applying the rule to history is a separate action.
@@ -474,6 +519,60 @@ export function BankRulesPage() {
   const amountValueInvalid =
     isAmountConditionType(form.conditionType) && !isNumericAmount(form.conditionValue);
 
+  // Real preview — the shared service decides it, never the screen. Debounced
+  // and re-asked whenever the condition or its direction changes.
+  const draftConditionType = form.conditionType;
+  const draftConditionValue = form.conditionValue;
+  const draftDirection = form.transactionDirection;
+  const draftAmountInvalid =
+    isAmountConditionType(draftConditionType) && !isNumericAmount(draftConditionValue);
+  const draftCompanyId = activeCompany?.id ?? null;
+
+  useEffect(() => {
+    const value = draftConditionValue.trim();
+    if (!modalOpen || !draftCompanyId || !value || draftAmountInvalid) {
+      setConditionPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch('/api/bank-rules/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            conditionType: draftConditionType,
+            conditionValue: value,
+            conditions: buildFormConditions(
+              { conditionType: draftConditionType, conditionValue: value },
+              editingRule,
+            ),
+            transactionDirection: draftDirection,
+          }),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && data && typeof data.matchCount === 'number') {
+          setConditionPreview(data as RuleDraftPreview);
+        }
+      } catch {
+        // A preview that cannot be answered leaves the plain-language sentence.
+      }
+    }, DRAFT_PREVIEW_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    modalOpen,
+    draftCompanyId,
+    draftConditionType,
+    draftConditionValue,
+    draftDirection,
+    draftAmountInvalid,
+    editingRule,
+  ]);
+
   // Save rule — activation guard (Fase 3): saving a rule that would become
   // active first shows an explicit confirmation. "Cancelar" writes nothing;
   // "Activar" only flips the draft to active (future movements) and never
@@ -495,33 +594,7 @@ export function BankRulesPage() {
       const url = editingRule ? `/api/bank-rules/${editingRule.id}` : '/api/bank-rules';
       const method = editingRule ? 'PUT' : 'POST';
 
-      // V2 conditions: the simple form owns one condition — the one it shows,
-      // identified by the rule's loaded operator. An edit sends back the
-      // conditions the rule already had and only rewrites that entry when the
-      // user actually changed it. A rule with several conditions is never
-      // flattened to one, and an amount operator always carries `field: 'amount'`
-      // so both engines compare the movement amount instead of its description.
-      const simpleCondition = {
-        field: conditionFieldFor(payload.conditionType),
-        operator: payload.conditionType,
-        value: payload.conditionValue.trim(),
-      };
-      const loadedConditions = editingRule?.conditions ?? [];
-      const descriptionEdited =
-        !!editingRule &&
-        (payload.conditionType !== editingRule.conditionType ||
-          payload.conditionValue.trim() !== editingRule.conditionValue);
-      const ownedSimpleSlot = (c: { field: string; operator: string }) =>
-        c.operator === editingRule?.conditionType ||
-        c.field === conditionFieldFor(editingRule?.conditionType ?? payload.conditionType);
-      const conditions =
-        loadedConditions.length === 0 || !editingRule
-          ? [simpleCondition]
-          : descriptionEdited
-            ? loadedConditions.some(ownedSimpleSlot)
-              ? loadedConditions.map((c) => (ownedSimpleSlot(c) ? simpleCondition : c))
-              : [simpleCondition, ...loadedConditions]
-            : loadedConditions;
+      const conditions = buildFormConditions(payload, editingRule);
 
       // Account fields: a create derives the bifurcated columns from the chosen
       // direction; an edit sends only the fields the user actually changed, so
@@ -1014,13 +1087,54 @@ export function BankRulesPage() {
               </div>
             </div>
 
-            {/* Condition Preview */}
+            {/* Condition Preview — the real answer for this draft: the count is
+                the primary content, the sentence stays as plain-language detail. */}
             <Card className="bg-muted/50 border-dashed">
-              <CardContent className="p-3">
-                <p className="text-xs text-muted-foreground mb-1">
+              <CardContent className="p-3 space-y-2">
+                <p className="text-xs text-muted-foreground">
                   {t('bankRules.conditionPreview')}
                 </p>
-                <p className="text-sm font-medium">{getConditionPreview(form, t)}</p>
+                {conditionPreview && (
+                  <div className="space-y-1.5" data-testid="rule-draft-preview">
+                    <p
+                      data-testid="rule-draft-preview-count"
+                      className={cn(
+                        'text-sm font-semibold',
+                        conditionPreview.matchCount === 0 && 'text-muted-foreground',
+                      )}
+                    >
+                      {conditionPreview.matchCount === 0
+                        ? t('bankRules.previewNone')
+                        : t('bankRules.previewMatches', { count: conditionPreview.matchCount })}
+                    </p>
+                    <p
+                      data-testid="rule-draft-preview-window"
+                      className="text-xs text-muted-foreground"
+                    >
+                      {conditionPreview.window.movements === 0
+                        ? t('bankRules.previewWindowEmpty')
+                        : t('bankRules.previewWindow', {
+                            count: conditionPreview.window.movements,
+                            from: conditionPreview.window.from?.slice(0, 10) ?? '',
+                            to: conditionPreview.window.to?.slice(0, 10) ?? '',
+                          })}
+                    </p>
+                    {conditionPreview.sample.length > 0 && (
+                      <ul className="space-y-0.5 border-t border-border/60 pt-1.5">
+                        {conditionPreview.sample.map((movement) => (
+                          <li
+                            key={movement.id}
+                            className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+                          >
+                            <span className="truncate">{movement.description}</span>
+                            <span className="font-mono shrink-0">{movement.amount}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">{getConditionPreview(form, t)}</p>
               </CardContent>
             </Card>
           </div>

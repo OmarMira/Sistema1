@@ -1180,4 +1180,124 @@ describe('BankRulesPage', () => {
     });
   });
 
+  describe('the condition preview really says how many movements the draft matches', () => {
+    const matched = {
+      matchCount: 23,
+      sample: [
+        { id: 'm1', date: '2026-01-02T00:00:00.000Z', description: 'WALMART SUPERCENTER', amount: -100 },
+        { id: 'm2', date: '2026-01-03T00:00:00.000Z', description: 'WALMART REFUND', amount: 50 },
+      ],
+      window: {
+        movements: 140,
+        from: '2026-01-01T00:00:00.000Z',
+        to: '2026-02-28T00:00:00.000Z',
+      },
+    };
+
+    function setupPreviewFetch(body: unknown = matched, rules = mockRules) {
+      mockFetch.mockImplementation((url: string, opts?: RequestInit) => {
+        if (String(url).includes('/api/bank-rules/preview')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
+        }
+        if (String(url).includes('/api/bank-rules') && opts?.method === 'POST') {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: {} }) });
+        }
+        if (String(url).includes('/api/bank-rules')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: rules }) });
+        }
+        if (String(url).includes('/api/journal/accounts')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: [] }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    function previewCalls() {
+      return mockFetch.mock.calls.filter(([url]) => String(url) === '/api/bank-rules/preview');
+    }
+
+    function previewBodies() {
+      return previewCalls().map(([, init]) => JSON.parse((init as RequestInit).body as string));
+    }
+
+    async function openNewRuleForm() {
+      const user = userEvent.setup();
+      await user.click(screen.getByText('bankRules.newRule'));
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+      return { user, dialog: screen.getByRole('dialog') };
+    }
+
+    it('shows the real count, the sample and the window the count was measured over', async () => {
+      setupPreviewFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await user.type(within(dialog).getByPlaceholderText('WALMART'), 'WALMART');
+
+      await waitFor(() =>
+        expect(within(dialog).getByTestId('rule-draft-preview-count')).toHaveTextContent(
+          'bankRules.previewMatches',
+        ),
+      );
+      expect(within(dialog).getByTestId('rule-draft-preview-window')).toHaveTextContent(
+        'bankRules.previewWindow',
+      );
+      expect(within(dialog).getByText('WALMART SUPERCENTER')).toBeInTheDocument();
+      expect(within(dialog).getByText('WALMART REFUND')).toBeInTheDocument();
+      // Debounced: the whole value is sent once, not one request per keystroke.
+      expect(previewBodies()).toEqual([
+        {
+          conditionType: 'contains',
+          conditionValue: 'WALMART',
+          conditions: [{ field: 'description', operator: 'contains', value: 'WALMART' }],
+          transactionDirection: 'any',
+        },
+      ]);
+      // The plain-language sentence stays, as secondary detail.
+      expect(within(dialog).getByText(/bankRules.description/)).toBeInTheDocument();
+    });
+
+    it('asks nothing before a condition value exists and keeps the hint', async () => {
+      setupPreviewFetch();
+      render(<BankRulesPage />);
+      const { dialog } = await openNewRuleForm();
+
+      expect(within(dialog).getByText(/bankRules.conditionPreviewHint/)).toBeInTheDocument();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(previewCalls()).toHaveLength(0);
+    });
+
+    it('says plainly when nothing matches', async () => {
+      setupPreviewFetch({ matchCount: 0, sample: [], window: matched.window });
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      await user.type(within(dialog).getByPlaceholderText('WALMART'), 'NOEXISTE');
+
+      await waitFor(() =>
+        expect(within(dialog).getByTestId('rule-draft-preview-count')).toHaveTextContent(
+          'bankRules.previewNone',
+        ),
+      );
+    });
+
+    it('re-asks when the operator changes the condition', async () => {
+      setupPreviewFetch();
+      render(<BankRulesPage />);
+      const { user, dialog } = await openNewRuleForm();
+
+      const valueInput = within(dialog).getByPlaceholderText('WALMART');
+      await user.type(valueInput, 'WALMART');
+      await waitFor(() => expect(previewCalls().length).toBeGreaterThan(0));
+
+      await user.clear(valueInput);
+      await user.type(valueInput, 'UBER');
+
+      await waitFor(() => expect(previewBodies().at(-1)?.conditionValue).toBe('UBER'));
+      expect(previewBodies().at(-1)?.conditions).toEqual([
+        { field: 'description', operator: 'contains', value: 'UBER' },
+      ]);
+    });
+  });
+
 });

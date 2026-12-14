@@ -274,34 +274,34 @@ function getPriorityBadge(priority: number, t: (k: string) => string) {
   );
 }
 
-function getConditionDisplay(rule: BankRule, t: (k: string) => string): string {
-  const typeLabel: Record<string, string> = {
-    contains: t('bankRules.contains'),
-    starts_with: t('bankRules.startsWith'),
-    ends_with: t('bankRules.endsWith'),
-    equals: t('bankRules.equals'),
-    amount_greater: t('bankRules.amountGreater'),
-    amount_less: t('bankRules.amountLess'),
-  };
+// Stored condition operator -> i18n key. The one map the dialog select, the
+// rule list and the draft preview all read, so the three can never disagree.
+// The amount operators have their own camelCase copy: building the key from the
+// stored value ("amount_greater") misses it and renders the humanised fallback.
+const conditionTypeKeys: Record<string, string> = {
+  contains: 'bankRules.contains',
+  starts_with: 'bankRules.startsWith',
+  ends_with: 'bankRules.endsWith',
+  equals: 'bankRules.equals',
+  amount_greater: 'bankRules.amountGreater',
+  amount_less: 'bankRules.amountLess',
+};
 
+function conditionTypeLabel(conditionType: string, t: (k: string) => string): string {
+  const key = conditionTypeKeys[conditionType];
+  return key ? t(key) : conditionType;
+}
+
+function getConditionDisplay(rule: BankRule, t: (k: string) => string): string {
   const dirLabel =
     rule.transactionDirection === 'any'
       ? ''
       : ` (${rule.transactionDirection === 'debit' ? t('bankRules.debit') : t('bankRules.credit')})`;
 
-  return `${typeLabel[rule.conditionType] ?? rule.conditionType} '${rule.conditionValue}'${dirLabel}`;
+  return `${conditionTypeLabel(rule.conditionType, t)} '${rule.conditionValue}'${dirLabel}`;
 }
 
 function getConditionPreview(form: RuleForm, t: (k: string) => string): string {
-  const typeLabel: Record<string, string> = {
-    contains: t('bankRules.contains'),
-    starts_with: t('bankRules.startsWith'),
-    ends_with: t('bankRules.endsWith'),
-    equals: t('bankRules.equals'),
-    amount_greater: t('bankRules.amountGreater'),
-    amount_less: t('bankRules.amountLess'),
-  };
-
   const dirLabel =
     form.transactionDirection === 'any'
       ? ''
@@ -311,7 +311,7 @@ function getConditionPreview(form: RuleForm, t: (k: string) => string): string {
     return `— ${t('bankRules.conditionPreviewHint')}`;
   }
 
-  return `${t('bankRules.description')} ${typeLabel[form.conditionType]} '${form.conditionValue}'${dirLabel}`;
+  return `${t('bankRules.description')} ${conditionTypeLabel(form.conditionType, t)} '${form.conditionValue}'${dirLabel}`;
 }
 
 /* ─── Component ─── */
@@ -1153,9 +1153,7 @@ export function BankRulesPage() {
                   <SelectContent>
                     {conditionTypes.map((ct) => (
                       <SelectItem key={ct} value={ct}>
-                        {t(
-                          `bankRules.${ct === 'starts_with' ? 'startsWith' : ct === 'ends_with' ? 'endsWith' : ct}`,
-                        )}
+                        {conditionTypeLabel(ct, t)}
                       </SelectItem>
                     ))}
                   </SelectContent>

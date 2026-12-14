@@ -5,6 +5,7 @@ import { render, screen, waitFor, within, cleanup } from '@testing-library/react
 import userEvent from '@testing-library/user-event';
 import { toast } from 'sonner';
 import { BankRulesPage } from '@/components/spa/BankRulesPage';
+import { RuleView } from '@/components/assistant/RuleView';
 import enLocale from '@/i18n/locales/en';
 import esLocale from '@/i18n/locales/es';
 
@@ -13,7 +14,9 @@ afterEach(() => cleanup());
 const tFn = (key: string) => key;
 const mockLangState = { t: tFn, language: 'en' };
 vi.mock('@/store/language-store', () => ({
-  useLanguageStore: (selector: (s: any) => any) => selector(mockLangState),
+  useLanguageStore: Object.assign((selector: (s: any) => any) => selector(mockLangState), {
+    getState: () => mockLangState,
+  }),
 }));
 
 const mockAuthState = {
@@ -1810,7 +1813,7 @@ describe('BankRulesPage', () => {
       await user.click(option);
     }
 
-    it('"Cualquiera" with a single account explains the missing pair and disables Save', async () => {
+    it('the default "Ambas" with a single account explains the missing pair and disables Save', async () => {
       setupAccountsFetch();
       render(<BankRulesPage />);
       const { user, dialog } = await openNewRuleForm();
@@ -1862,7 +1865,7 @@ describe('BankRulesPage', () => {
       expect(postCalls()).toHaveLength(0);
     });
 
-    it('a bifurcated debit and credit pair with "Cualquiera" is allowed', async () => {
+    it('a bifurcated debit and credit pair with "Ambas" is allowed', async () => {
       setupAccountsFetch();
       render(<BankRulesPage />);
       const { user, dialog } = await openNewRuleForm();
@@ -1882,7 +1885,7 @@ describe('BankRulesPage', () => {
       expect(saveBtn).toBeEnabled();
     });
 
-    it('renders the Spanish explanation for "Cualquiera" with a single account (ES, real locale)', async () => {
+    it('renders the Spanish explanation for "Ambas" with a single account (ES, real locale)', async () => {
       const resolveLocale =
         (locale: unknown) =>
         (key: string): string => {
@@ -1912,7 +1915,238 @@ describe('BankRulesPage', () => {
         await user.selectOptions(singleAccountSelector, 'acc-1');
 
         expect(within(dialog).getByRole('alert')).toHaveTextContent(
-          'La dirección «Cualquiera» necesita una cuenta de débito y una de crédito. Elegí una dirección específica o indicá las dos cuentas.',
+          'La opción «Ambas» necesita una cuenta de débito y una de crédito. Elegí una dirección específica o indicá las dos cuentas.',
+        );
+      } finally {
+        mockLangState.t = tFn;
+      }
+    });
+  });
+
+  describe('the rule copy the operator reads is translated and plain', () => {
+    beforeEach(() => {
+      Element.prototype.hasPointerCapture = vi.fn(() => false);
+      Element.prototype.setPointerCapture = vi.fn();
+      Element.prototype.releasePointerCapture = vi.fn();
+      Element.prototype.scrollIntoView = vi.fn();
+    });
+
+    const accountsWithBalance = [
+      { id: 'acc-1', code: '5010', name: 'Cost of Goods', accountType: 'expense', normalBalance: 'debit' },
+      { id: 'acc-debit', code: '5020', name: 'Debit Expense', accountType: 'expense', normalBalance: 'debit' },
+      { id: 'acc-credit', code: '5030', name: 'Credit Revenue', accountType: 'revenue', normalBalance: 'credit' },
+    ];
+
+    function setupAccountsFetch(rules = mockRules) {
+      mockFetch.mockImplementation((url: string) => {
+        if (url.includes('/api/journal/accounts')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ data: accountsWithBalance }),
+          });
+        }
+        if (url.includes('/api/bank-rules/preview')) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({ matchCount: 0, sample: [], window: { movements: 0, from: null, to: null } }),
+          });
+        }
+        if (url.includes('/api/bank-rules')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ data: rules }) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    const resolveLocale =
+      (locale: unknown) =>
+      (key: string): string => {
+        const resolved = key
+          .split('.')
+          .reduce<unknown>((acc, part) => (acc as Record<string, unknown>)?.[part], locale);
+        return typeof resolved === 'string' ? resolved : key;
+      };
+
+    async function openNewRuleIn(locale: unknown) {
+      const realT = resolveLocale(locale);
+      mockLangState.t = realT;
+      setupAccountsFetch();
+      render(<BankRulesPage />);
+      const user = userEvent.setup();
+      await waitFor(() => expect(screen.getByText('Walmart purchases')).toBeInTheDocument());
+      await user.click(screen.getByText(realT('bankRules.newRule')));
+      const dialog = await screen.findByRole('dialog');
+      const selector = within(dialog).getByTestId(
+        realT('journal.selectAccount') === 'journal.selectAccount'
+          ? 'account-selector'
+          : `account-selector:${realT('journal.selectAccount')}`,
+      );
+      await waitFor(() => expect(selector).toHaveAttribute('data-accounts-loaded', '3'));
+      return { user, dialog, realT };
+    }
+
+    it('offers the Spanish amount labels in the condition type select (ES, real locale)', async () => {
+      try {
+        const { user, dialog } = await openNewRuleIn(esLocale);
+        await user.click(within(dialog).getByText('Contiene').closest('button')!);
+
+        expect(await screen.findByRole('option', { name: 'Monto mayor que' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Monto menor que' })).toBeInTheDocument();
+        // PRESERVE: the condition operators that already resolved keep their copy.
+        expect(screen.getByRole('option', { name: 'Contiene' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Comienza con' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Termina con' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Igual a' })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /amount/ })).not.toBeInTheDocument();
+      } finally {
+        mockLangState.t = tFn;
+      }
+    });
+
+    it('shows the same Spanish amount label and direction copy in the rules list (ES, real locale)', async () => {
+      try {
+        const realT = resolveLocale(esLocale);
+        mockLangState.t = realT;
+        setupAccountsFetch([
+          {
+            ...mockRules[0],
+            conditionType: 'amount_greater',
+            conditionValue: '50000',
+            transactionDirection: 'debit',
+          },
+        ]);
+        render(<BankRulesPage />);
+
+        expect(await screen.findByText("Monto mayor que '50000' (Débito)")).toBeInTheDocument();
+      } finally {
+        mockLangState.t = tFn;
+      }
+    });
+
+    it('asks what the rule applies to with accounting wording (ES, real locale)', async () => {
+      try {
+        const { user, dialog } = await openNewRuleIn(esLocale);
+
+        expect(within(dialog).getByText('¿Aplica a?')).toBeInTheDocument();
+        await user.click(within(dialog).getByText('Ambas').closest('button')!);
+
+        expect(await screen.findByRole('option', { name: 'Ambas' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Débito' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Crédito' })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: 'Plata que sale' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: 'Cargo' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: 'Abono' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: 'Cualquiera' })).not.toBeInTheDocument();
+      } finally {
+        mockLangState.t = tFn;
+      }
+    });
+
+    it('asks what the rule applies to with accounting wording (EN, real locale)', async () => {
+      try {
+        const { user, dialog } = await openNewRuleIn(enLocale);
+
+        expect(within(dialog).getByText('Applies to?')).toBeInTheDocument();
+        await user.click(within(dialog).getByText('Both').closest('button')!);
+
+        expect(await screen.findByRole('option', { name: 'Both' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Debit' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Credit' })).toBeInTheDocument();
+      } finally {
+        mockLangState.t = tFn;
+      }
+    });
+  });
+
+  describe('the parsed-rule editor offers the same direction copy (RuleView)', () => {
+    beforeEach(() => {
+      Element.prototype.hasPointerCapture = vi.fn(() => false);
+      Element.prototype.setPointerCapture = vi.fn();
+      Element.prototype.releasePointerCapture = vi.fn();
+      Element.prototype.scrollIntoView = vi.fn();
+    });
+
+    const resolveLocale =
+      (locale: unknown) =>
+      (key: string): string => {
+        const resolved = key
+          .split('.')
+          .reduce<unknown>((acc, part) => (acc as Record<string, unknown>)?.[part], locale);
+        return typeof resolved === 'string' ? resolved : key;
+      };
+
+    function renderRuleView(locale: unknown, setParsedRule: (v: unknown) => void = vi.fn()) {
+      const realT = resolveLocale(locale);
+      mockLangState.t = realT;
+      render(
+        <RuleView
+          isLoading={false}
+          error=""
+          ruleInput=""
+          setRuleInput={vi.fn()}
+          handleRuleSubmit={vi.fn()}
+          handleRuleKeyDown={vi.fn()}
+          ruleInputRef={{ current: null }}
+          parsedRule={{
+            name: 'Walmart',
+            conditions: [{ field: 'description', operator: 'contains', value: 'WALMART' }],
+            transactionDirection: 'any',
+            priority: 10,
+          }}
+          setParsedRule={setParsedRule as never}
+          accounts={[]}
+          ruleMessages={[{ id: 'm1', role: 'assistant', content: 'ok' }] as never}
+          ruleIsComplete
+          handleSaveRule={vi.fn()}
+          createdRuleId={null}
+          reviewPreview={null}
+          reviewActivated={false}
+          reviewApplied={false}
+          reviewLoading={false}
+          reviewError=""
+          reviewTwins={[]}
+          reviewPeriod={null}
+          reviewPeriodOptions={[]}
+          onReviewPeriodChange={vi.fn()}
+          onReviewPreview={vi.fn()}
+          onReviewActivate={vi.fn()}
+          onReviewApply={vi.fn()}
+        />,
+      );
+      return { realT };
+    }
+
+    it('shows the Spanish direction labels instead of hardcoded copy (ES, real locale)', async () => {
+      try {
+        renderRuleView(esLocale);
+        const user = userEvent.setup();
+
+        expect(await screen.findByText('Ambas')).toBeInTheDocument();
+        await user.click(screen.getByText('Ambas').closest('button')!);
+
+        expect(await screen.findByRole('option', { name: 'Ambas' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Débito' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'Crédito' })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: 'Cualquiera' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: 'Plata que sale' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: 'Plata que entra' })).not.toBeInTheDocument();
+      } finally {
+        mockLangState.t = tFn;
+      }
+    });
+
+    it('keeps the stored direction value when an option is chosen (ES, real locale)', async () => {
+      try {
+        const setParsedRule = vi.fn();
+        renderRuleView(esLocale, setParsedRule);
+        const user = userEvent.setup();
+
+        await user.click((await screen.findByText('Ambas')).closest('button')!);
+        await user.click(await screen.findByRole('option', { name: 'Débito' }));
+
+        expect(setParsedRule).toHaveBeenCalledWith(
+          expect.objectContaining({ transactionDirection: 'debit' }),
         );
       } finally {
         mockLangState.t = tFn;

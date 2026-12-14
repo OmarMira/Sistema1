@@ -235,9 +235,9 @@ export function RuleView({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent className="bg-card border-white/10 text-white text-xs">
-                        <SelectItem value="any">Cualquiera</SelectItem>
-                        <SelectItem value="debit">Débito</SelectItem>
-                        <SelectItem value="credit">Crédito</SelectItem>
+                        <SelectItem value="any">{t('bankRules.anyDirection')}</SelectItem>
+                        <SelectItem value="debit">{t('bankRules.debit')}</SelectItem>
+                        <SelectItem value="credit">{t('bankRules.credit')}</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>

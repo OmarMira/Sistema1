@@ -506,6 +506,8 @@ const es = {
     conditionValue: 'Valor de Condición',
     direction: 'Dirección',
     assignToAccount: 'Asignar a Cuenta',
+    debitAccount: 'Cuenta de débito (salidas)',
+    creditAccount: 'Cuenta de crédito (entradas)',
     priority: 'Prioridad',
     contains: 'Contiene',
     startsWith: 'Comienza con',
@@ -604,6 +606,7 @@ const es = {
       '¿Estás seguro de que deseas eliminar las {count} reglas seleccionadas? Esta acción no se puede deshacer.',
     selectAllAria: 'Seleccionar todas las reglas',
     selectRuleAria: 'Seleccionar regla {name}',
+    toggleActiveAria: 'Activar o desactivar la regla {name}',
     errors: {
       loadFailed: 'Error al cargar reglas',
       loadAccountsFailed: 'Error al cargar cuentas',
@@ -617,6 +620,8 @@ const es = {
       toggleFailed: 'Error al cambiar estado de regla',
       duplicateName: 'Ya existe una regla con este nombre.',
       amountValueMustBeNumber: 'El valor de la condición de monto debe ser un número.',
+      bifurcatedAccountsIncomplete:
+        'Indica la cuenta de débito y la de crédito que necesita la dirección de la regla, o limpia el par y usa la cuenta única.',
     },
   },
   reconciliation: {

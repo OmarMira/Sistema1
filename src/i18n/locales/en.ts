@@ -498,6 +498,8 @@ const en = {
     conditionValue: 'Condition Value',
     direction: 'Direction',
     assignToAccount: 'Assign to Account',
+    debitAccount: 'Debit account (outgoing)',
+    creditAccount: 'Credit account (incoming)',
     priority: 'Priority',
     contains: 'Contains',
     startsWith: 'Starts with',
@@ -596,6 +598,7 @@ const en = {
       'Are you sure you want to delete the {count} selected rules? This action cannot be undone.',
     selectAllAria: 'Select all rules',
     selectRuleAria: 'Select rule {name}',
+    toggleActiveAria: 'Activate or deactivate rule {name}',
     errors: {
       loadFailed: 'Failed to load rules',
       loadAccountsFailed: 'Failed to load accounts',
@@ -609,6 +612,8 @@ const en = {
       toggleFailed: 'Failed to toggle rule',
       duplicateName: 'A rule with this name already exists.',
       amountValueMustBeNumber: 'The amount condition value must be a number.',
+      bifurcatedAccountsIncomplete:
+        'Give both the debit and the credit account this rule direction needs, or clear the pair and use the single account.',
     },
   },
   reconciliation: {

@@ -369,6 +369,8 @@ export function BankRulesPage() {
   // through this step; applying the rule to history is a separate action.
   const [activateConfirmOpen, setActivateConfirmOpen] = useState(false);
   const [activating, setActivating] = useState(false);
+  // Inactive rule the list switch wants to turn on: same confirmation step.
+  const [pendingToggleRule, setPendingToggleRule] = useState<BankRule | null>(null);
 
   // Delete dialog
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -511,10 +513,24 @@ export function BankRulesPage() {
   };
 
   // A rule can take its GL destination from the legacy glAccountId or from the
-  // bifurcated debit/credit pair, so either one is enough to save.
-  const hasDestinationAccount = Boolean(
-    form.glAccountId || form.debitGlAccountId || form.creditGlAccountId,
-  );
+  // bifurcated debit/credit pair, so either one is enough to save. Once either
+  // side of the pair is given it becomes the destination the server and the
+  // matcher read (no fallback to glAccountId), so the direction decides which
+  // sides must be present: an "any" rule needs both, a one-way rule needs its
+  // own — the same rule validateActiveRuleAccountingIntegrity enforces.
+  const bifurcatedProvided = Boolean(form.debitGlAccountId || form.creditGlAccountId);
+
+  function bifurcatedAccountsComplete(draft: RuleForm): boolean {
+    if (draft.transactionDirection === 'debit') return Boolean(draft.debitGlAccountId);
+    if (draft.transactionDirection === 'credit') return Boolean(draft.creditGlAccountId);
+    return Boolean(draft.debitGlAccountId && draft.creditGlAccountId);
+  }
+
+  const bifurcatedPairIncomplete = bifurcatedProvided && !bifurcatedAccountsComplete(form);
+
+  const hasDestinationAccount = bifurcatedProvided
+    ? bifurcatedAccountsComplete(form)
+    : Boolean(form.glAccountId);
 
   const amountValueInvalid =
     isAmountConditionType(form.conditionType) && !isNumericAmount(form.conditionValue);
@@ -607,20 +623,27 @@ export function BankRulesPage() {
       // direction; an edit sends only the fields the user actually changed, so
       // untouched values are never overwritten by a recomputed one (which
       // would collapse distinct debit/credit accounts and bypass the server's
-      // legacy-vs-bifurcated guard).
+      // legacy-vs-bifurcated guard). When the operator gives the debit/credit
+      // pair, that pair is the destination: the server accepts it on its own
+      // (POST only requires glAccountId when neither side was given).
       const accountFields: Record<string, string | null> = editingRule
         ? {}
-        : {
-            glAccountId: payload.glAccountId,
-            debitGlAccountId:
-              payload.transactionDirection === 'debit' || payload.transactionDirection === 'any'
-                ? payload.glAccountId
-                : null,
-            creditGlAccountId:
-              payload.transactionDirection === 'credit' || payload.transactionDirection === 'any'
-                ? payload.glAccountId
-                : null,
-          };
+        : bifurcatedProvided
+          ? {
+              debitGlAccountId: payload.debitGlAccountId,
+              creditGlAccountId: payload.creditGlAccountId,
+            }
+          : {
+              glAccountId: payload.glAccountId,
+              debitGlAccountId:
+                payload.transactionDirection === 'debit' || payload.transactionDirection === 'any'
+                  ? payload.glAccountId
+                  : null,
+              creditGlAccountId:
+                payload.transactionDirection === 'credit' || payload.transactionDirection === 'any'
+                  ? payload.glAccountId
+                  : null,
+            };
       if (editingRule) {
         if (payload.glAccountId !== editingRule.glAccountId) {
           accountFields.glAccountId = payload.glAccountId;
@@ -668,33 +691,69 @@ export function BankRulesPage() {
   const handleConfirmActivate = async () => {
     setActivating(true);
     try {
-      await performSave({ ...form, isActive: true });
+      if (pendingToggleRule) {
+        await performToggleActive(pendingToggleRule, true);
+        setPendingToggleRule(null);
+      } else {
+        await performSave({ ...form, isActive: true });
+      }
       setActivateConfirmOpen(false);
     } finally {
       setActivating(false);
     }
   };
 
-  const handleCancelActivate = () => setActivateConfirmOpen(false);
+  const handleCancelActivate = () => {
+    setPendingToggleRule(null);
+    setActivateConfirmOpen(false);
+  };
 
   // Account shown in the activation confirmation (plain language).
   const confirmAccount =
     editingRule?.glAccount ?? accounts.find((a) => a.id === form.glAccountId) ?? null;
 
-  // Toggle active
-  const handleToggleActive = async (rule: BankRule) => {
+  // What the activation confirmation is about: the draft in the modal, or the
+  // inactive rule the list switch asked to turn on.
+  const activationSubject = pendingToggleRule
+    ? {
+        name: pendingToggleRule.name,
+        condition: getConditionDisplay(pendingToggleRule, t),
+        account: pendingToggleRule.glAccount ?? null,
+        matchCount: null,
+      }
+    : {
+        name: form.name,
+        condition: getConditionPreview(form, t),
+        account: confirmAccount,
+        matchCount: conditionPreview !== null ? conditionPreview.matchCount : null,
+      };
+
+  // Toggle active. Deactivating needs no confirmation; activating goes through
+  // the same explicit confirmation the modal uses. Both write through the same
+  // endpoint the modal path uses.
+  const performToggleActive = async (rule: BankRule, isActive: boolean) => {
     if (!activeCompany?.id) return;
     try {
       const res = await fetch(`/api/bank-rules/${rule.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isActive: !rule.isActive, companyId: activeCompany.id }),
+        body: JSON.stringify({ isActive, companyId: activeCompany.id }),
       });
       if (!res.ok) toast.error(t('bankRules.errors.toggleFailed'));
       fetchRules();
     } catch {
       toast.error(t('bankRules.errors.toggleFailed'));
     }
+  };
+
+  const handleToggleActive = async (rule: BankRule) => {
+    if (!activeCompany?.id) return;
+    if (rule.isActive) {
+      await performToggleActive(rule, false);
+      return;
+    }
+    setPendingToggleRule(rule);
+    setActivateConfirmOpen(true);
   };
 
   // Delete
@@ -883,6 +942,9 @@ export function BankRulesPage() {
                     <TableHead className="min-w-[280px] whitespace-normal">
                       {t('bankRules.assignToAccount')}
                     </TableHead>
+                    <TableHead className="whitespace-nowrap min-w-[130px]">
+                      {t('common.status')}
+                    </TableHead>
                     <TableHead className="text-center whitespace-nowrap min-w-[130px]">
                       {t('bankRules.autoMatches')}
                     </TableHead>
@@ -924,6 +986,21 @@ export function BankRulesPage() {
                             <span className="text-xs text-muted-foreground italic">—</span>
                           )}
                         </span>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        <div className="flex items-center gap-2">
+                          <Switch
+                            checked={rule.isActive}
+                            onCheckedChange={() => {
+                              void handleToggleActive(rule);
+                            }}
+                            data-testid={`rule-active-switch-${rule.id}`}
+                            aria-label={t('bankRules.toggleActiveAria').replace('{name}', rule.name)}
+                          />
+                          <span className="text-xs text-muted-foreground">
+                            {rule.isActive ? t('common.active') : t('common.inactive')}
+                          </span>
+                        </div>
                       </TableCell>
                       <TableCell className="text-center">
                         <Badge variant="secondary" className="font-mono">
@@ -1062,6 +1139,35 @@ export function BankRulesPage() {
                 placeholder={t('journal.selectAccount')}
               />
             </div>
+
+            {/* Destination accounts: the single account above stays the fast
+                path; either side of the debit/credit pair, when given, becomes
+                the destination the movement's direction reads. */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-2">
+                <Label>{t('bankRules.debitAccount')}</Label>
+                <AccountSelector
+                  accounts={accounts}
+                  value={form.debitGlAccountId}
+                  onChange={(id) => setForm((f) => ({ ...f, debitGlAccountId: id }))}
+                  placeholder={t('bankRules.debitAccount')}
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>{t('bankRules.creditAccount')}</Label>
+                <AccountSelector
+                  accounts={accounts}
+                  value={form.creditGlAccountId}
+                  onChange={(id) => setForm((f) => ({ ...f, creditGlAccountId: id }))}
+                  placeholder={t('bankRules.creditAccount')}
+                />
+              </div>
+            </div>
+            {bifurcatedPairIncomplete && (
+              <p role="alert" className="text-xs text-destructive">
+                {t('bankRules.errors.bifurcatedAccountsIncomplete')}
+              </p>
+            )}
 
             {/* Priority */}
             <div className="grid grid-cols-2 gap-3">
@@ -1516,33 +1622,35 @@ export function BankRulesPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>{t('accounts.activate')}</AlertDialogTitle>
             <AlertDialogDescription>
-              <span className="font-medium text-foreground">{form.name}</span>
+              <span className="font-medium text-foreground">{activationSubject.name}</span>
               <span>
                 {' — '}
-                {getConditionPreview(form, t)}
+                {activationSubject.condition}
               </span>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="space-y-2 text-sm">
             <div className="flex items-center gap-2">
               <span className="text-muted-foreground">{t('bankRules.assignToAccount')}:</span>
-              {confirmAccount ? (
+              {activationSubject.account ? (
                 <>
-                  <span className="font-mono text-xs text-primary-text">{confirmAccount.code}</span>
-                  <span>{confirmAccount.name}</span>
+                  <span className="font-mono text-xs text-primary-text">
+                    {activationSubject.account.code}
+                  </span>
+                  <span>{activationSubject.account.name}</span>
                 </>
               ) : (
                 <span className="text-xs text-muted-foreground italic">—</span>
               )}
             </div>
-            {conditionPreview !== null && conditionPreview.matchCount > 0 && (
+            {activationSubject.matchCount !== null && activationSubject.matchCount > 0 && (
               <p
                 data-testid="activate-rule-confirm-matches"
                 className="text-sm font-medium"
               >
                 {t('bankRules.activateConfirmMatches')}{' '}
                 <span data-testid="activate-rule-confirm-matches-count">
-                  {conditionPreview.matchCount}
+                  {activationSubject.matchCount}
                 </span>
               </p>
             )}

@@ -631,6 +631,12 @@ const es = {
       amountValueMustBeNumber: 'El valor de la condición de monto debe ser un número.',
       bifurcatedAccountsIncomplete:
         'Indica la cuenta de débito y la de crédito que necesita la dirección de la regla, o limpia el par y usa la cuenta única.',
+      anyDirectionNeedsTwoAccounts:
+        'La dirección «Cualquiera» necesita una cuenta de débito y una de crédito. Elegí una dirección específica o indicá las dos cuentas.',
+      accountNormalBalanceMismatchDebit:
+        'La cuenta elegida tiene saldo normal de crédito y no sirve para movimientos de débito. Elegí una cuenta de naturaleza débito o cambiá la dirección a crédito.',
+      accountNormalBalanceMismatchCredit:
+        'La cuenta elegida tiene saldo normal de débito y no sirve para movimientos de crédito. Elegí una cuenta de naturaleza crédito o cambiá la dirección a débito.',
     },
   },
   reconciliation: {

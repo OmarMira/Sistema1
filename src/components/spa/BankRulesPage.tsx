@@ -540,6 +540,27 @@ export function BankRulesPage() {
     ? bifurcatedAccountsComplete(form)
     : Boolean(form.glAccountId);
 
+  // Mirror of the server's direction-profile guard for the single-account path:
+  // an "any" rule needs both a debit and a credit account, and a one-way rule
+  // can only use an account whose normal balance matches. Judged only from the
+  // account metadata already loaded; what the form cannot see stays with the
+  // server, which remains the authority.
+  const singleAccount =
+    !bifurcatedProvided && form.glAccountId
+      ? accounts.find((a) => a.id === form.glAccountId) ?? null
+      : null;
+
+  let accountDirectionIssue: string | null = null;
+  if (singleAccount) {
+    if (form.transactionDirection === 'any') {
+      accountDirectionIssue = t('bankRules.errors.anyDirectionNeedsTwoAccounts');
+    } else if (form.transactionDirection === 'debit' && singleAccount.normalBalance === 'credit') {
+      accountDirectionIssue = t('bankRules.errors.accountNormalBalanceMismatchDebit');
+    } else if (form.transactionDirection === 'credit' && singleAccount.normalBalance === 'debit') {
+      accountDirectionIssue = t('bankRules.errors.accountNormalBalanceMismatchCredit');
+    }
+  }
+
   const amountValueInvalid =
     isAmountConditionType(form.conditionType) && !isNumericAmount(form.conditionValue);
 
@@ -1219,6 +1240,11 @@ export function BankRulesPage() {
                 {t('bankRules.errors.bifurcatedAccountsIncomplete')}
               </p>
             )}
+            {accountDirectionIssue && (
+              <p role="alert" className="text-xs text-destructive">
+                {accountDirectionIssue}
+              </p>
+            )}
 
             {/* Priority */}
             <div className="grid grid-cols-2 gap-3">
@@ -1309,7 +1335,13 @@ export function BankRulesPage() {
             </Button>
             <Button
               onClick={handleSave}
-              disabled={saving || !form.name.trim() || !hasDestinationAccount || amountValueInvalid}
+              disabled={
+                saving ||
+                !form.name.trim() ||
+                !hasDestinationAccount ||
+                amountValueInvalid ||
+                Boolean(accountDirectionIssue)
+              }
               className="gap-2"
             >
               {saving && <Loader2 className="size-4 animate-spin" />}

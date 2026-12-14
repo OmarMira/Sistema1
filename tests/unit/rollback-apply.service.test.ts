@@ -51,8 +51,8 @@ function makeRecord(overrides: Record<string, any> = {}) {
     state: 'applied',
     appliedAt: new Date('2025-06-15'),
     transactions: [
-      { id: 'tx-1', date: new Date('2025-06-15') },
-      { id: 'tx-2', date: new Date('2025-06-16') },
+      { id: 'tx-1', date: new Date('2025-06-15'), isReconciled: false },
+      { id: 'tx-2', date: new Date('2025-06-16'), isReconciled: false },
     ],
     journalEntries: [
       {
@@ -138,6 +138,54 @@ describe('4.2 — Idempotent double invoke on reverted record', () => {
 
     expect(result).toEqual({ status: 'already-reverted' });
     expect(mockTx.ruleApplyRecord.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('4.4 — A reconciled transaction blocks the whole revert', () => {
+  it('rejects the revert and writes nothing when any transaction is reconciled', async () => {
+    mockTx.ruleApplyRecord.findUnique.mockResolvedValue(
+      makeRecord({
+        transactions: [
+          { id: 'tx-1', date: new Date('2025-06-15'), isReconciled: false },
+          { id: 'tx-2', date: new Date('2025-06-16'), isReconciled: true },
+        ],
+      }),
+    );
+    mockTx.bankTransaction.updateMany.mockResolvedValue({ count: 2 });
+    mockTx.ruleApplyRecord.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(
+      revertApplyRecord('comp-1', 'rec-1', 'user-1'),
+    ).rejects.toThrow(
+      'Cannot revert: 1 transaction(s) are already reconciled (tx-2). Unreconcile them before reverting.',
+    );
+
+    // Nothing is written: the revert is all-or-nothing, like every other guard.
+    expect(mockTx.journalEntry.update).not.toHaveBeenCalled();
+    expect(JournalEntryService.recalculateBalance).not.toHaveBeenCalled();
+    expect(mockTx.bankTransaction.updateMany).not.toHaveBeenCalled();
+    expect(mockTx.ruleApplyRecord.updateMany).not.toHaveBeenCalled();
+    expect(createAuditLogWithRetry).not.toHaveBeenCalled();
+  });
+
+  it('reports the blocking transactions as a 409 conflict', async () => {
+    mockTx.ruleApplyRecord.findUnique.mockResolvedValue(
+      makeRecord({
+        transactions: [
+          { id: 'tx-1', date: new Date('2025-06-15'), isReconciled: true },
+          { id: 'tx-2', date: new Date('2025-06-16'), isReconciled: true },
+        ],
+      }),
+    );
+
+    const error = await revertApplyRecord('comp-1', 'rec-1', 'user-1').catch(
+      (e: any) => e,
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.statusCode).toBe(409);
+    expect(error.message).toContain('(tx-1, tx-2)');
+    expect(error.message).toContain('2 transaction(s)');
   });
 });
 
@@ -240,6 +288,32 @@ describe('4.3 — Post-revert re-eligibility and full revert path', () => {
 
     expect(mockTx.journalEntry.update).not.toHaveBeenCalled();
     expect(JournalEntryService.recalculateBalance).not.toHaveBeenCalled();
+  });
+
+  it('reverts an unreconciled batch exactly as before', async () => {
+    mockTx.ruleApplyRecord.findUnique.mockResolvedValue(
+      makeRecord({
+        transactions: [
+          { id: 'tx-1', date: new Date('2025-06-15'), isReconciled: false },
+          { id: 'tx-2', date: new Date('2025-06-16'), isReconciled: false },
+        ],
+      }),
+    );
+    mockTx.bankTransaction.updateMany.mockResolvedValue({ count: 2 });
+    mockTx.ruleApplyRecord.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await revertApplyRecord('comp-1', 'rec-1', 'user-1');
+
+    expect(result).toEqual({ status: 'reverted' });
+    expect(mockTx.journalEntry.update).toHaveBeenCalledWith({
+      where: { id: 'je-1' },
+      data: { status: 'void' },
+    });
+    expect(mockTx.bankTransaction.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockTx.ruleApplyRecord.updateMany).toHaveBeenCalledWith({
+      where: { id: 'rec-1', state: 'applied' },
+      data: { state: 'reverted' },
+    });
   });
 
   it('handles record with no transactions and no journals', async () => {

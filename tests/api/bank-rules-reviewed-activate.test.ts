@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
   findMany: vi.fn(), update: vi.fn(), audit: vi.fn(),
   create: vi.fn(), createMany: vi.fn(), upsert: vi.fn(),
   updateMany: vi.fn(), del: vi.fn(), delMany: vi.fn(),
+  txFindMany: vi.fn(), fiscalPeriodFindFirst: vi.fn(),
 }));
 vi.mock('@/lib/api-handler', () => ({ apiHandler: (handler: unknown) => handler }));
 vi.mock('@/lib/context-storage', () => ({ requireCompanyContext: m.context }));
@@ -31,7 +32,8 @@ vi.mock('@/lib/db', () => ({ db: {
     updateMany: m.updateMany, delete: m.del, deleteMany: m.delMany },
   glAccount: { findFirst: vi.fn(async () => glAccountFixture), findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
   bankStatement: { findMany: vi.fn(async () => []) },
-  bankTransaction: { findMany: vi.fn(async () => []) },
+  bankTransaction: { findMany: m.txFindMany },
+  fiscalPeriod: { findFirst: m.fiscalPeriodFindFirst },
   $transaction: vi.fn(async (work: any) => work({
     $queryRaw: vi.fn(async () => []),
     bankRule: { findFirst: m.find, update: m.update },
@@ -42,6 +44,7 @@ vi.mock('@/lib/db', () => ({ db: {
 import { POST as activate } from '@/app/api/bank-rules/[id]/activate/route';
 import { POST as applyPreview } from '@/app/api/bank-rules/[id]/apply-preview/route';
 import { POST as apply } from '@/app/api/bank-rules/[id]/apply/route';
+import { executeSingleRuleClassificationApply } from '@/lib/services/single-rule-apply.service';
 const date = new Date('2026-01-01');
 const scopedDraft = {
   id: 'r1', companyId: 'c1', name: 'Reviewed payment', isActive: false, priority: 10,
@@ -62,6 +65,9 @@ beforeEach(() => {
   m.findMany.mockResolvedValue([]);
   m.update.mockImplementation(async ({ data }: any) => ({ ...scopedDraft, ...data }));
   m.audit.mockResolvedValue(undefined);
+  // Same default the previous inline mocks had: no movements, no fiscal period.
+  m.txFindMany.mockResolvedValue([]);
+  m.fiscalPeriodFindFirst.mockResolvedValue(null);
 });
 describe('reviewed candidate activation', () => {
   it('rejects non-company-admin', async () => {
@@ -86,6 +92,56 @@ describe('reviewed candidate activation', () => {
     const body = await res.json();
     expect(body.totalCount).toBe(2);
     expect(body.totalAmount).toBe(150);
+  });
+});
+
+// ─── Fiscal period guard on "Aplicar al historial" ───
+// A reviewed apply MUST refuse a closed/locked fiscal period BEFORE writing,
+// with the SAME error shape the single-rule POST path and the apply-all engine
+// produce (ForbiddenError + details.code 'FISCAL_PERIOD_LOCKED').
+const applyReq = (body: unknown) =>
+  new NextRequest('http://localhost/api/bank-rules/r1/apply', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+const applyBody = { reviewedTxIds: ['t1', 't2'], period: '2026-01' };
+
+describe('reviewed apply refuses a closed fiscal period before writing', () => {
+  beforeEach(() => {
+    m.find.mockResolvedValue(activeRule);
+    m.txFindMany.mockResolvedValue([
+      { id: 't1', date: new Date('2026-01-05') },
+      { id: 't2', date: new Date('2026-01-20') },
+    ]);
+    m.fiscalPeriodFindFirst.mockResolvedValue(null);
+    vi.mocked(executeSingleRuleClassificationApply).mockResolvedValue({
+      actualMatched: 2,
+      acquiredIds: ['t1', 't2'],
+    });
+  });
+
+  it('a CLOSED (locked) period rejects the apply and writes NOTHING', async () => {
+    m.fiscalPeriodFindFirst.mockResolvedValue({ id: 'fp-2026', name: 'Ejercicio 2026', isLocked: true });
+
+    await expect(apply(applyReq(applyBody), { params })).rejects.toMatchObject({
+      statusCode: 403,
+      details: { code: 'FISCAL_PERIOD_LOCKED' },
+    });
+
+    // The period lock was consulted for this company's locked periods.
+    expect(m.fiscalPeriodFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ companyId: 'c1', isLocked: true }) }),
+    );
+    // No classification was written.
+    expect(vi.mocked(executeSingleRuleClassificationApply)).not.toHaveBeenCalled();
+  });
+
+  it('an OPEN period still applies exactly as today', async () => {
+    const res = await apply(applyReq(applyBody), { params });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ appliedCount: 2, status: 'APPLIED' });
+    expect(vi.mocked(executeSingleRuleClassificationApply)).toHaveBeenCalledTimes(1);
   });
 });
 

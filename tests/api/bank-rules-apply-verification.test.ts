@@ -38,6 +38,7 @@ const m = vi.hoisted(() => ({
   audit: vi.fn(),
   matchReviewedRuleCandidate: vi.fn(),
   executeSingleRuleClassificationApply: vi.fn(),
+  fiscalPeriodFindFirst: vi.fn(),
 }));
 
 vi.mock('@/lib/api-handler', () => ({ apiHandler: (handler: unknown) => handler }));
@@ -57,6 +58,7 @@ vi.mock('@/lib/db', () => ({
   db: {
     bankRule: { findFirst: m.find },
     bankTransaction: { findMany: m.findTx },
+    fiscalPeriod: { findFirst: m.fiscalPeriodFindFirst },
     $transaction: m.transaction,
   },
 }));
@@ -149,6 +151,10 @@ beforeEach(() => {
   });
   m.transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn('tx-executor'));
   m.audit.mockResolvedValue(undefined);
+  // The reviewed apply asserts the active fiscal period before writing (the
+  // same guard as the single-rule path). A null row means the locked-period
+  // lookup found nothing → the period is OPEN, so nothing is blocked here.
+  m.fiscalPeriodFindFirst.mockResolvedValue(null);
   currentSet = [janRow, janRow2];
   m.matchReviewedRuleCandidate.mockImplementation(
     async (

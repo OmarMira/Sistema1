@@ -14,6 +14,11 @@ const routeMocks = vi.hoisted(() => ({
   ruleCreate: vi.fn(),
   ruleUpdate: vi.fn(),
   bankFindFirst: vi.fn(),
+  // The POST and PUT responses report the rule's real auto-match count (S2), so
+  // they make the same three reads the draft preview makes.
+  bankStatementFindMany: vi.fn(),
+  bankTransactionFindMany: vi.fn(),
+  pendingApprovalFindMany: vi.fn(),
   queryRaw: vi.fn(),
   transaction: vi.fn(),
 }));
@@ -26,6 +31,15 @@ vi.mock('@/lib/db', () => ({
     },
     bankAccount: {
       findFirst: routeMocks.bankFindFirst,
+    },
+    bankStatement: {
+      findMany: routeMocks.bankStatementFindMany,
+    },
+    bankTransaction: {
+      findMany: routeMocks.bankTransactionFindMany,
+    },
+    pendingApproval: {
+      findMany: routeMocks.pendingApprovalFindMany,
     },
     bankRule: {
       findMany: routeMocks.ruleFindMany,
@@ -383,6 +397,11 @@ describe('validateDirectionProfile consumer consistency (POST & PUT /api/bank-ru
     routeMocks.audit.mockResolvedValue(undefined);
     routeMocks.ruleFindMany.mockResolvedValue([]);
     routeMocks.ruleFindFirst.mockResolvedValue(existingRule);
+    // No candidate movements in these fixtures: no movement answers to the rule
+    // under test, so its auto-match count is 0.
+    routeMocks.bankStatementFindMany.mockResolvedValue([]);
+    routeMocks.bankTransactionFindMany.mockResolvedValue([]);
+    routeMocks.pendingApprovalFindMany.mockResolvedValue([]);
     routeMocks.ruleCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
       ...existingRule,
       ...data,

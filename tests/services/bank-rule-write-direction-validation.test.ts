@@ -19,6 +19,11 @@ const mocks = vi.hoisted(() => ({
   entityContextUpsert: vi.fn(),
   companyKnowledgeFindMany: vi.fn(),
   bankFindFirst: vi.fn(),
+  // The PUT response reports the rule's real auto-match count (S2), so it makes
+  // the same three reads the draft preview makes.
+  bankStatementFindMany: vi.fn(),
+  bankTransactionFindMany: vi.fn(),
+  pendingApprovalFindMany: vi.fn(),
   queryRaw: vi.fn(),
   transaction: vi.fn(),
 }));
@@ -33,6 +38,15 @@ vi.mock('@/lib/db', () => {
     },
     bankAccount: {
       findFirst: mocks.bankFindFirst,
+    },
+    bankStatement: {
+      findMany: mocks.bankStatementFindMany,
+    },
+    bankTransaction: {
+      findMany: mocks.bankTransactionFindMany,
+    },
+    pendingApproval: {
+      findMany: mocks.pendingApprovalFindMany,
     },
     bankRule: {
       findFirst: mocks.ruleFindFirst,
@@ -204,6 +218,12 @@ beforeEach(() => {
     ...data,
     _count: { transactions: 0 },
   }));
+  // No candidate movements in these fixtures: the direction suites never put a
+  // movement in front of the rule, so its auto-match count is 0.
+  mocks.bankStatementFindMany.mockResolvedValue([]);
+  mocks.bankTransactionFindMany.mockResolvedValue([]);
+  mocks.pendingApprovalFindMany.mockResolvedValue([]);
+
   mocks.entityContextUpsert.mockResolvedValue({ id: 'ctx-1' });
   mocks.transaction.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) => work(db));
 });

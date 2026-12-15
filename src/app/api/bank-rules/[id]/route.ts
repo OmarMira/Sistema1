@@ -15,6 +15,7 @@ import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope';
 import { wildcardExclusionError } from '@/lib/rule-engine/wildcard';
 import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
 import { executeSingleRuleClassificationApply, excludePendingHumanDecisions } from '@/lib/services/single-rule-apply.service';
+import { withAutoMatchCounts } from '@/lib/services/rule-draft-preview';
 
 import {
   transactionMatchesRule,
@@ -55,12 +56,8 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
     return NextResponse.json({ error: 'Rule not found' }, { status: 404 });
   }
 
-  return NextResponse.json({
-    ...rule,
-    createdAt: rule.createdAt.toISOString(),
-    updatedAt: rule.updatedAt.toISOString(),
-    _matchCount: rule._count.transactions,
-  });
+  const [withCounts] = await withAutoMatchCounts(companyId, [rule]);
+  return NextResponse.json(withCounts);
 });
 
 // ─── PUT /api/bank-rules/[id] ──────────────────────────────────────
@@ -450,12 +447,8 @@ export const PUT = apiHandler(async (request: NextRequest, context: RouteContext
     },
   });
 
-  return NextResponse.json({
-    ...rule,
-    createdAt: rule.createdAt.toISOString(),
-    updatedAt: rule.updatedAt.toISOString(),
-    _matchCount: rule._count.transactions,
-  });
+  const [withCounts] = await withAutoMatchCounts(companyId, [rule]);
+  return NextResponse.json(withCounts);
 });
 
 // ─── DELETE /api/bank-rules/[id] ───────────────────────────────────

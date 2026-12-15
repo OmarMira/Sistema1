@@ -181,36 +181,50 @@ async function main() {
     const port = inspect();
     console.log(`PORTABLE_RECOVERY_PG_CONTAINER ${name} loopback-port=${port}`);
 
+    // Loopback TCP only: the socket-based check was also satisfied by the
+    // temporary server the image starts during initdb, which it then stops and
+    // replaces with the real one (the race that made psql hit a missing socket).
     let ready = false;
     for (let attempt = 0; attempt < 90; attempt += 1) {
       const check = run('docker', ['--host', host, 'exec', containerId,
-        'pg_isready', '-U', user, '-d', 'postgres']);
+        'pg_isready', '-h', '127.0.0.1', '-p', '5432', '-U', user, '-d', 'postgres']);
       if (check.code === 0) { ready = true; break; }
       await delay(500);
     }
     if (!ready) throw new Error('Disposable PostgreSQL container did not become ready');
 
-    const psql = (statement, database = 'postgres', flags = []) => {
+    // Retry bound for a transient connection-level failure only: 5 attempts,
+    // 500 ms apart, and only when psql could not reach a server at all (socket
+    // missing / connection refused). A SQL error is never retried.
+    const PSQL_CONNECT_ATTEMPTS = 5;
+    const PSQL_CONNECT_RETRY_MS = 500;
+    const isTransientConnectFailure = (stderr) => /No such file or directory|Connection refused/i.test(stderr);
+
+    const psql = async (statement, database = 'postgres', flags = []) => {
       inspect();
-      const result = run('docker', ['--host', host, 'exec', '-i', containerId, 'psql', ...flags, '-v', 'ON_ERROR_STOP=1',
-        '-U', user, '-d', database], { input: statement, timeout: 180_000 });
-      if (result.code !== 0) {
+      for (let attempt = 1; ; attempt += 1) {
+        const result = run('docker', ['--host', host, 'exec', '-i', containerId, 'psql', ...flags, '-v', 'ON_ERROR_STOP=1',
+          '-U', user, '-d', database], { input: statement, timeout: 180_000 });
+        if (result.code === 0) return result.stdout;
+        if (attempt < PSQL_CONNECT_ATTEMPTS && isTransientConnectFailure(result.stderr)) {
+          await delay(PSQL_CONNECT_RETRY_MS);
+          continue;
+        }
         throw new Error(`psql failed on ${database}: ${result.stderr.split('\n').filter(Boolean).slice(-3).join(' | ')}`);
       }
-      return result.stdout;
     };
 
-    psql(`CREATE DATABASE ${DATABASE} OWNER ${user}`);
-    psql(`GRANT ALL ON SCHEMA public TO ${user}`, DATABASE);
+    await psql(`CREATE DATABASE ${DATABASE} OWNER ${user}`);
+    await psql(`GRANT ALL ON SCHEMA public TO ${user}`, DATABASE);
 
     const applied = migrations();
     if (applied.length === 0) throw new Error('No migrations found: refusing to build an unfaithful fixture');
     for (const migration of applied) {
-      psql(`-- ${migration.dir}\n${migration.sql}\n`, DATABASE);
+      await psql(`-- ${migration.dir}\n${migration.sql}\n`, DATABASE);
     }
-    const tables = psql(
+    const tables = (await psql(
       `SELECT count(*) FROM pg_tables WHERE schemaname = 'public'`, DATABASE, ['-t', '-A'],
-    ).trim();
+    )).trim();
     if (!/^\d+$/.test(tables) || Number(tables) < 20) {
       throw new Error(`Unexpected migrated table count (${tables}): the fixture is not the installed schema`);
     }

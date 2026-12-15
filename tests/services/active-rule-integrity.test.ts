@@ -13,6 +13,11 @@ const mocks = vi.hoisted(() => ({
   ruleCreate: vi.fn(),
   ruleUpdate: vi.fn(),
   bankFindFirst: vi.fn(),
+  // The PUT and POST responses report the rule's real auto-match count (S2), so
+  // they make the same three reads the draft preview makes.
+  bankStatementFindMany: vi.fn(),
+  bankTransactionFindMany: vi.fn(),
+  pendingApprovalFindMany: vi.fn(),
   queryRaw: vi.fn(),
   transaction: vi.fn(),
   matchCandidate: vi.fn(),
@@ -26,6 +31,15 @@ vi.mock('@/lib/db', () => {
     },
     bankAccount: {
       findFirst: mocks.bankFindFirst,
+    },
+    bankStatement: {
+      findMany: mocks.bankStatementFindMany,
+    },
+    bankTransaction: {
+      findMany: mocks.bankTransactionFindMany,
+    },
+    pendingApproval: {
+      findMany: mocks.pendingApprovalFindMany,
     },
     bankRule: {
       findFirst: mocks.ruleFindFirst,
@@ -210,6 +224,11 @@ beforeEach(() => {
     _count: { transactions: 0 },
   }));
   mocks.transaction.mockImplementation(async (work: (tx: unknown) => Promise<unknown>) => work(db));
+  // No candidate movements in these fixtures: the integrity suites never put a
+  // movement in front of the rule, so its auto-match count is 0.
+  mocks.bankStatementFindMany.mockResolvedValue([]);
+  mocks.bankTransactionFindMany.mockResolvedValue([]);
+  mocks.pendingApprovalFindMany.mockResolvedValue([]);
 });
 
 const postRule = (body: Record<string, unknown>) =>

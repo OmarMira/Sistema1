@@ -68,6 +68,10 @@ beforeEach(() => {
   m.context.mockReturnValue({ companyId: 'c1', userId: 'u1' });
   m.bank.mockImplementation(async () => { m.events.push('bank-read'); return { id: 'Bank-A', companyId: 'c1', isActive: true }; });
   m.rules.mockResolvedValue([]); m.find.mockResolvedValue(row); m.update.mockResolvedValue(row);
+  // The POST and PUT responses report the rule's real auto-match count (S2), so
+  // they make the same three reads the draft preview makes. No candidate
+  // movements in these fixtures unless a describe below supplies them.
+  m.statements.mockResolvedValue([]); m.movements.mockResolvedValue([]); m.pending.mockResolvedValue([]);
   m.create.mockImplementation(async ({ data }) => { m.events.push('create'); m.rows.push(data); return { ...row, ...data }; });
   m.query.mockImplementation(async (strings: TemplateStringsArray) => {
     m.events.push(strings.join('').includes('"Company"') ? 'lock-company' : 'lock-bank'); return [];

@@ -290,6 +290,14 @@ function setupFetch(
 }
 
 // ─── Helper ──────────────────────────────────────────────────────────
+// Verbose evidence (confirmed memory, provisional interpretation, per-group interpretations)
+// lives behind one closed "Ver detalles" disclosure per card; open it where a test inspects it.
+async function openReviewDetails() {
+  const toggle = await screen.findByTestId('review-details-toggle');
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+  return toggle;
+}
+
 async function selectRole(user: ReturnType<typeof userEvent.setup>, entityIdx: number, role: string) {
   const manualBtns = screen.getAllByTestId('manual-select-btn');
   await user.click(manualBtns[entityIdx]);
@@ -2051,6 +2059,7 @@ describe('EntityOnboardingModal', () => {
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
 
+      await openReviewDetails();
       const panels = await screen.findAllByTestId('group-behavior-meaning');
       expect(panels).toHaveLength(2);
 
@@ -2097,6 +2106,7 @@ describe('EntityOnboardingModal', () => {
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
 
+      await openReviewDetails();
       const panels = await screen.findAllByTestId('group-behavior-meaning');
       expect(panels).toHaveLength(1);
       expect(panels[0]).toHaveAttribute('data-group-id', loanGroupId);
@@ -2129,6 +2139,7 @@ describe('EntityOnboardingModal', () => {
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
 
+      await openReviewDetails();
       const panel = await screen.findByTestId('group-behavior-meaning');
       expect(panel).toHaveAttribute('data-status', 'MULTIPLE_CANDIDATES');
       expect(within(panel).getByText(/2040 — Auto Loan/)).toBeInTheDocument();
@@ -2160,6 +2171,7 @@ describe('EntityOnboardingModal', () => {
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
 
+      await openReviewDetails();
       const panel = await screen.findByTestId('group-behavior-meaning');
       expect(panel).toHaveAttribute('data-status', 'FOUND_TENTATIVE');
       expect(within(panel).getByText(/Provisional knowledge for this group/i)).toBeInTheDocument();
@@ -2191,6 +2203,7 @@ describe('EntityOnboardingModal', () => {
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
 
+      await openReviewDetails();
       const panel = await screen.findByTestId('group-behavior-meaning');
       expect(panel).toHaveAttribute('data-status', 'CONFLICT');
       expect(within(panel).getByText(/Knowledge conflict requiring review/i)).toBeInTheDocument();
@@ -2262,7 +2275,7 @@ describe('EntityOnboardingModal', () => {
       );
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
-      await screen.findByTestId('group-behavior-meaning');
+      await openReviewDetails();
       expect(mockFetch.mock.calls.filter(([, req]) => req?.method === 'POST')).toHaveLength(0);
 
       await selectRole(user, 0, 'PROVEEDOR');
@@ -2309,6 +2322,7 @@ describe('EntityOnboardingModal', () => {
         'behaviorMemoryScopeBankAccount',
         'behaviorMemoryCriteria',
         'behaviorMemoryEvidence',
+        'reviewDetails',
       ] as const;
       for (const key of keys) {
         expect(typeof (es.learning as Record<string, unknown>)[key]).toBe('string');
@@ -2339,6 +2353,7 @@ describe('EntityOnboardingModal', () => {
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="comp_1" />);
 
+      await openReviewDetails();
       const panels = await screen.findAllByTestId('group-behavior-meaning');
       expect(panels).toHaveLength(3);
       expect(screen.getByText(/Significado confirmado para este grupo/i)).toBeInTheDocument();
@@ -2664,6 +2679,7 @@ describe('EntityOnboardingModal', () => {
       fireEvent.click(screen.getAllByTestId('movement-group')[0]);
       expect(screen.getByTestId('selected-movement-evidence')).toHaveTextContent('tx_loan_1');
       fireEvent.click(screen.getByTestId('flip-to-front-btn'));
+      await openReviewDetails();
       expect(screen.getByTestId('group-behavior-meaning')).toBeInTheDocument();
 
       mockFetch.mockClear();
@@ -2825,6 +2841,7 @@ describe('EntityOnboardingModal', () => {
       mockFetch.mockClear();
       fireEvent.click(screen.getByTestId('pre-classify-btn'));
 
+      await openReviewDetails();
       const items = await screen.findAllByTestId('group-interpretation-item');
       expect(items).toHaveLength(2);
 
@@ -2904,6 +2921,7 @@ describe('EntityOnboardingModal', () => {
       const alert = await screen.findByRole('alert');
       expect(alert).toHaveTextContent('liquid/lfm-3-1.7b:free');
 
+      await openReviewDetails();
       const panel = screen.getByTestId('group-interpretations');
       expect(panel).toHaveTextContent('Observaciones deterministas por grupo (IA no disponible)');
       const items = screen.getAllByTestId('group-interpretation-item');
@@ -3040,8 +3058,15 @@ describe('EntityOnboardingModal', () => {
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
 
-      // 1) Initial collapsed view (before AI or clicks)
-      const summary = await screen.findByTestId('movement-patterns-summary');
+      // 1) Compact view: verbose evidence sits behind one closed "Ver detalles" disclosure
+      const detailsToggle = await screen.findByTestId('review-details-toggle');
+      expect(detailsToggle).toHaveTextContent('Ver detalles');
+      expect(detailsToggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('movement-patterns-summary')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Qué parece representar/)).not.toBeInTheDocument();
+
+      fireEvent.click(detailsToggle);
+      const summary = screen.getByTestId('movement-patterns-summary');
       expect(summary).toHaveTextContent('Resumen de patrones sugeridos');
       expect(summary).toHaveTextContent('Qué parece representar:');
       expect(summary).toHaveTextContent('Por qué:');
@@ -3147,15 +3172,19 @@ describe('EntityOnboardingModal', () => {
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
 
-      await screen.findByTestId('movement-patterns-summary');
+      await screen.findByTestId('review-details-toggle');
+      expect(screen.queryByTestId('movement-patterns-summary')).not.toBeInTheDocument();
       fireEvent.click(screen.getByTestId('pre-classify-btn'));
 
       expect(await screen.findByRole('alert')).toHaveTextContent('liquid/lfm-3-1.7b:free');
-      // Summary preserved, repeated per-group cards stay hidden until expanded
-      expect(screen.getByTestId('movement-patterns-summary')).toBeInTheDocument();
+      // Verbose evidence stays collapsed; repeated per-group cards stay hidden behind the disclosure
+      expect(screen.queryByTestId('movement-patterns-summary')).not.toBeInTheDocument();
       expect(screen.queryByTestId('group-interpretations')).not.toBeInTheDocument();
       expect(screen.getByTestId('manual-select-btn')).toBeEnabled();
       expect(screen.getByTestId('flip-to-back-btn')).toHaveTextContent('Ver operaciones');
+
+      fireEvent.click(screen.getByTestId('review-details-toggle'));
+      expect(screen.getByTestId('movement-patterns-summary')).toBeInTheDocument();
     });
 
     it('leaves the current view unchanged when there are no suggested patterns', async () => {
@@ -3392,7 +3421,8 @@ describe('EntityOnboardingModal', () => {
       );
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
-      await screen.findByTestId('movement-patterns-summary');
+      await screen.findByTestId('review-details-toggle');
+      expect(screen.queryByTestId('movement-patterns-summary')).not.toBeInTheDocument();
       fireEvent.click(screen.getByTestId('pre-classify-btn'));
 
       await waitFor(() => {
@@ -3475,8 +3505,11 @@ describe('EntityOnboardingModal', () => {
       );
 
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
-      await screen.findByTestId('movement-patterns-summary');
+      await screen.findByTestId('review-details-toggle');
       fireEvent.click(screen.getByTestId('pre-classify-btn'));
+      await screen.findByTestId('accept-suggestion-btn');
+      expect(screen.queryByTestId('movement-pattern-item')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('review-details-toggle'));
 
       await waitFor(() => {
         const patternCard = screen.getByTestId('movement-pattern-item');
@@ -4521,6 +4554,7 @@ describe('EntityOnboardingModal', () => {
       unmount();
       render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
       await screen.findByText('TARJETA MULTI SINTETICA');
+      await openReviewDetails();
       expect(screen.getByTestId('group-behavior-meaning')).toHaveTextContent('Pago de tarjeta');
       expect(screen.getByTestId('group-behavior-meaning')).toHaveTextContent('2020-01 — Tarjeta Corporativa Principal');
       expect(screen.getByTestId('group-behavior-pending')).toHaveTextContent('COMISION ANUAL SINTETICA');
@@ -5372,6 +5406,346 @@ describe('EntityOnboardingModal', () => {
         expect(screen.getByTestId('group-intent-select')).toHaveValue('OPERATING_EXPENSE');
         expect(screen.getByTestId('prepare-rule-offer')).toBeInTheDocument();
         expect(confirmMeaningCalls()).toHaveLength(1);
+      });
+    });
+  });
+
+  describe('Compact suggestion by default in the review modal (S1, S2)', () => {
+    const accountsFixture = [
+      { id: 'gl_loan', code: '2040', name: 'Auto Loan', isActive: true },
+      { id: 'gl_ins', code: '6050', name: 'Insurance Expense', isActive: true },
+    ];
+    const confirmedGroupId = 'grp_loan';
+    const conflictGroupId = 'grp_conflict';
+    const pendingGroupId = 'grp_pending';
+
+    const makeGroup = (id: string, description: string) => ({
+      id,
+      bankAccountId: 'ba_main',
+      direction: 'debit' as const,
+      description,
+      concept: null,
+      occurrences: 2,
+      amountCents: -90000,
+      complete: true,
+      members: [
+        { transactionId: `${id}-1`, description, date: '2025-04-10', amountCents: -45000 },
+        { transactionId: `${id}-2`, description, date: '2025-04-17', amountCents: -45000 },
+      ],
+    });
+
+    const groups = [
+      makeGroup(confirmedGroupId, 'PAYMENT TO TOYOTA LOAN'),
+      makeGroup(conflictGroupId, 'PAYMENT TO TOYOTA INSURANCE'),
+      makeGroup(pendingGroupId, 'PAYMENT TO TOYOTA PARTS'),
+    ];
+
+    const confirmedMeaning = {
+      itemId: 'mem_loan',
+      behaviorId: 'bhv_loan',
+      intent: 'LOAN_PAYMENT',
+      direction: 'debit' as const,
+      scope: { level: 'bank_account' as const, bankAccountId: 'ba_main' },
+      criteria: [{ field: 'description', operator: 'contains', value: 'LOAN' }],
+      glAccountId: 'gl_loan',
+      evidence: { transactionIds: ['tx_prev_loan'], observedDescriptions: ['PAYMENT TO TOYOTA LOAN MAR'] },
+      confidence: 'certain',
+    };
+
+    const movementPatterns = {
+      patterns: [
+        {
+          patternId: 'pattern:compact-1',
+          groupIds: [confirmedGroupId, conflictGroupId],
+          confirmsMeaning: false,
+          propagatesConfirmedKnowledge: false,
+          confirmedGroupIds: [],
+          unconfirmedGroupIds: [confirmedGroupId, conflictGroupId],
+          evidence: {
+            sharedBoundary: { entityId: 'ent_toyota', bankAccountId: 'ba_main', direction: 'debit', currency: 'USD' },
+            structuralTemplate: 'PAYMENT TO TOYOTA <REF>',
+            strippedReferenceTokens: ['Conf# 1'],
+            totalOccurrences: 2,
+            cadence: 'monthly',
+            medianIntervalDays: 30,
+            dateRange: { first: '2025-01-10', last: '2025-02-10' },
+            amountRangeCents: { min: 45000, max: 45000, uniform: true, similar: true },
+            reasons: ['Matched verified boundary.'],
+          },
+        },
+      ],
+      unmatchedGroups: [
+        { groupId: pendingGroupId, reason: 'isolated_group', hasConfirmedMeaning: false, detail: 'Isolated.' },
+      ],
+    };
+
+    const baseCandidate = {
+      id: 'ent_toyota',
+      resolvedEntityId: 'ent_toyota',
+      identityStatus: 'KNOWN' as const,
+      canonicalName: 'Toyota Compact',
+      occurrences: 6,
+      directionProfile: { creditPct: 0, debitPct: 1 },
+      sampleDescriptions: groups.map((g) => g.description),
+      movementGroups: groups,
+      behaviorMeaningByGroupId: {
+        [confirmedGroupId]: { status: 'FOUND_CONFIRMED', meaning: confirmedMeaning },
+        [conflictGroupId]: { status: 'CONFLICT', conflictingItemIds: ['m1', 'm2'], reason: 'Conflicting records' },
+        [pendingGroupId]: { status: 'NOT_FOUND' },
+      },
+    };
+
+    const groupInterpretations = [
+      {
+        groupId: confirmedGroupId,
+        source: 'confirmed_knowledge',
+        whatItRepresents: 'Significado ya confirmado para este grupo.',
+        evidence: 'Se observan 2 movimientos salientes.',
+        uncertainty: 'No requiere volver a confirmar.',
+        confirmationQuestion: null,
+        suggestedAccountCode: null,
+        deterministicSummary: 'Se observan 2 movimientos salientes.',
+      },
+    ];
+
+    const suggestionResponse = {
+      suggestedRole: 'PROVEEDOR',
+      confidence: 0.92,
+      explanation: 'Matches supplier pattern',
+      groupInterpretations,
+    };
+
+    it('i18n: exposes the "Ver detalles" disclosure label in Spanish and English', () => {
+      expect((es.learning as Record<string, unknown>).reviewDetails).toBe('Ver detalles');
+      expect((en.learning as Record<string, unknown>).reviewDetails).toBe('View details');
+    });
+
+    it('S1: shows only the suggestion and actions, with one closed "Ver detalles" disclosure hiding memory and per-group interpretations', async () => {
+      vi.useRealTimers();
+      languageState.language = 'es';
+      const user = userEvent.setup();
+      setupFetch([baseCandidate], { accounts: accountsFixture, suggestRoleResponse: suggestionResponse });
+
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
+      await screen.findByText('Toyota Compact');
+
+      // Closed before any suggestion: verbose evidence stays out of the default view
+      const closedToggle = screen.getByTestId('review-details-toggle');
+      expect(closedToggle).toHaveTextContent('Ver detalles');
+      expect(closedToggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('candidate-behavior-memory')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('group-behavior-meaning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('group-behavior-pending')).not.toBeInTheDocument();
+
+      await user.click(screen.getByTestId('pre-classify-btn'));
+      await screen.findByTestId('accept-suggestion-btn');
+
+      // Suggestion itself (role + explanation + confidence) and existing actions remain visible
+      expect(screen.getByText(/Identificación sugerida: Proveedor/)).toBeInTheDocument();
+      expect(screen.getByText(/Confianza: 92%/)).toBeInTheDocument();
+      expect(screen.getByTestId('accept-suggestion-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('discard-suggestion-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('edit-role-btn')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Obtener nueva sugerencia/i })).toBeInTheDocument();
+
+      // Confirmed memory (scope, matching criteria, previous evidence) stays collapsed
+      expect(screen.queryByTestId('candidate-behavior-memory')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('group-behavior-meaning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('group-behavior-pending')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Criterios coincidentes/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Evidencia previa/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Toda la empresa|Cuenta bancaria específica/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/PAYMENT TO TOYOTA LOAN MAR/)).not.toBeInTheDocument();
+
+      // Per-group interpretations stay collapsed too, behind the same single disclosure
+      expect(screen.queryByTestId('group-interpretations')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('group-interpretation-item')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Significado ya confirmado para este grupo\./)).not.toBeInTheDocument();
+
+      const toggles = screen.getAllByTestId('review-details-toggle');
+      expect(toggles).toHaveLength(1);
+      expect(toggles[0]).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('review-details-content')).not.toBeInTheDocument();
+    });
+
+    it('S1: one "Ver detalles" disclosure reveals every verbose block and collapses them again', async () => {
+      vi.useRealTimers();
+      languageState.language = 'es';
+      const user = userEvent.setup();
+      setupFetch([baseCandidate], { accounts: accountsFixture, suggestRoleResponse: suggestionResponse });
+
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
+      await screen.findByText('Toyota Compact');
+      await user.click(screen.getByTestId('pre-classify-btn'));
+      await screen.findByTestId('accept-suggestion-btn');
+
+      const toggle = screen.getByTestId('review-details-toggle');
+      await user.click(toggle);
+
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      const details = screen.getByTestId('review-details-content');
+
+      // Confirmed behaviour memory: account, intent, scope, matching criteria, previous evidence
+      expect(screen.getByTestId('candidate-behavior-memory')).toBeInTheDocument();
+      const confirmedPanel = screen
+        .getAllByTestId('group-behavior-meaning')
+        .find((el) => el.getAttribute('data-group-id') === confirmedGroupId)!;
+      expect(confirmedPanel).toHaveAttribute('data-status', 'FOUND_CONFIRMED');
+      expect(within(confirmedPanel).getByText(/2040 — Auto Loan/)).toBeInTheDocument();
+      expect(within(confirmedPanel).getByText(/Cuenta bancaria específica/)).toBeInTheDocument();
+      expect(within(confirmedPanel).getByText(/description contains "LOAN"/)).toBeInTheDocument();
+      expect(within(confirmedPanel).getByText(/PAYMENT TO TOYOTA LOAN MAR/)).toBeInTheDocument();
+      expect(details).toContainElement(confirmedPanel);
+
+      // Per-group interpretations
+      const interpretations = screen.getByTestId('group-interpretations');
+      expect(details).toContainElement(interpretations);
+      const items = screen.getAllByTestId('group-interpretation-item');
+      expect(items).toHaveLength(1);
+      expect(items[0]).toHaveTextContent('Significado ya confirmado para este grupo.');
+
+      // Collapsing again hides every verbose block behind the disclosure
+      await user.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('review-details-content')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('candidate-behavior-memory')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('group-interpretations')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('group-behavior-meaning')).not.toBeInTheDocument();
+    });
+
+    it('S1: provisional pattern interpretation is collapsed by default and shown only inside "Ver detalles"', async () => {
+      vi.useRealTimers();
+      languageState.language = 'es';
+      const user = userEvent.setup();
+      setupFetch(
+        [{ ...baseCandidate, movementPatterns }],
+        { accounts: accountsFixture, suggestRoleResponse: suggestionResponse },
+      );
+
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
+      await screen.findByText('Toyota Compact');
+
+      // Provisional interpretation (what it seems to represent / why / what cannot be assured) is hidden
+      expect(screen.queryByTestId('movement-patterns-summary')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('movement-pattern-item')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Resumen de patrones sugeridos/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Qué parece representar/)).not.toBeInTheDocument();
+      const toggle = screen.getByTestId('review-details-toggle');
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      await user.click(screen.getByTestId('pre-classify-btn'));
+      await screen.findByTestId('accept-suggestion-btn');
+      expect(screen.queryByTestId('movement-patterns-summary')).not.toBeInTheDocument();
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+      await user.click(toggle);
+      const summary = screen.getByTestId('movement-patterns-summary');
+      expect(summary).toHaveTextContent('Resumen de patrones sugeridos');
+      expect(summary).toHaveTextContent('Qué parece representar:');
+      expect(summary).toHaveTextContent('Por qué:');
+      expect(screen.getByTestId('movement-patterns-unmatched')).toHaveTextContent('Movimientos separados (1):');
+    });
+
+    it('S1: conflict, multiple and pending group states keep working inside the disclosure', async () => {
+      vi.useRealTimers();
+      languageState.language = 'es';
+      const user = userEvent.setup();
+      const statesCandidate = {
+        ...baseCandidate,
+        behaviorMeaningByGroupId: {
+          [confirmedGroupId]: {
+            status: 'CONFLICT',
+            conflictingItemIds: ['m1', 'm2'],
+            reason: 'Conflicting records',
+          },
+          [conflictGroupId]: {
+            status: 'MULTIPLE_CANDIDATES',
+            candidates: [
+              confirmedMeaning,
+              {
+                ...confirmedMeaning,
+                itemId: 'mem_ins',
+                behaviorId: 'bhv_ins',
+                intent: 'OPERATING_EXPENSE',
+                glAccountId: 'gl_ins',
+                criteria: [{ field: 'description', operator: 'contains', value: 'INSURANCE' }],
+                evidence: { transactionIds: ['tx_prev_ins'], observedDescriptions: ['PAYMENT TO TOYOTA INSURANCE MAR'] },
+              },
+            ],
+          },
+          [pendingGroupId]: { status: 'NOT_FOUND' },
+        },
+      };
+      setupFetch([statesCandidate], { accounts: accountsFixture, suggestRoleResponse: suggestionResponse });
+
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
+      await screen.findByText('Toyota Compact');
+
+      expect(screen.queryByTestId('group-behavior-meaning')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('group-behavior-pending')).not.toBeInTheDocument();
+
+      await user.click(screen.getByTestId('review-details-toggle'));
+
+      const panels = screen.getAllByTestId('group-behavior-meaning');
+      expect(panels).toHaveLength(2);
+      const conflictPanel = panels.find((el) => el.getAttribute('data-group-id') === confirmedGroupId)!;
+      expect(conflictPanel).toHaveAttribute('data-status', 'CONFLICT');
+      expect(within(conflictPanel).getByText(/Conflicto de conocimiento que requiere revisión/i)).toBeInTheDocument();
+      expect(within(conflictPanel).queryByText(/2040 — Auto Loan/)).not.toBeInTheDocument();
+      expect(within(conflictPanel).queryByText(/6050 — Insurance Expense/)).not.toBeInTheDocument();
+
+      const multiplePanel = panels.find((el) => el.getAttribute('data-group-id') === conflictGroupId)!;
+      expect(multiplePanel).toHaveAttribute('data-status', 'MULTIPLE_CANDIDATES');
+      expect(within(multiplePanel).getByText(/2040 — Auto Loan/)).toBeInTheDocument();
+      expect(within(multiplePanel).getByText(/6050 — Insurance Expense/)).toBeInTheDocument();
+
+      const pendingPanel = screen.getByTestId('group-behavior-pending');
+      expect(pendingPanel).toHaveAttribute('data-group-id', pendingGroupId);
+    });
+
+    it('S2: confirm, discard and new suggestion keep working with the compact default', async () => {
+      vi.useRealTimers();
+      languageState.language = 'es';
+      const user = userEvent.setup();
+      setupFetch([{ ...debitCandidate, canonicalName: 'SIMPLE ENTITY' }]);
+
+      render(<EntityOnboardingModal isOpen onClose={vi.fn()} companyId="demo" />);
+      await screen.findByText('SIMPLE ENTITY');
+
+      await user.click(screen.getByTestId('pre-classify-btn'));
+      await screen.findByTestId('accept-suggestion-btn');
+      expect(screen.getByText('Matches supplier pattern')).toBeInTheDocument();
+
+      // Discard returns to the pending decision without writing
+      await user.click(screen.getByTestId('discard-suggestion-btn'));
+      expect(screen.getByTestId('pre-classify-btn')).toBeInTheDocument();
+      expect(screen.queryByTestId('accept-suggestion-btn')).not.toBeInTheDocument();
+      expect(
+        mockFetch.mock.calls.filter(([url]) =>
+          /classify-entity|confirm-meaning|company-knowledge\/confirm/.test(String(url)),
+        ),
+      ).toHaveLength(0);
+
+      // New suggestion requests the provider again and saves nothing
+      await user.click(screen.getByTestId('pre-classify-btn'));
+      await screen.findByTestId('accept-suggestion-btn');
+      expect(
+        mockFetch.mock.calls.filter(([url]) => String(url).includes('/api/learning/suggest-role')),
+      ).toHaveLength(2);
+      expect(
+        mockFetch.mock.calls.filter(([url]) =>
+          /classify-entity|confirm-meaning|company-knowledge\/confirm/.test(String(url)),
+        ),
+      ).toHaveLength(0);
+
+      // Confirm saves only after explicit acceptance
+      await user.click(screen.getByTestId('accept-suggestion-btn'));
+      await waitFor(() => {
+        const post = mockFetch.mock.calls.find(
+          ([url, req]) => String(url).includes('/api/learning/classify-entity') && req?.method === 'POST',
+        );
+        expect(post).toBeTruthy();
+        expect(JSON.parse(String(post![1]?.body))).toMatchObject({ role: 'PROVEEDOR' });
       });
     });
   });

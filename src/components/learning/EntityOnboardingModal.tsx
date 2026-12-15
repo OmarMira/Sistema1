@@ -711,20 +711,24 @@ function renderSingleBehaviorDetails(
   );
 }
 
+function hasVisibleBehaviorMemory(candidate: EntityCandidate): boolean {
+  const groups = candidate.movementGroups;
+  const byGroupId = candidate.behaviorMeaningByGroupId;
+  if (!groups || groups.length === 0 || !byGroupId) return false;
+  return groups.some((group) => {
+    const res = byGroupId[group.id];
+    return Boolean(res && res.status !== 'NOT_FOUND');
+  });
+}
+
 function renderCandidateBehaviorMemory(
   candidate: EntityCandidate,
   glAccounts: Array<{ id: string; code: string; name: string }>,
   t: (key: string, params?: Record<string, string | number>) => string,
 ) {
-  const groups = candidate.movementGroups;
-  const byGroupId = candidate.behaviorMeaningByGroupId;
-  if (!groups || groups.length === 0 || !byGroupId) return null;
-
-  const hasVisibleResolution = groups.some((group) => {
-    const res = byGroupId[group.id];
-    return res && res.status !== 'NOT_FOUND';
-  });
-  if (!hasVisibleResolution) return null;
+  if (!hasVisibleBehaviorMemory(candidate)) return null;
+  const groups = candidate.movementGroups ?? [];
+  const byGroupId = candidate.behaviorMeaningByGroupId ?? {};
 
   return (
     <div className="space-y-2" data-testid="candidate-behavior-memory">
@@ -1017,6 +1021,8 @@ function CompanyOnboarding({
   const [freeRuleMode, setFreeRuleMode] = useState(false);
   const [rememberingKeys, setRememberingKeys] = useState<Record<string, boolean>>({});
   const [rememberedKeys, setRememberedKeys] = useState<Record<string, boolean>>({});
+  // Per-entity verbose evidence disclosure: closed by default so the card shows only the suggestion.
+  const [reviewDetailsOpen, setReviewDetailsOpen] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!isOpen) setFreeRuleMode(false);
@@ -1107,6 +1113,7 @@ function CompanyOnboarding({
       setIntentValues({});
       setManualCodes({});
       setRuleDirections({});
+      setReviewDetailsOpen({});
       setGlAccounts([]);
       setAccountCreationFlags({});
       setSaveOutcomes({});
@@ -2065,6 +2072,30 @@ function CompanyOnboarding({
         ? 'Operaciones de la entidad'
         : 'Entity operations';
 
+  // Verbose evidence (provisional interpretation, confirmed memory, per-group interpretations)
+  // collapses behind one closed disclosure per card; the default view keeps only the suggestion.
+  const frontPatternsSummary =
+    candidate && hasSuggestedPatterns && candidate.movementPatterns && !inConceptStep
+      ? candidate.movementPatterns
+      : null;
+  const frontGroupInterpretations =
+    candidate && !hasSuggestedPatterns && !inConceptStep
+      ? state === 'suggestion' && suggestion?.groupInterpretations?.length
+        ? suggestion.groupInterpretations
+        : state === 'error' && candidate.movementGroups?.length
+          ? buildFallbackGroupInterpretations(
+              candidate.movementGroups,
+              extractConfirmedGroupMeanings(candidate, glAccounts),
+              es ? 'es' : 'en',
+            )
+          : null
+      : null;
+  const frontBehaviorMemoryVisible = Boolean(identityReady && candidate && hasVisibleBehaviorMemory(candidate));
+  const hasReviewDetails = Boolean(
+    frontPatternsSummary || frontBehaviorMemoryVisible || frontGroupInterpretations?.length,
+  );
+  const reviewDetailsVisible = Boolean(name && reviewDetailsOpen[name]);
+
   const renderSelectableGroup = (item: EntityMovementGroup) => (
     <div
       key={decisionKey(name, item.id)}
@@ -2440,13 +2471,37 @@ function CompanyOnboarding({
                         </p>
                       )}
 
-                      {hasSuggestedPatterns && candidate.movementPatterns && !inConceptStep &&
-                        renderMovementPatternsSummary(
-                          candidate.movementPatterns,
-                          language,
-                          state === 'suggestion' ? suggestion?.explanation : undefined,
-                          state === 'suggestion' ? suggestion?.patternInterpretations : undefined,
-                        )}
+                      {hasReviewDetails && (
+                        <div className="space-y-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs border-border"
+                            data-testid="review-details-toggle"
+                            aria-expanded={reviewDetailsVisible}
+                            onClick={() =>
+                              setReviewDetailsOpen((prev) => ({ ...prev, [name]: !prev[name] }))
+                            }
+                          >
+                            {t('learning.reviewDetails')}
+                          </Button>
+                          {reviewDetailsVisible && (
+                            <div className="space-y-2" data-testid="review-details-content">
+                              {frontPatternsSummary &&
+                                renderMovementPatternsSummary(
+                                  frontPatternsSummary,
+                                  language,
+                                  state === 'suggestion' ? suggestion?.explanation : undefined,
+                                  state === 'suggestion' ? suggestion?.patternInterpretations : undefined,
+                                )}
+                              {identityReady && renderCandidateBehaviorMemory(candidate, glAccounts, t)}
+                              {frontGroupInterpretations &&
+                                renderGroupInterpretationsSection(candidate, frontGroupInterpretations, language)}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {!identityReady && (
                         <div className="space-y-3">
@@ -2564,7 +2619,6 @@ function CompanyOnboarding({
                           )}
                         </div>
                       )}
-                      {renderCandidateBehaviorMemory(candidate, glAccounts, t)}
                       {(state === 'manual' || state === 'suggestion') && Boolean(group) && !inConceptStep && <section className="space-y-2">
                     <p>{es ? 'Grupo para preparar' : 'Group to prepare'}: {group?.description || (es ? 'Pendiente' : 'Pending')}</p>
                     <p>{es ? 'Cuenta para preparar' : 'Account to prepare'}: {groupAccounts[key] || (es ? 'Pendiente' : 'Pending')}</p>
@@ -2739,8 +2793,6 @@ function CompanyOnboarding({
                         <>
                           <p className="text-sm font-semibold">{language === 'es' ? 'Sugerencia provisional' : 'Provisional suggestion'}</p>
                           {suggestion.explanation && <p className="text-sm text-muted-foreground">{suggestion.explanation}</p>}
-                          {suggestion.groupInterpretations && suggestion.groupInterpretations.length > 0 &&
-                            renderGroupInterpretationsSection(candidate, suggestion.groupInterpretations, language)}
                         </>
                       )}
                       {inConceptStep ? (
@@ -3024,16 +3076,6 @@ function CompanyOnboarding({
                      ════════════════════════════════════════════════════════ */}
                   {state === 'error' && (
                     <div className="space-y-2">
-                      {!hasSuggestedPatterns && candidate.movementGroups && candidate.movementGroups.length > 0 &&
-                        renderGroupInterpretationsSection(
-                          candidate,
-                          buildFallbackGroupInterpretations(
-                            candidate.movementGroups,
-                            extractConfirmedGroupMeanings(candidate, glAccounts),
-                            language === 'es' ? 'es' : 'en',
-                          ),
-                          language,
-                        )}
                       <div className="flex flex-wrap items-center gap-2">
                       <Button
                         size="sm"

@@ -353,6 +353,13 @@ describe('C-04: Account Delete TOCTOU', () => {
       },
     });
 
+    // Explicit barrier: A runs its count check, then waits for B to commit the
+    // journal line before attempting the delete. No wall-clock timers.
+    let releaseDelete!: () => void;
+    const journalLineCreated = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+
     // Simulate: Request A checks count (sees 0), Request B creates a journal line,
     // then Request A tries to delete
     async function checkAndDelete() {
@@ -363,8 +370,8 @@ describe('C-04: Account Delete TOCTOU', () => {
       if (a!._count.journalLines > 0) {
         return { deleted: false, reason: 'has_lines' as const };
       }
-      // Simulate delay between check and delete (where B could create a line)
-      await new Promise((r) => setTimeout(r, 50));
+      // Wait for B to commit the journal line before attempting the delete
+      await journalLineCreated;
       try {
         await db.glAccount.delete({ where: { id: account.id } });
         return { deleted: true as const };
@@ -374,8 +381,6 @@ describe('C-04: Account Delete TOCTOU', () => {
     }
 
     async function createJournalLine() {
-      // Wait a bit so A's check runs first
-      await new Promise((r) => setTimeout(r, 20));
       const entry = await db.journalEntry.create({
         data: {
           companyId,
@@ -387,6 +392,7 @@ describe('C-04: Account Delete TOCTOU', () => {
           },
         },
       });
+      releaseDelete();
       return entry;
     }
 
@@ -478,12 +484,20 @@ describe('C-05: Account Update TOCTOU', () => {
       },
     });
 
+    // Explicit barrier: A reads the parent, then waits for B to delete it before
+    // attempting the update. No wall-clock timers.
+    let releaseUpdate!: () => void;
+    const parentDeleted = new Promise<void>((resolve) => {
+      releaseUpdate = resolve;
+    });
+
     // Simulate: Request A reads parent (sees it exists), Request B deletes parent,
     // then Request A tries to set parentId to the deleted parent
     async function readAndSetParent() {
       const p = await db.glAccount.findUnique({ where: { id: parent.id } });
       if (!p) return { success: false, reason: 'parent_gone' as const };
-      await new Promise((r) => setTimeout(r, 50)); // Window for B to delete
+      // Wait for B to delete the parent before attempting the update
+      await parentDeleted;
       try {
         await db.glAccount.update({
           where: { id: child.id },
@@ -496,13 +510,13 @@ describe('C-05: Account Update TOCTOU', () => {
     }
 
     async function deleteParent() {
-      await new Promise((r) => setTimeout(r, 20));
       // Need to clear children first to avoid FK violation
       await db.glAccount.updateMany({
         where: { parentId: parent.id },
         data: { parentId: null },
       });
       await db.glAccount.delete({ where: { id: parent.id } });
+      releaseUpdate();
     }
 
     const [updateResult] = await Promise.all([readAndSetParent(), deleteParent()]);

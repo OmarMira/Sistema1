@@ -178,6 +178,99 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       }
     }
 
+    // The legacy columns every created row carries. The conflict check below
+    // and the create inside the transaction read these same two values, so a
+    // legacy row (no conditions array) compares through one fallback rule.
+    const defaultConditionType = pattern ? 'contains' : conditions?.[0]?.operator || 'contains';
+    const defaultConditionValue = pattern || conditions?.[0]?.value || '';
+
+    // ─── Conflict detection ──────────────────────────────────────────
+    // The same signature — normalised conditions plus direction — must not be
+    // persisted twice, whichever creation path produced the first row. This is
+    // the notion the manual door already enforces (POST /api/bank-rules): a
+    // legacy row stores its condition in conditionType/conditionValue and no
+    // conditions array, so both sides normalise through the same fallback, and
+    // 'any' is compatible with every direction.
+    const normaliseCondition = (cond: {
+      field: string;
+      operator: string | null;
+      value: unknown;
+    }): string =>
+      `${cond.field}|${cond.operator}|${
+        cond.field === 'bankAccountId'
+          ? String(cond.value)
+          : String(cond.value).toLowerCase().trim()
+      }`;
+
+    const incomingConditions: Array<{
+      field: string;
+      operator: string | null;
+      value: unknown;
+    }> =
+      conditions && conditions.length > 0
+        ? conditions
+        : [
+            {
+              field: 'description',
+              operator: defaultConditionType,
+              value: defaultConditionValue,
+            },
+          ];
+    const incomingNorm = incomingConditions.map(normaliseCondition).sort().join('::');
+    const incomingDirection = lockedDirection || 'any';
+
+    const existingRules = await db.bankRule.findMany({
+      where: { companyId },
+      select: {
+        id: true,
+        name: true,
+        isActive: true,
+        transactionDirection: true,
+        conditions: true,
+        conditionType: true,
+        conditionValue: true,
+      },
+    });
+
+    for (const existing of existingRules) {
+      const existingConditions: Array<{
+        field: string;
+        operator: string | null;
+        value: unknown;
+      }> =
+        Array.isArray(existing.conditions) && existing.conditions.length > 0
+          ? (existing.conditions as Array<{
+              field: string;
+              operator: string | null;
+              value: unknown;
+            }>)
+          : [
+              {
+                field: 'description',
+                operator: existing.conditionType,
+                value: existing.conditionValue,
+              },
+            ];
+
+      const existingNorm = existingConditions.map(normaliseCondition).sort().join('::');
+      const existingDirection = existing.transactionDirection;
+      const directionCompatible =
+        incomingDirection === 'any' ||
+        existingDirection === 'any' ||
+        incomingDirection === existingDirection;
+
+      if (incomingNorm === existingNorm && directionCompatible) {
+        return NextResponse.json(
+          {
+            error: `A rule with identical conditions and direction already exists ("${existing.name}", ${existing.isActive ? 'active' : 'inactive'}). Edit that rule instead of creating a duplicate.`,
+            conflictingRuleId: existing.id,
+            conflictingRuleName: existing.name,
+          },
+          { status: 409 },
+        );
+      }
+    }
+
     // Pre-fetch siblings for sub-account code generation is now done INSIDE
     // the transaction to prevent race conditions (two partners created at the
     // same time would both see 0 siblings and collide on 3040-01).
@@ -253,9 +346,6 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
           }
         }
       }
-
-      const defaultConditionType = pattern ? 'contains' : conditions?.[0]?.operator || 'contains';
-      const defaultConditionValue = pattern || conditions?.[0]?.value || '';
 
       const capitalizedPattern = pattern
         ? pattern

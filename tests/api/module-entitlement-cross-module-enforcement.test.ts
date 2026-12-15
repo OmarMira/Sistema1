@@ -21,6 +21,7 @@ const mockDbCompanyFindUnique = vi.hoisted(() => vi.fn());
 const mockDbCompanyMemberFindUnique = vi.hoisted(() => vi.fn());
 const mockTransaction = vi.hoisted(() => vi.fn());
 const mockBankRuleCreate = vi.hoisted(() => vi.fn());
+const mockBankRuleFindMany = vi.hoisted(() => vi.fn(async () => []));
 const mockCreateAuditLogWithRetry = vi.hoisted(() => vi.fn());
 const mockParseConversationalContext = vi.hoisted(() => vi.fn());
 const mockSafeAuditLog = vi.hoisted(() => vi.fn());
@@ -37,7 +38,7 @@ vi.mock('@/lib/db', () => ({
     companyMember: { findUnique: mockDbCompanyMemberFindUnique },
     glAccount: { findFirst: vi.fn(), findMany: vi.fn() },
     $transaction: mockTransaction,
-    bankRule: { create: mockBankRuleCreate },
+    bankRule: { create: mockBankRuleCreate, findMany: mockBankRuleFindMany },
     entityContext: { upsert: vi.fn() },
   },
 }));

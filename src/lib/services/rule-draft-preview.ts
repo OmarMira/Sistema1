@@ -176,6 +176,44 @@ export async function countRuleAutoMatches(
   return counts;
 }
 
+/**
+ * The JSON shape every bank-rule route answers with: the stored rule plus its
+ * "auto matches" number, measured by countRuleAutoMatches. A rule that is
+ * inactive today is still counted by its pattern — the number describes the
+ * rule, not whether an apply run would pick it.
+ */
+export async function withAutoMatchCounts<
+  T extends {
+    id: string;
+    conditions: unknown;
+    conditionType: string | null;
+    conditionValue: string | null;
+    transactionDirection: string | null;
+    priority: number;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+>(companyId: string, rules: T[]) {
+  const counts = await countRuleAutoMatches(
+    companyId,
+    rules.map((rule) => ({
+      id: rule.id,
+      conditions: rule.conditions,
+      conditionType: rule.conditionType,
+      conditionValue: rule.conditionValue,
+      transactionDirection: rule.transactionDirection,
+      priority: rule.priority,
+      isActive: true,
+    })),
+  );
+  return rules.map((rule) => ({
+    ...rule,
+    createdAt: rule.createdAt.toISOString(),
+    updatedAt: rule.updatedAt.toISOString(),
+    _matchCount: counts.get(rule.id) ?? 0,
+  }));
+}
+
 export async function previewRuleDraft(
   companyId: string,
   draft: RuleDraft,

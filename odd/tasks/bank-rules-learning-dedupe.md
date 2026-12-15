@@ -12,6 +12,7 @@ flow creates duplicate rules and the Auto-coincidencias column reads 0.
 
 - T1 — learning/rules create dedupe (S1) — writer
 - T2 — Auto-coincidencias count (S2) — writer
+- T3 — detail GET/PUT and POST report the same real count as the list (S2) — writer
 
 ## Log
 

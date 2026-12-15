@@ -1586,6 +1586,7 @@ const en = {
     behaviorMemoryScopeBankAccount: 'Specific bank account',
     behaviorMemoryCriteria: 'Matching criteria',
     behaviorMemoryEvidence: 'Prior evidence',
+    reviewDetails: 'View details',
     relationshipConsequence: 'Saving a relationship records the link. It does not create a rule or apply changes to movements.',
     ruleConsequence: 'Creating a rule saves automation for this concept and account. Applying it to movements is a separate step; nothing is applied here.',
     relationshipSavedPending: 'Relationship saved; accounting pending.',

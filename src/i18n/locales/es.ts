@@ -1608,6 +1608,7 @@ const es = {
     behaviorMemoryScopeBankAccount: 'Cuenta bancaria específica',
     behaviorMemoryCriteria: 'Criterios coincidentes',
     behaviorMemoryEvidence: 'Evidencia previa',
+    reviewDetails: 'Ver detalles',
     relationshipConsequence: 'Guardar relación conserva el vínculo. No crea una regla ni aplica cambios a movimientos.',
     ruleConsequence: 'Crear regla guarda una automatización para este concepto y cuenta. Aplicar a movimientos es un paso separado; aquí no se aplica.',
     relationshipSavedPending: 'Relación guardada; contabilidad pendiente.',

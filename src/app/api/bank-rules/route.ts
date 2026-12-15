@@ -13,6 +13,7 @@ import { validateActiveRuleAccountingIntegrity } from '@/lib/services/active-rul
 import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 import { inspectRuleAccountScope, ScopedRuleWriteError, withScopedBankAccount } from '@/lib/services/scoped-bank-rule-write';
 import { wildcardExclusionError } from '@/lib/rule-engine/wildcard';
+import { countRuleAutoMatches } from '@/lib/services/rule-draft-preview';
 
 const bankRuleEntityContextAuditSelect = {
   id: true,
@@ -27,6 +28,44 @@ const observedNameRoleSchema = z.enum(ObservedNameRole);
 
 // ─── GET /api/bank-rules ───────────────────────────────────────────
 // List bank rules for a company, sorted by priority. Includes GL account info.
+
+/**
+ * Adds the list's "auto matches" number: how many candidate movements each rule
+ * matches right now, through the same notion the draft preview answers. A rule
+ * that is inactive today is still counted by its pattern — the column describes
+ * the rule, not whether an apply run would pick it.
+ */
+async function withAutoMatchCounts<
+  T extends {
+    id: string;
+    conditions: unknown;
+    conditionType: string | null;
+    conditionValue: string | null;
+    transactionDirection: string | null;
+    priority: number;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+>(companyId: string, rules: T[]) {
+  const counts = await countRuleAutoMatches(
+    companyId,
+    rules.map((rule) => ({
+      id: rule.id,
+      conditions: rule.conditions,
+      conditionType: rule.conditionType,
+      conditionValue: rule.conditionValue,
+      transactionDirection: rule.transactionDirection,
+      priority: rule.priority,
+      isActive: true,
+    })),
+  );
+  return rules.map((rule) => ({
+    ...rule,
+    createdAt: rule.createdAt.toISOString(),
+    updatedAt: rule.updatedAt.toISOString(),
+    _matchCount: counts.get(rule.id) ?? 0,
+  }));
+}
 export const GET = apiHandler(async (request: NextRequest, context: RouteContext) => {
   const { companyId } = requireCompanyContext();
   await requireModuleEntitlement('banking');
@@ -65,12 +104,7 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
       },
     });
 
-    const rulesWithCounts = rules.map((rule) => ({
-      ...rule,
-      createdAt: rule.createdAt.toISOString(),
-      updatedAt: rule.updatedAt.toISOString(),
-      _matchCount: rule._count.transactions,
-    }));
+    const rulesWithCounts = await withAutoMatchCounts(companyId, rules);
 
     const totalPages = Math.ceil(total / limit);
 
@@ -101,12 +135,7 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
       },
     });
 
-    const rulesWithCounts = rules.map((rule) => ({
-      ...rule,
-      createdAt: rule.createdAt.toISOString(),
-      updatedAt: rule.updatedAt.toISOString(),
-      _matchCount: rule._count.transactions,
-    }));
+    const rulesWithCounts = await withAutoMatchCounts(companyId, rules);
 
     return NextResponse.json({ data: rulesWithCounts });
   }

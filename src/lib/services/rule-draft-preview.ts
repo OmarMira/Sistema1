@@ -81,26 +81,25 @@ function toDraftRule(draft: RuleDraft): RulePrecedenceRule {
   };
 }
 
-export async function previewRuleDraft(
-  companyId: string,
-  draft: RuleDraft,
-): Promise<RuleDraftPreview> {
-  const rule = toDraftRule(draft);
+/** A candidate movement: a row the apply-all path would consider. */
+interface CandidateMovement {
+  id: string;
+  date: Date;
+  description: string;
+  amount: unknown;
+  statementId: string;
+}
 
-  // The canonical normalizer decides whether the draft is a usable rule at all,
-  // so an unreadable draft is refused before any movement is read.
-  try {
-    normalizeRuleForPrecedence(rule);
-  } catch (error) {
-    throw new RuleDraftPreviewError(
-      error instanceof Error ? error.message : 'conditions_normalization_failed',
-    );
-  }
-
-  // The candidate movements, read exactly as apply-all reads them: the same
-  // statement scope, the same eligibility and pending-human-decision
-  // predicates, the same reviewed status restriction. Composed from the shared
-  // exports those predicates live in, so the two paths cannot drift apart.
+/**
+ * The candidate movements, read exactly as apply-all reads them: the same
+ * statement scope, the same eligibility and pending-human-decision
+ * predicates, the same reviewed status restriction. Composed from the shared
+ * exports those predicates live in, so the two paths cannot drift apart.
+ */
+async function loadCandidateMovements(companyId: string): Promise<{
+  candidates: CandidateMovement[];
+  bankAccountByStatement: Map<string, string>;
+}> {
   const statements = await db.bankStatement.findMany({
     where: { companyId },
     select: { id: true, bankAccountId: true },
@@ -118,6 +117,82 @@ export async function previewRuleDraft(
       ],
     },
   });
+  return { candidates, bankAccountByStatement };
+}
+
+/**
+ * The canonical verdict for one movement: the rule ids the evaluator matched.
+ * Shared by the draft preview and the rule list's auto-match count so both
+ * answer from one matcher.
+ */
+function matchedRuleIds(
+  movement: CandidateMovement,
+  rules: RulePrecedenceRule[],
+  bankAccountByStatement: Map<string, string>,
+): Set<string> {
+  const evaluation = evaluateTransactionAgainstRules(
+    {
+      id: movement.id,
+      date: movement.date,
+      description: movement.description,
+      amount: Number(movement.amount),
+      bankAccountId: bankAccountByStatement.get(movement.statementId),
+    },
+    rules,
+  );
+  return new Set(evaluation.candidates.map((candidate) => candidate.ruleId));
+}
+
+/**
+ * How many candidate movements each rule matches right now — the number the
+ * rule list shows as "auto matches". Measured over the same candidate set and
+ * through the same per-movement verdict as the draft preview, so the list and
+ * the preview can never state different numbers for one pattern.
+ *
+ * A rule whose conditions the canonical normalizer cannot read matches nothing
+ * instead of breaking the list.
+ */
+export async function countRuleAutoMatches(
+  companyId: string,
+  rules: RulePrecedenceRule[],
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const readable = rules.filter((rule) => {
+    try {
+      normalizeRuleForPrecedence(rule);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (readable.length === 0) return counts;
+
+  const { candidates, bankAccountByStatement } = await loadCandidateMovements(companyId);
+  for (const movement of candidates) {
+    for (const ruleId of matchedRuleIds(movement, readable, bankAccountByStatement)) {
+      counts.set(ruleId, (counts.get(ruleId) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+export async function previewRuleDraft(
+  companyId: string,
+  draft: RuleDraft,
+): Promise<RuleDraftPreview> {
+  const rule = toDraftRule(draft);
+
+  // The canonical normalizer decides whether the draft is a usable rule at all,
+  // so an unreadable draft is refused before any movement is read.
+  try {
+    normalizeRuleForPrecedence(rule);
+  } catch (error) {
+    throw new RuleDraftPreviewError(
+      error instanceof Error ? error.message : 'conditions_normalization_failed',
+    );
+  }
+
+  const { candidates, bankAccountByStatement } = await loadCandidateMovements(companyId);
 
   // Visit the movements in the order the apply path would reach them.
   const { batch } = orderStableBatch(candidates, Math.max(1, candidates.length));
@@ -125,17 +200,7 @@ export async function previewRuleDraft(
   let matchCount = 0;
   const sample: RuleDraftPreviewSample[] = [];
   for (const movement of batch) {
-    const evaluation = evaluateTransactionAgainstRules(
-      {
-        id: movement.id,
-        date: movement.date,
-        description: movement.description,
-        amount: Number(movement.amount),
-        bankAccountId: bankAccountByStatement.get(movement.statementId),
-      },
-      [rule],
-    );
-    if (!evaluation.candidates.some((candidate) => candidate.ruleId === DRAFT_RULE_ID)) continue;
+    if (!matchedRuleIds(movement, [rule], bankAccountByStatement).has(DRAFT_RULE_ID)) continue;
     matchCount += 1;
     if (sample.length < RULE_DRAFT_PREVIEW_SAMPLE_LIMIT) {
       sample.push({

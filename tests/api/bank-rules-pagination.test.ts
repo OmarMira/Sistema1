@@ -6,6 +6,10 @@ vi.mock('../../src/lib/sessions', () => ({
   getSessionUserId: vi.fn().mockResolvedValue('user-id-123'),
 }));
 
+// The list's "auto matches" number counts the candidate movements a rule
+// matches right now (S2), so the page read needs the same three reads the draft
+// preview makes. Rule 1 owns a pattern two movements answer to; the others
+// carry none.
 vi.mock('../../src/lib/db', () => ({
   db: {
     companyModuleEntitlement: { findFirst: async () => ({ enabled: true }) },
@@ -18,11 +22,34 @@ vi.mock('../../src/lib/db', () => ({
     company: {
       findUnique: vi.fn().mockResolvedValue({ id: 'c123', isActive: true }),
     },
+    bankStatement: {
+      findMany: vi.fn().mockResolvedValue([{ id: 's1', bankAccountId: 'ba1' }]),
+    },
+    bankTransaction: {
+      findMany: vi.fn().mockResolvedValue([
+        { id: 'm1', statementId: 's1', description: 'RULE 1 payment', amount: -10, date: new Date('2026-01-02') },
+        { id: 'm2', statementId: 's1', description: 'RULE 1 second payment', amount: -20, date: new Date('2026-01-03') },
+      ]),
+    },
+    pendingApproval: { findMany: vi.fn().mockResolvedValue([]) },
     bankRule: {
       count: vi.fn().mockResolvedValue(5),
       findMany: vi.fn().mockImplementation(({ skip, take }) => {
         const mockRules = [
-          { id: '1', companyId: 'c123', name: 'Rule 1', priority: 1, createdAt: new Date(), updatedAt: new Date(), _count: { transactions: 2 } },
+          {
+            id: '1',
+            companyId: 'c123',
+            name: 'Rule 1',
+            conditionType: 'contains',
+            conditionValue: 'rule 1',
+            conditions: [{ field: 'description', operator: 'contains', value: 'rule 1' }],
+            transactionDirection: 'any',
+            priority: 1,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            // The applied-rows counter the column used to read: 7 is not the answer.
+            _count: { transactions: 7 },
+          },
           { id: '2', companyId: 'c123', name: 'Rule 2', priority: 2, createdAt: new Date(), updatedAt: new Date(), _count: { transactions: 0 } },
           { id: '3', companyId: 'c123', name: 'Rule 3', priority: 3, createdAt: new Date(), updatedAt: new Date(), _count: { transactions: 1 } },
           { id: '4', companyId: 'c123', name: 'Rule 4', priority: 4, createdAt: new Date(), updatedAt: new Date(), _count: { transactions: 5 } },
@@ -46,7 +73,7 @@ describe('GET /api/bank-rules Pagination', () => {
     expect(response.status).toBe(200);
     expect(body.data).toHaveLength(5);
     expect(body.pagination).toBeUndefined();
-    expect(body.data[0]._matchCount).toBe(2);
+    expect(body.data[0]._matchCount).toBe(2); // the two movements answering to rule 1's pattern
   });
 
   it('should return paginated rules with pagination metadata if page/limit are provided', async () => {

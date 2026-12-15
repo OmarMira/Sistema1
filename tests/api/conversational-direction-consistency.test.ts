@@ -43,6 +43,9 @@ vi.mock('@/lib/db', () => ({
       findFirst: mocks.glFindFirst,
       findMany: mocks.glFindMany,
     },
+    bankRule: {
+      findMany: vi.fn(async () => []),
+    },
     $transaction: mocks.transaction,
   },
 }));

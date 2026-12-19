@@ -9,8 +9,6 @@ useDefault = true
 [allowlist]
 paths = [
   '''^\.next[/\\]''',
-  '''^\.env$''',
-  '''^\.env\.local$''',
   '''^node_modules[/\\]''',
   '''^(C:|D:|[A-Z]:)''',
 ]

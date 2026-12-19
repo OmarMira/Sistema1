@@ -18,12 +18,16 @@ interface Props {
   rentReceipt: boolean;
   clarification: string;
   suggestedSubaccountName?: string;
+  proposedParentCode?: string;
   hideIntentLabel?: boolean;
   onClarify: (value: string) => void;
   onSelect: (code: string) => void;
   onCreated: (account: GuidanceAccount) => void;
   onBusyChange: (busy: boolean) => void;
   t: Translate;
+  confirmCreateInChart?: boolean;
+  restrictToSuggestion?: boolean;
+  allowSuggestedBreakdown?: boolean;
 }
 
 export function EntityAccountGuidance({
@@ -35,12 +39,16 @@ export function EntityAccountGuidance({
   rentReceipt,
   clarification,
   suggestedSubaccountName,
+  proposedParentCode,
   hideIntentLabel = false,
   onClarify,
   onSelect,
   onCreated,
   onBusyChange,
   t,
+  confirmCreateInChart = false,
+  restrictToSuggestion = false,
+  allowSuggestedBreakdown = false,
 }: Props) {
   const mounted = useRef(true);
   useEffect(() => {
@@ -63,16 +71,38 @@ export function EntityAccountGuidance({
       : (parents.find(a => a.id === selected.id)
           ?? (selected.parentId && accounts.some(a => a.id === selected.parentId) ? selected : undefined))
     : undefined;
-  const related = selectedDirectParent
-    ?? parents.find(a => a.id === selected?.parentId && selected.accountType === a.accountType);
+  const breakdownParent = allowSuggestedBreakdown && selected && categories.includes(selected.accountType) && ['debit', 'credit'].includes(selected.normalBalance) ? selected : undefined;
+  const related = breakdownParent ?? (proposedParentCode && !selected ? accounts.find(a => a.code === proposedParentCode) : undefined)
+    ?? selectedDirectParent
+    ?? parents.find(a => a.id === selected?.parentId && selected.accountType === a.accountType)
+    ?? (confirmCreateInChart && selected && !selectedIsSubaccount && categories.includes(selected.accountType) ? selected : undefined);
   const matches = parents.filter(a => a.accountType === category);
   const parent = creating ? related ?? (matches.length === 1 ? matches[0] : undefined) : undefined;
-  const existingSubaccounts = parent
-    ? accounts.filter(a => a.id !== parent.id && a.parentId === parent.id)
-    : [];
+
   const duplicate = accounts.some(a => a.name.trim().toLocaleLowerCase() === name.trim().toLocaleLowerCase());
   const childCode = parent ? firstFreeChildCode(parent.code, accounts) : '';
   const canCreate = parent && ['debit', 'credit'].includes(parent.normalBalance) && !!parent.accountType;
+
+  function renderExistingSubaccounts(accountParent: GuidanceAccount) {
+    const children = accounts.filter(a => a.id !== accountParent.id && a.parentId === accountParent.id && a.accountType === accountParent.accountType);
+    if (children.length === 0) return null;
+    return <div className="space-y-1.5" data-testid="existing-subaccounts-list">
+      <p className="text-xs text-muted-foreground">
+        {t('bankRules.statementAnalysis.existingSubaccountsUnder', { parent: accountParent.name })}
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        {children.map(sub => <Button key={sub.id} type="button" size="sm"
+          variant={selectedCode === sub.code ? 'default' : 'outline'}
+          aria-pressed={selectedCode === sub.code}
+          className="h-auto min-h-7 whitespace-normal text-left text-xs"
+          data-testid="existing-subaccount-option"
+          disabled={saving}
+          onClick={() => { onSelect(sub.code); setCreating(false); setName(''); setError(''); }}>
+          {t('bankRules.statementAnalysis.useExistingSubaccount', { code: sub.code, name: sub.name })}
+        </Button>)}
+      </div>
+    </div>;
+  }
 
   async function createChild() {
     if (!parent || !canCreate || !name.trim() || duplicate || saving) return;
@@ -112,13 +142,17 @@ export function EntityAccountGuidance({
       {guidance?.needsClarification && (
         <div className="space-y-2">
           <p className="text-sm font-medium">{guidance.question || t('learning.accountGuidance.clarification')}</p>
-          <Input
-            aria-label={t('learning.accountGuidance.clarification')}
-            placeholder={t('learning.accountGuidance.clarificationPlaceholder')}
-            value={clarification}
-            onChange={(event) => onClarify(event.target.value)}
-            data-testid="guidance-clarification"
-          />
+          {/* When the only blocker is picking an account, the message explains it and
+              the selector below replaces the free-text clarification input. */}
+          {!guidance.requiresManualAccountPick && (
+            <Input
+              aria-label={t('learning.accountGuidance.clarification')}
+              placeholder={t('learning.accountGuidance.clarificationPlaceholder')}
+              value={clarification}
+              onChange={(event) => onClarify(event.target.value)}
+              data-testid="guidance-clarification"
+            />
+          )}
         </div>
       )}
       {guidance?.account && (
@@ -128,7 +162,7 @@ export function EntityAccountGuidance({
         </div>
       )}
       {selected && <p className="text-sm font-medium">{locale === 'es' ? 'Cuenta seleccionada' : 'Selected account'}: {selected.name} ({selected.code})</p>}
-      <details open={!selected}>
+      {!restrictToSuggestion && <details open={!selected}>
         <summary>{locale === 'es' ? 'Ver detalles / Cambiar cuenta' : 'View details / Change account'}</summary>
       <label className="block text-xs text-muted-foreground">{t('learning.accountGuidance.chooseExisting')}
         <Select value={selectedCode} onValueChange={(code) => {
@@ -145,11 +179,12 @@ export function EntityAccountGuidance({
           <SelectContent>{accounts.map((account) => <SelectItem key={account.id} value={account.code}>{account.code} — {account.name}</SelectItem>)}</SelectContent>
         </Select>
       </label>
-      </details>
-      {!creating && (
+      </details>}
+      {(!restrictToSuggestion || breakdownParent) && confirmCreateInChart && !creating && related && renderExistingSubaccounts(related)}
+      {!creating && (!restrictToSuggestion || breakdownParent || (proposedParentCode && !selected)) && (
         <Button
           type="button"
-          variant="outline"
+          variant={restrictToSuggestion ? "default" : "outline"}
           size="sm"
           data-testid="create-subaccount-btn"
           onClick={() => {
@@ -159,7 +194,9 @@ export function EntityAccountGuidance({
             setError('');
           }}
         >
-          {locale === 'es' ? 'Separarlo en una subcuenta' : 'Separate into a subaccount'}
+          {breakdownParent ? (locale === 'es' ? '¿Querés crear una subcuenta?' : 'Create a subaccount?') : restrictToSuggestion
+            ? (locale === 'es' ? 'Crear la subcuenta propuesta' : 'Create the proposed subaccount')
+            : (locale === 'es' ? 'Separarlo en una subcuenta' : 'Separate into a subaccount')}
         </Button>
       )}
       {creating && !related && <label className="block text-sm">{t('learning.accountGuidance.category')}
@@ -179,41 +216,14 @@ export function EntityAccountGuidance({
               ? `Subcuenta bajo: ${parent.name}`
               : `Subaccount under: ${parent.name}`}
           </p>
-          {existingSubaccounts.length > 0 && (
-            <div className="space-y-1.5" data-testid="existing-subaccounts-list">
-              <p className="text-xs text-muted-foreground">
-                {locale === 'es'
-                  ? `Subcuentas existentes de ${parent.name}:`
-                  : `Existing subaccounts under ${parent.name}:`}
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {existingSubaccounts.map((sub) => (
-                  <Button
-                    key={sub.id}
-                    type="button"
-                    size="sm"
-                    variant={selectedCode === sub.code ? 'default' : 'outline'}
-                    className="h-7 text-xs"
-                    data-testid="existing-subaccount-option"
-                    disabled={saving}
-                    onClick={() => {
-                      onSelect(sub.code);
-                      setCreating(false);
-                      setError('');
-                    }}
-                  >
-                    {sub.name}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
+          {!restrictToSuggestion && renderExistingSubaccounts(parent)}
           <details><summary className="text-xs text-muted-foreground cursor-pointer">{locale === 'es' ? 'Detalles técnicos' : 'Technical details'}</summary><span className="text-xs text-muted-foreground">{parent.name} → {childCode}</span></details>
           <label className="block text-sm">{t('learning.accountGuidance.childName')}
           <Input aria-label={t('learning.accountGuidance.childName')} data-testid="subaccount-name" value={name} onChange={(event) => setName(event.target.value)} disabled={saving} /></label>
           {duplicate && <p role="status" className="text-xs text-warning">{t('learning.accountGuidance.duplicateName')}</p>}
+          {confirmCreateInChart && <p className="text-xs text-muted-foreground">{t('bankRules.statementAnalysis.createSubaccountNote', { code: childCode })}</p>}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" data-testid="confirm-subaccount-btn" onClick={createChild} disabled={saving || !name.trim() || duplicate}>{t('learning.accountGuidance.confirmCreate')}</Button>
+            <Button type="button" size="sm" data-testid="confirm-subaccount-btn" onClick={createChild} disabled={saving || !name.trim() || duplicate}>{t(confirmCreateInChart ? 'bankRules.statementAnalysis.createSubaccountInChart' : 'learning.accountGuidance.confirmCreate')}</Button>
             <Button type="button" size="sm" variant="ghost" data-testid="cancel-subaccount-btn" disabled={saving} onClick={() => { setCreating(false); setError(''); }}>{t('learning.accountGuidance.cancel')}</Button>
           </div>
         </div>

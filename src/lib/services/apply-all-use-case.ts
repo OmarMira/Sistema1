@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+import { createAuditLogWithRetry } from '@/lib/audit';
 import { db } from '@/lib/db';
 import {
   matchTransactionsWithShadow,
@@ -446,20 +448,20 @@ async function applySingleTransaction(
   transactionId: string,
   userId: string,
 ): Promise<ApplyResult> {
-  const applyResult = await db.$transaction(async (tx) => {
-    return executeApplyAll(companyId, tx, matchResult, {
+  return db.$transaction(async (tx) => {
+    const applyResult = await executeApplyAll(companyId, tx, matchResult, {
       userId,
       origin: 'single',
       ruleId: forcedRuleId,
     });
-  });
 
-  try {
-    await db.auditLog.create({
-      data: {
+    if (applyResult.appliedCount > 0) {
+      await createAuditLogWithRetry({
         companyId,
+        userId,
         action: 'RULE_AMBIGUITY_RESOLUTION',
         entity: 'ApplyAllBatch',
+        entityId: applyResult.applyRecordId,
         details: JSON.stringify({
           resolutionSource: 'USER',
           engineResult: 'AMBIGUOUS',
@@ -467,13 +469,10 @@ async function applySingleTransaction(
           transactionId,
           resolvedAt: new Date().toISOString(),
         }),
-      },
-    });
-  } catch {
-    // best-effort — apply already succeeded
-  }
-
-  return applyResult;
+      }, tx as unknown as Prisma.TransactionClient, 1);
+    }
+    return applyResult;
+  });
 }
 
 // ── Single-mode orchestrator ───────────────────────────────────────

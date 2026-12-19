@@ -4,7 +4,7 @@ import type { MemoryAdapter } from '@/memory/adapter';
 const m = vi.hoisted(() => ({
   entities: vi.fn(), items: vi.fn(), insert: vi.fn(), rule: vi.fn(), consult: vi.fn(), evidence: vi.fn(),
   journal: vi.fn(), trace: vi.fn(), approval: vi.fn(), parse: vi.fn(), shadow: vi.fn(),
-  statement: vi.fn(), audit: vi.fn(), readTransactions: vi.fn(), fetch: vi.fn(),
+  statement: vi.fn(), audit: vi.fn(), readTransactions: vi.fn(), fetch: vi.fn(), committed: vi.fn(),
 }));
 vi.mock('@/lib/db', () => {
   const db = {
@@ -14,9 +14,13 @@ vi.mock('@/lib/db', () => {
     bankRule: { findMany: vi.fn().mockResolvedValue([{ id: 'rule', conditions: null }]) },
     bankStatement: { findFirst: vi.fn().mockResolvedValue(null), create: m.statement, findMany: vi.fn().mockResolvedValue([]) },
     bankTransaction: { findMany: m.readTransactions, createMany: m.insert },
-    pendingApproval: { create: m.approval }, ruleExecutionAudit: { create: m.audit },
+    pendingApproval: { create: m.approval }, ruleExecutionAudit: { createMany: m.audit },
   };
-  return { db: { ...db, $transaction: vi.fn(async (fn: Function) => fn(db)) } };
+  return { db: { ...db, $transaction: vi.fn(async (fn: Function) => {
+    const result = await fn(db);
+    m.committed();
+    return result;
+  }) } };
 });
 vi.mock('@/memory/classification-knowledge', async (original) => ({
   ...await original<typeof import('@/memory/classification-knowledge')>(),
@@ -152,6 +156,36 @@ describe('production import path (synthetic transaction mocks, not PostgreSQL)',
     m.parse.mockReturnValue({ bankName: 'Synthetic', transactions: [{ date: new Date('2026-01-01'), description: 'Synthetic', amount }] });
     return ImportService.importFile({ companyId: 'company', bankAccountId: 'bank', fileName: 'synthetic.ofx', extension: 'ofx', buffer: Buffer.from('synthetic'), content: 'synthetic', userId: 'human' });
   };
+
+  function seedMatchedRuleForAudit() {
+    m.readTransactions.mockImplementation(async ({ where }) =>
+      where?.matchedRuleId ? [{ id: 'synthetic-tx', matchedRuleId: 'rule' }] : []);
+  }
+
+  it('records the productive rule match before the import commits', async () => {
+    seedMatchedRuleForAudit();
+    m.audit.mockImplementationOnce(async () => {
+      expect(m.insert).toHaveBeenCalledTimes(1);
+      expect(m.committed).not.toHaveBeenCalled();
+      return { count: 1 };
+    });
+    await run(-12);
+    expect(m.committed).toHaveBeenCalledTimes(1);
+    expect(m.audit).toHaveBeenCalledExactlyOnceWith({
+      data: [expect.objectContaining({
+        companyId: 'company', transactionId: 'synthetic-tx', result: 'MATCHED', winnerRuleId: 'rule',
+      })],
+    });
+  });
+
+  it('does not commit the import if the productive rule audit fails', async () => {
+    seedMatchedRuleForAudit();
+    const failure = new Error('Synthetic rule audit failure');
+    m.audit.mockRejectedValueOnce(failure);
+    await expect(run(-12)).rejects.toBe(failure);
+    expect(m.insert).toHaveBeenCalledTimes(1);
+    expect(m.committed).not.toHaveBeenCalled();
+  });
   it.each([-12, 12])('forwards signed amount %s to the real lookup', async (amount) => {
     seed([item('debit', 'debit-gl'), item('credit', 'credit-gl')]);
     const result = await run(amount);

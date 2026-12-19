@@ -133,7 +133,10 @@ describe('S19(c) — company deletion preserves hash-chained audit evidence', ()
     const verdict = await verifyAuditChain();
     expect(verdict.valid).toBe(true);
     expect(verdict.reasonCode).toBeUndefined();
-    expect(verdict.members).toBe(2);
+    expect(verdict.members).toBe(3);
+    const deletion = await db.auditLog.findFirst({ where: { companyId: company.id, action: "delete_company" } });
+    expect(deletion).toMatchObject({ userId: user.id, entityId: company.id, previousHash: secondRow.hash });
+    expect(deletion?.hash).toBeTruthy();
     expect(verdict.companyRows).toBeUndefined();
   });
 
@@ -206,7 +209,7 @@ describe('S19(c) — company deletion preserves hash-chained audit evidence', ()
 
     const verdict = await verifyAuditChain();
     expect(verdict.valid).toBe(true);
-    expect(verdict.members).toBe(1);
+    expect(verdict.members).toBe(2);
   });
 
   it('keeps the admin audit-log listing shape: company { id, legalName } while it exists, null after deletion', async () => {

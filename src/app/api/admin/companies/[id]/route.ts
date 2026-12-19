@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+import { createAuditLogWithRetry } from '@/lib/audit';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { apiHandler, RouteContext } from '@/lib/api-handler';
@@ -176,22 +178,15 @@ export const DELETE = apiHandler(
 
       // ─── Finally delete the company ────────────────────────────────────────
       await tx.company.delete({ where: { id } });
+      await createAuditLogWithRetry({
+        companyId: id,
+        userId,
+        action: 'delete_company',
+        entity: 'Company',
+        entityId: id,
+        details: JSON.stringify({ permanent: true }),
+      }, tx as unknown as Prisma.TransactionClient, 1);
     });
-
-    // Log to audit (retry with userId fallback since company no longer exists)
-    try {
-      await db.auditLog.create({
-        data: {
-          userId,
-          action: 'delete_company',
-          entity: 'Company',
-          entityId: id,
-          details: `Permanently deleted company ${company.legalName}`,
-        },
-      });
-    } catch {
-      // audit log is best-effort after deletion
-    }
 
     return NextResponse.json({ message: 'Company permanently deleted' });
   },

@@ -12,6 +12,8 @@ import { NextRequest } from 'next/server';
  * /lib/db is mocked so the cap can be exercised without seeding 50k rows; the
  * handler, the guard order and the response contract are the real ones.
  */
+vi.mock('@/lib/audit', () => ({ createAuditLogWithRetry: vi.fn() }));
+
 vi.mock('@/lib/db', () => {
   return {
     db: {

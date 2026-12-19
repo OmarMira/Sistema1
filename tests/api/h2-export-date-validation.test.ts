@@ -16,6 +16,8 @@ import { NextRequest } from 'next/server';
  * would produce for an authorized session).
  */
 
+vi.mock('@/lib/audit', () => ({ createAuditLogWithRetry: vi.fn() }));
+
 vi.mock('@/lib/db', () => {
   const journalLineFindMany = vi.fn().mockResolvedValue([]);
   const journalEntryFindMany = vi.fn().mockResolvedValue([]);

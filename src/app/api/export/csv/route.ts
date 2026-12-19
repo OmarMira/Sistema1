@@ -3,6 +3,7 @@ import { db } from '@/lib/db';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireCompanyContext } from '@/lib/context-storage';
 import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
+import { recordDirectReportExport } from '@/lib/reports/direct-export-audit';
 import { csvCell } from '@/lib/csv-cell';
 
 /**
@@ -90,8 +91,13 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
 
   // Return CSV with BOM for Excel compatibility
   const bom = '\uFEFF';
-  return new NextResponse(bom + csvContent, {
+  const contents = bom + csvContent;
+  if (filename !== 'error.csv') {
+    await recordDirectReportExport({ companyId, userId }, type, 'csv', contents, searchParams);
+  }
+  return new NextResponse(contents, {
     headers: {
+      'Cache-Control': 'private, no-store',
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="${filename}"`,
     },

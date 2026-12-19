@@ -1,4 +1,6 @@
+import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
+import { createAuditLogWithRetry } from '@/lib/audit';
 import { NotFoundError, ValidationError } from '@/lib/api-error';
 import { CreateReconciliationInput } from '@/lib/validations/reconciliation';
 import { withTiming } from '@/lib/timing';
@@ -13,7 +15,7 @@ import {
 } from '@/lib/services/transaction-invariants';
 
 export class ReconciliationService {
-  static reconcile = withTiming(async (input: CreateReconciliationInput) => {
+  static reconcile = withTiming(async (input: CreateReconciliationInput, auditActorId?: string) => {
     const { companyId, bankAccountId, transactions, createJournalEntries, periodId } = input;
 
     // Verify bank account with GL account info
@@ -321,6 +323,21 @@ export class ReconciliationService {
           where: { id: periodId, companyId },
           data: { transactionCount: periodTxCount },
         });
+      }
+
+      if (auditActorId !== undefined) {
+        await createAuditLogWithRetry({
+          companyId,
+          userId: auditActorId,
+          action: 'reconcile_transactions',
+          entity: 'BankTransaction',
+          details: JSON.stringify({
+            bankAccountId,
+            count: reconciledCount,
+            journalEntriesCreated,
+            periodId,
+          }),
+        }, tx as unknown as Prisma.TransactionClient, 1);
       }
     });
 

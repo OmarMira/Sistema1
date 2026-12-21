@@ -383,7 +383,8 @@ export function BankRulesPage() {
 
   const [rules, setRules] = useState<BankRule[]>([]);
   const [loading, setLoading] = useState(true);
-  const [accounts, setAccounts] = useState<GlAccountOption[]>([]);
+  const [accountCatalog, setAccountCatalog] = useState<{ companyId: string; accounts: GlAccountOption[] }>();
+  const accounts = accountCatalog?.companyId === activeCompany?.id ? accountCatalog?.accounts ?? [] : [];
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
   // Modal state
@@ -437,16 +438,16 @@ export function BankRulesPage() {
   const [appliedBatchesRefreshToken, setAppliedBatchesRefreshToken] = useState(0);
 
   // Fetch accounts for dropdown
-  const fetchAccounts = useCallback(async () => {
+  const fetchAccounts = useCallback(async (signal: AbortSignal) => {
     if (!activeCompany?.id) return;
     try {
-      const res = await fetch(`/api/journal/accounts?companyId=${activeCompany.id}`);
+      const res = await fetch(`/api/journal/accounts?companyId=${activeCompany.id}`, { signal });
       if (res.ok) {
         const data = await res.json();
-        setAccounts(data.data ?? data);
+        if (!signal.aborted) setAccountCatalog({ companyId: activeCompany.id, accounts: data.data ?? data });
       }
     } catch {
-      toast.error(t('bankRules.errors.loadAccountsFailed'));
+      if (!signal.aborted) toast.error(t('bankRules.errors.loadAccountsFailed'));
     }
   }, [activeCompany, t]);
 
@@ -469,8 +470,10 @@ export function BankRulesPage() {
   }, [activeCompany, t]);
 
   useEffect(() => {
-    fetchAccounts();
+    const catalogRequest = new AbortController();
+    fetchAccounts(catalogRequest.signal);
     fetchRules();
+    return () => catalogRequest.abort();
   }, [fetchAccounts, fetchRules]);
 
   // Toggle sort direction
@@ -547,7 +550,10 @@ export function BankRulesPage() {
     setConditionPreview(null);
     setEditingRule(null);
     setAccountsTouched(false);
-    setAccounts(current => current.some(account => account.id === draft.account.id) ? current : [...current, draft.account]);
+    setAccountCatalog(current => {
+      const list = current?.companyId === draft.companyId ? current.accounts : [];
+      return list.some(account => account.id === draft.account.id) ? current : { companyId: draft.companyId, accounts: [...list, draft.account] };
+    });
     setForm({
       ...defaultForm,
       name: draft.name, conditionType: draft.conditionType, conditionValue: draft.conditionValue,

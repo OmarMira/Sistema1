@@ -1,6 +1,8 @@
 import { TRANSACTION_INTENT_VALUES, type TransactionIntent } from '@/lib/constants/transaction-intent';
 
 export interface GuidanceAccount {
+  isActive?: boolean;
+  companyId?: string;
   id: string;
   code: string;
   name: string;

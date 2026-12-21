@@ -419,8 +419,10 @@ function PreviewAccountHelp({ companyId, rows, role, accounts, bulk, onCreated, 
       {message && <p role="status">{label(message === 'accountPreviewMissing' && !proposal ? 'accountPreviewNoParent' : message)}</p>}
       {proposal && <p className="text-sm">{t('bankRules.statementAnalysis.accountSubaccountProposal', { name: proposal.name, parent: proposal.parent.name, code: proposal.parent.code })}</p>}
       {(guidance?.account || proposal || selectedCode) && <EntityAccountGuidance companyId={companyId} guidance={guidance}
-        accounts={accounts.filter(account => account.accountType === (guidance?.account?.accountType ?? proposal?.parent.accountType)).map(account => ({ ...account, parentId: account.parentId ?? null }) as GuidanceAccount)}
+        accounts={accounts.filter(account => account.accountType === (guidance?.account?.accountType ?? proposal?.parent.accountType ?? accounts.find(selected => selected.code === selectedCode)?.accountType)).map(account => ({ ...account, parentId: account.parentId ?? null }) as GuidanceAccount)}
         locale={language} rentReceipt={Boolean(rows[0] && rows[0].amount > 0)} clarification="" selectedCode={selectedCode}
+        comparisonAccounts={accounts.map(account => ({ ...account, parentId: account.parentId ?? null }))}
+        suggestedEntityName={rows[0]?.entity?.name}
         proposedParentCode={proposal?.parent.code}
         suggestedSubaccountName={proposal?.name ?? [accounts.find(account => account.code === selectedCode)?.name.split(' / ').at(language === 'es' ? -1 : 0), rows[0]?.entity?.name].filter(Boolean).join(' · ')} onClarify={() => {}} onBusyChange={setCreatingSubaccount} t={t}
         confirmCreateInChart restrictToSuggestion allowSuggestedBreakdown onCreated={account => { setCreatedSubaccount(account); setProposal(null); onCreated(account); }}

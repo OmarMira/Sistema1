@@ -32,6 +32,7 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
       name: true,
       accountType: true,
       normalBalance: true,
+      parentId: true,
     },
     orderBy: { code: 'asc' },
   });

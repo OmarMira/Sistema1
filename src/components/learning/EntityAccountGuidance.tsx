@@ -7,12 +7,18 @@ import { firstFreeChildCode } from '@/lib/accounting/first-free-child-code';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { AccountGuidance, GuidanceAccount } from '@/lib/services/entity-account-guidance';
 
+const nameKey = (name: string) => name.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+const tokens = (name: string) => name.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '').match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
+const containsName = (name: string, query: string) => Boolean(query && name && (' ' + name + ' ').includes(' ' + query + ' '));
+
 type Translate = (key: string, params?: Record<string, string | number>) => string;
 
 interface Props {
   companyId: string;
   guidance?: AccountGuidance;
   accounts: GuidanceAccount[];
+  comparisonAccounts?: GuidanceAccount[];
+  suggestedEntityName?: string;
   selectedCode: string;
   locale: string;
   rentReceipt: boolean;
@@ -34,6 +40,8 @@ export function EntityAccountGuidance({
   companyId,
   guidance,
   accounts,
+  comparisonAccounts = accounts,
+  suggestedEntityName,
   selectedCode,
   locale,
   rentReceipt,
@@ -60,6 +68,8 @@ export function EntityAccountGuidance({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [category, setCategory] = useState('');
+  const [declined, setDeclined] = useState('');
+  const [reused, setReused] = useState(false);
   const categories = ['revenue', 'expense', 'asset', 'liability', 'equity'];
   const selected = accounts.find(a => a.code === selectedCode);
   const parents = accounts.filter(a => a.id && categories.includes(a.accountType) && ['debit', 'credit'].includes(a.normalBalance)
@@ -79,7 +89,21 @@ export function EntityAccountGuidance({
   const matches = parents.filter(a => a.accountType === category);
   const parent = creating ? related ?? (matches.length === 1 ? matches[0] : undefined) : undefined;
 
-  const duplicate = accounts.some(a => a.name.trim().toLocaleLowerCase() === name.trim().toLocaleLowerCase());
+  const chart = comparisonAccounts.filter(a => a.companyId == null || a.companyId === companyId);
+  const query = tokens(name);
+  const entity = nameKey(name) === nameKey(suggestedSubaccountName ?? '') ? tokens(suggestedEntityName ?? '') : '';
+  const duplicate = Boolean(parent && name.trim() && chart.some(a => a.parentId === parent.id && nameKey(a.name) === nameKey(name)));
+  const candidates = !parent || !query ? [] : chart.filter(a => a.isActive !== false
+    && [query, entity].some(q => containsName(tokens(a.name), q)))
+    .map(a => ({
+      account: a,
+      accountParent: chart.find(p => p.id === a.parentId),
+      compatible: a.accountType === parent.accountType && a.normalBalance === parent.normalBalance && accounts.some(option => option.id === a.id),
+    }))
+    .sort((a, b) => Number(nameKey(b.account.name) === nameKey(name)) - Number(nameKey(a.account.name) === nameKey(name))
+      || Number(b.compatible) - Number(a.compatible) || a.account.code.localeCompare(b.account.code));
+  const reviewKey = JSON.stringify([parent?.id, nameKey(name), candidates.map(c => [c.account.id, c.compatible])]);
+  const reviewRequired = candidates.length > 0 && declined !== reviewKey;
   const childCode = parent ? firstFreeChildCode(parent.code, accounts) : '';
   const canCreate = parent && ['debit', 'credit'].includes(parent.normalBalance) && !!parent.accountType;
 
@@ -105,7 +129,7 @@ export function EntityAccountGuidance({
   }
 
   async function createChild() {
-    if (!parent || !canCreate || !name.trim() || duplicate || saving) return;
+    if (!parent || !canCreate || !name.trim() || duplicate || saving || reviewRequired || reused) return;
     setSaving(true);
     onBusyChange(true);
     setError('');
@@ -166,6 +190,7 @@ export function EntityAccountGuidance({
         <summary>{locale === 'es' ? 'Ver detalles / Cambiar cuenta' : 'View details / Change account'}</summary>
       <label className="block text-xs text-muted-foreground">{t('learning.accountGuidance.chooseExisting')}
         <Select value={selectedCode} onValueChange={(code) => {
+          setReused(false);
           onSelect(code);
           // Simple flow: picking a parent-capable account implies its category,
           // so the separate "¿Qué representa este concepto?" question disappears.
@@ -181,7 +206,7 @@ export function EntityAccountGuidance({
       </label>
       </details>}
       {(!restrictToSuggestion || breakdownParent) && confirmCreateInChart && !creating && related && renderExistingSubaccounts(related)}
-      {!creating && (!restrictToSuggestion || breakdownParent || (proposedParentCode && !selected)) && (
+      {!creating && !reused && (!restrictToSuggestion || breakdownParent || (proposedParentCode && !selected)) && (
         <Button
           type="button"
           variant={restrictToSuggestion ? "default" : "outline"}
@@ -189,6 +214,7 @@ export function EntityAccountGuidance({
           data-testid="create-subaccount-btn"
           onClick={() => {
             setCreating(true);
+            setDeclined('');
             setCategory('');
             setName(suggestedSubaccountName?.trim() ?? '');
             setError('');
@@ -219,11 +245,34 @@ export function EntityAccountGuidance({
           {!restrictToSuggestion && renderExistingSubaccounts(parent)}
           <details><summary className="text-xs text-muted-foreground cursor-pointer">{locale === 'es' ? 'Detalles técnicos' : 'Technical details'}</summary><span className="text-xs text-muted-foreground">{parent.name} → {childCode}</span></details>
           <label className="block text-sm">{t('learning.accountGuidance.childName')}
-          <Input aria-label={t('learning.accountGuidance.childName')} data-testid="subaccount-name" value={name} onChange={(event) => setName(event.target.value)} disabled={saving} /></label>
+          <Input aria-label={t('learning.accountGuidance.childName')} data-testid="subaccount-name" value={name} onChange={(event) => { setName(event.target.value); setDeclined(''); }} disabled={saving} /></label>
+          {reviewRequired && <div className="space-y-2" data-testid="subaccount-match-review">
+            <p className="text-sm font-medium">{t('learning.accountGuidance.matchQuestion')}</p>
+            <ul className="space-y-2">
+              {candidates.map(({ account, accountParent, compatible }) => <li key={account.id} className="space-y-1">
+                <p className="text-sm">{account.code} - {account.name}</p>
+                <p className="text-xs text-muted-foreground">{accountParent
+                  ? t('learning.accountGuidance.matchParent', { code: accountParent.code, name: accountParent.name })
+                  : t('learning.accountGuidance.matchNoParent')}</p>
+                {compatible ? <Button type="button" size="sm" variant="outline" disabled={saving}
+                  onClick={() => {
+                    setReused(true);
+                    setCreating(false);
+                    setName('');
+                    setError('');
+                    onSelect(account.code);
+                  }}>{t('learning.accountGuidance.matchReuse', { code: account.code })}</Button>
+                  : <p className="text-xs text-warning">{t('learning.accountGuidance.matchIncompatible', { category: t('learning.accountGuidance.' + account.accountType) })}</p>}
+              </li>)}
+            </ul>
+            {!duplicate && <Button type="button" size="sm" variant="ghost" onClick={() => setDeclined(reviewKey)}>
+              {t('learning.accountGuidance.matchDifferent')}
+            </Button>}
+          </div>}
           {duplicate && <p role="status" className="text-xs text-warning">{t('learning.accountGuidance.duplicateName')}</p>}
           {confirmCreateInChart && <p className="text-xs text-muted-foreground">{t('bankRules.statementAnalysis.createSubaccountNote', { code: childCode })}</p>}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" data-testid="confirm-subaccount-btn" onClick={createChild} disabled={saving || !name.trim() || duplicate}>{t(confirmCreateInChart ? 'bankRules.statementAnalysis.createSubaccountInChart' : 'learning.accountGuidance.confirmCreate')}</Button>
+            <Button type="button" size="sm" data-testid="confirm-subaccount-btn" onClick={createChild} disabled={saving || !name.trim() || duplicate || reviewRequired || reused}>{t(confirmCreateInChart ? 'bankRules.statementAnalysis.createSubaccountInChart' : 'learning.accountGuidance.confirmCreate')}</Button>
             <Button type="button" size="sm" variant="ghost" data-testid="cancel-subaccount-btn" disabled={saving} onClick={() => { setCreating(false); setError(''); }}>{t('learning.accountGuidance.cancel')}</Button>
           </div>
         </div>

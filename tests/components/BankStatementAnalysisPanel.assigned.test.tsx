@@ -15,7 +15,6 @@ vi.mock('@/store/language-store', () => ({
     return selector ? selector(value) : value;
   },
 }));
-vi.mock('@/components/learning/EntityAccountGuidance', () => ({ EntityAccountGuidance: () => null }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('collapses an assigned group without editing controls and keeps pending review available', async () => {
@@ -129,7 +128,10 @@ it('sends analysis answers with Enter without confirming or assigning anything',
   }));
   vi.stubGlobal('fetch', fetchMock);
   const user = userEvent.setup();
-  render(<BankStatementAnalysisPanel companyId="fake" accounts={[{ id: 'fixture-account', code: '12', name: 'Reintegros', normalBalance: 'debit', accountType: 'asset', parentId: null }]} onClose={() => {}} onSuggestRule={() => {}} />);
+  render(<BankStatementAnalysisPanel companyId="fake" accounts={[{ id: 'fixture-account', code: '12', name: 'Reintegros', normalBalance: 'debit', accountType: 'asset', parentId: null },
+    { id: 'reused-account', code: '12-01', name: 'International Reintegros de taller', normalBalance: 'debit', accountType: 'asset', parentId: 'fixture-account' },
+    { id: 'conflict-account', code: '61-01', name: 'Reintegros de taller', normalBalance: 'debit', accountType: 'expense', parentId: null },
+  ]} onClose={() => {}} onSuggestRule={() => {}} />);
   const start = await screen.findByRole('button', { name: 'bankRules.analyzeStatement' });
   await waitFor(() => expect(start).toBeEnabled());
   await user.click(start);
@@ -176,6 +178,15 @@ it('sends analysis answers with Enter without confirming or assigning anything',
   expect(await screen.findByText('bankRules.statementAnalysis.accountInterpretation')).toBeVisible();
   expect(screen.getByText('bankRules.statementAnalysis.accountPreviewMissing')).toBeVisible();
   expect(screen.getByText('bankRules.statementAnalysis.accountSubaccountProposal')).toBeVisible();
+  await user.click(screen.getByTestId('create-subaccount-btn'));
+  const duplicateReview = within(screen.getByTestId('subaccount-match-review'));
+  expect(duplicateReview.getByText('12-01 - International Reintegros de taller')).toBeVisible();
+  expect(duplicateReview.getByText('61-01 - Reintegros de taller')).toBeVisible();
+  expect(screen.getByTestId('confirm-subaccount-btn')).toBeDisabled();
+  expect(duplicateReview.getAllByRole('button', { name: 'learning.accountGuidance.matchReuse' })).toHaveLength(1);
+  await user.click(duplicateReview.getByRole('button', { name: 'learning.accountGuidance.matchReuse' }));
+  expect(screen.getByText(/(?:Selected account|Cuenta seleccionada): International Reintegros de taller/)).toBeVisible();
+  expect(screen.queryByTestId('create-subaccount-btn')).not.toBeInTheDocument();
   expect(movement).toBeChecked();
   expect(fetchMock.mock.calls.filter(([, init]) => ['POST', 'PATCH', 'PUT', 'DELETE'].includes(init?.method ?? '')).map(([url]) => url))
     .toEqual([

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { proxy as middleware } from '@/proxy';
 
@@ -102,5 +102,31 @@ describe('proxy.ts - CSRF Protection', () => {
     });
     const res = await middleware(req);
     expect(res.status).toBe(200);
+  });
+});
+
+
+describe('proxy.ts - Experimental pages', () => {
+  it.each(['/pilot/rules', '/entender-movimiento'])('blocks %s in production despite the pilot flag', async (route) => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('ENABLE_RULES_PILOT', '1');
+    try {
+      const res = await middleware(makeRequest('http://localhost:3000' + route));
+      expect(res.status).toBe(404);
+      expect(await res.text()).toBe('');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('preserves the development pilot and the ordinary Reports page', async () => {
+    try {
+      vi.stubEnv('NODE_ENV', 'development');
+      expect((await middleware(makeRequest('http://localhost:3000/pilot/rules'))).status).toBe(200);
+      vi.stubEnv('NODE_ENV', 'production');
+      expect((await middleware(makeRequest('http://localhost:3000/reports'))).status).toBe(200);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

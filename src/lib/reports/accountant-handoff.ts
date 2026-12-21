@@ -108,9 +108,12 @@ export function accountantCsv(report: Handoff, csvCell: (value: string) => strin
     typeof cell === 'string' ? csvCell(cell) : exactAmount(cell.cents)).join(',')).join('\r\n');
 }
 export function accountantPrint(report: Handoff, escapeHtml: (value: string) => string) {
-  const rows = displayRows(report).map(row => '<tr>' + row.map(cell => '<td>' +
-    escapeHtml(typeof cell === 'string' ? cell : exactAmount(cell.cents)) + '</td>').join('') + '</tr>').join('');
+  const rows = displayRows(report).map(row => '<tr>' + row.map(cell => {
+    const value = typeof cell === 'string' ? cell : exactAmount(cell.cents);
+    const keepTogether = typeof cell !== 'string' || /^\d{4}-\d{2}-\d{2}$/u.test(value);
+    return (keepTogether ? '<td class="print-value">' : '<td>') + escapeHtml(value) + '</td>';
+  }).join('') + '</tr>').join('');
   return '<!doctype html><html lang="es"><meta charset="utf-8"><title>Informe para contabilidad</title>' +
-    '<style>body{font:12px system-ui;margin:1rem}table{border-collapse:collapse;width:100%}td{border:1px solid #aaa;padding:.25rem;overflow-wrap:anywhere}tr{break-inside:avoid}</style>' +
+    '<style>body{font:12px system-ui;margin:1rem}table{border-collapse:collapse;width:100%}td{border:1px solid #aaa;padding:.25rem;overflow-wrap:anywhere}.print-value{white-space:nowrap;overflow-wrap:normal;font-variant-numeric:tabular-nums}tr{break-inside:avoid}</style>' +
     '<h1>Informe para contabilidad</h1><p>Saldo calculado no equivale a saldo de libros. Sin determinación tributaria.</p><table>' + rows + '</table></html>';
 }

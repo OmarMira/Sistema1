@@ -34,6 +34,9 @@ export interface AccountTreeRowProps {
   expandedIds: Set<string>;
   childrenMap: Map<string, GlAccountType[]>;
   onToggleExpand: (id: string) => void;
+  selectedAccountId?: string;
+  onSelectAccount?: (account: GlAccountType) => void;
+  onNewSubaccount?: (account: GlAccountType) => void;
   onOpenEdit: (account: GlAccountType) => void;
   onToggleActive: (account: GlAccountType) => void;
   onDeleteClick: (account: GlAccountType) => void;
@@ -47,6 +50,9 @@ export function AccountTreeRow({
   expandedIds,
   childrenMap,
   onToggleExpand,
+  selectedAccountId,
+  onSelectAccount,
+  onNewSubaccount,
   onOpenEdit,
   onToggleActive,
   onDeleteClick,
@@ -56,6 +62,7 @@ export function AccountTreeRow({
   const isExpanded = expandedIds.has(account.id);
   const children = childrenMap.get(account.id) ?? [];
   const isRoot = depth === 0;
+  const isSelected = selectedAccountId === account.id;
 
   return (
     <motion.div
@@ -70,10 +77,33 @@ export function AccountTreeRow({
         <div
           className={cn(
             'group flex items-center gap-2 rounded-md px-3 py-2 transition-colors cursor-pointer select-none',
-            'hover:bg-muted/60',
+            'hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-primary',
+            isSelected && 'bg-primary/15 ring-2 ring-inset ring-primary hover:bg-primary/20',
             !account.isActive && 'opacity-50',
             depth > 0 && 'ml-1',
           )}
+          tabIndex={onSelectAccount ? 0 : undefined}
+          role={onSelectAccount ? 'group' : undefined}
+          aria-label={onSelectAccount ? [account.code, account.name, isSelected && t('accounts.selectionActive')].filter(Boolean).join(' · ') : undefined}
+          aria-keyshortcuts={isSelected ? 'Insert Enter Delete' : undefined}
+          data-selected={isSelected || undefined}
+          onClick={onSelectAccount ? (event) => {
+            if ((event.target as HTMLElement).closest('button, a, input')) return;
+            event.currentTarget.focus();
+            onSelectAccount(account);
+          } : undefined}
+          onKeyDown={onSelectAccount ? (event) => {
+            if (event.target !== event.currentTarget || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.key === ' ' || (event.key === 'Enter' && !isSelected)) {
+              event.preventDefault();
+              onSelectAccount(account);
+            } else if (isSelected && ['Insert', 'Enter', 'Delete'].includes(event.key)) {
+              event.preventDefault();
+              if (event.key === 'Insert' && account.isActive) onNewSubaccount?.(account);
+              if (event.key === 'Enter') onOpenEdit(account);
+              if (event.key === 'Delete') onDeleteClick(account);
+            }
+          } : undefined}
           onDoubleClick={(e) => {
             e.stopPropagation();
             onOpenEdit(account);
@@ -239,6 +269,9 @@ export function AccountTreeRow({
                 expandedIds={expandedIds}
                 childrenMap={childrenMap}
                 onToggleExpand={onToggleExpand}
+                selectedAccountId={selectedAccountId}
+                onSelectAccount={onSelectAccount}
+                onNewSubaccount={onNewSubaccount}
                 onOpenEdit={onOpenEdit}
                 onToggleActive={onToggleActive}
                 onDeleteClick={onDeleteClick}

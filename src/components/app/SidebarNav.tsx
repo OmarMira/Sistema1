@@ -36,10 +36,10 @@ export function SidebarNav({
     if (view === 'accounts') {
       router.push('/accounts');
     } else {
+      setCurrentView(view);
       if (pathname !== '/') {
         router.push('/');
       }
-      setCurrentView(view);
     }
     onNavigate?.();
   }
@@ -60,7 +60,7 @@ export function SidebarNav({
               <span className="text-lg font-semibold tracking-tight">{t('common.appName')}</span>
             </button>
           </TooltipTrigger>
-          <TooltipContent side="right">
+          <TooltipContent side="right" className="pointer-events-none">
             <p>{t('sidebar.logoTooltip')}</p>
           </TooltipContent>
         </Tooltip>
@@ -99,7 +99,7 @@ export function SidebarNav({
                       {t(item.labelKey)}
                     </button>
                   </TooltipTrigger>
-                  <TooltipContent side="right">
+                  <TooltipContent side="right" className="pointer-events-none">
                     <p>{t(item.tooltipKey)}</p>
                   </TooltipContent>
                 </Tooltip>
@@ -122,7 +122,7 @@ export function SidebarNav({
                 {t('aiAssistant.title')}
               </button>
             </TooltipTrigger>
-            <TooltipContent side="right">
+            <TooltipContent side="right" className="pointer-events-none">
               <p>{t('sidebar.aiAssistantTooltip')}</p>
             </TooltipContent>
           </Tooltip>
@@ -142,7 +142,7 @@ export function SidebarNav({
                 {t(settingsItem.labelKey)}
               </button>
             </TooltipTrigger>
-            <TooltipContent side="right">
+            <TooltipContent side="right" className="pointer-events-none">
               <p>{t(settingsItem.tooltipKey)}</p>
             </TooltipContent>
           </Tooltip>
@@ -159,7 +159,7 @@ export function SidebarNav({
                 {t('auth.logout')}
               </button>
             </TooltipTrigger>
-            <TooltipContent side="right">
+            <TooltipContent side="right" className="pointer-events-none">
               <p>{t('sidebar.logoutTooltip')}</p>
             </TooltipContent>
           </Tooltip>

@@ -85,6 +85,10 @@ export const navItems: NavItem[] = [
   },
 ];
 
+export function isSidebarWorkspaceView(view: ViewName): boolean {
+  return view === 'settings' || (view !== 'accounts' && navItems.some(item => item.view === view));
+}
+
 export const settingsItem: NavItem = {
   view: 'settings',
   icon: Settings,

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { isSidebarWorkspaceView } from '@/lib/constants/app-navigation';
 
 export type TenantRole = 'company_admin' | 'employee' | 'viewer';
 
@@ -171,10 +172,11 @@ export const useAuthStore = create<AuthState>()(
               currentView: 'select-company',
             });
           } else if (ownedCompany) {
-            // Still owned: refresh from the server, keeping the current view.
+            // Route changes back from the chart of accounts remount the home page.
+            // Keep the sidebar destination instead of overwriting it during session refresh.
             set({
               activeCompany: ownedCompany,
-              currentView: 'dashboard',
+              currentView: isSidebarWorkspaceView(currentStore.currentView) ? currentStore.currentView : 'dashboard',
             });
           } else {
             // No longer owned: clear it rather than falling back silently.

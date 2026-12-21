@@ -35,6 +35,7 @@ export async function excludePendingHumanDecisions(
 }
 
 export interface SingleRuleApplyInput {
+  reviewedPeriod?: string;
   companyId: string;
   userId: string;
   rule: {
@@ -206,7 +207,9 @@ export async function executeSingleRuleClassificationApply(
       action: 'RULE_APPLIED',
       entity: 'BankRule',
       entityId: rule.id,
-      details: JSON.stringify({ matchedCount: actualMatched, ruleName: rule.name }),
+      details: JSON.stringify({ matchedCount: actualMatched, ruleName: rule.name,
+        ...(input.reviewedPeriod ? { verified: true, period: input.reviewedPeriod } : {}),
+      }),
     },
     tx as any,
   );

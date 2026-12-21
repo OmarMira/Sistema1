@@ -156,3 +156,17 @@ describe('POST /api/learning/rules — duplicate signature guard (S1)', () => {
     expect(mocks.rules).toHaveLength(3);
   });
 });
+
+describe('legacy learning rule draft owns no identity persistence', () => {
+  it.each([undefined, false])('saves an inactive draft without upserting entity context (isActive=%s)', async isActive => {
+    const res = await postRule({
+      pattern: 'synthetic vendor',
+      role: 'PROVEEDOR',
+      conditions: [{ field: 'description', operator: 'contains', value: 'synthetic vendor' }],
+      lockedDirection: 'debit', debitGlAccountId: 'gl-synthetic', isActive,
+    });
+    expect(res.status).toBe(200);
+    expect(mocks.ruleCreate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ isActive: false }) }));
+    expect(mocks.entityContextUpsert).not.toHaveBeenCalled();
+  });
+});

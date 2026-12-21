@@ -879,10 +879,10 @@ RULES:
 5. Return the role in UPPERCASE.
 
 EXAMPLES:
-- "Home Depot" → PROVEEDOR (base role match)
-- "Uber" → PLATAFORMA (new role suggestion — no base/company role fits)
-- "LQ&OM INVESTMENT LLC" → HOLDING (new role suggestion)
-- "Rodrigo Ochoa (renta)" → INQUILINO (base role match)
+- "A fictitious materials supplier" → PROVEEDOR (base role match)
+- "A fictitious ride platform" → PLATAFORMA (new role suggestion — no base/company role fits)
+- "A fictitious investment holding company" → HOLDING (new role suggestion)
+- "A fictitious tenant with a confirmed rental agreement" → INQUILINO (base role match)
 
 All user-facing explanations, account reasons and clarification questions MUST be in ${locale === 'es' ? 'Spanish' : 'English'}, matching the selected language. Do not copy a previous explanation in a different language.
 ${freshRequest ? 'Examples above are illustrative, not facts about the entity being analyzed. Do not infer rent from a name, recurrence or credit direction alone. Distinguish rent receipts (revenue) from security deposits held for others (liabilities). Never treat every transaction of an entity as the same accounting concept.' : ''}`;

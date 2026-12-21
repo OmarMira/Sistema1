@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { inspectRuleAccountScope, withScopedBankAccount, ScopedRuleWriteError } from './scoped-bank-rule-write';
 import { matchReviewedRuleCandidate, type MatchResult } from './apply-all-engine';
 import { db } from '@/lib/db';
@@ -51,6 +53,7 @@ export interface ReviewedApplyMovement {
 }
 
 export interface ReviewedApplyPreviewResult {
+  previewSnapshot: string;
   totalCount: number;
   totalAmount: number;
   matchedRules: Array<{ id: string; name: string; priority: number | null; txIds: string[] }>;
@@ -219,7 +222,7 @@ export async function reviewedApplyPreview(
     ...(periodRange ? [{ periodRange }] : []),
   );
 
-  return buildPreview(match, existing);
+  return buildPreview(companyId, match, existing);
 }
 
 /**
@@ -281,9 +284,24 @@ async function matchPeriod(match: MatchResult): Promise<string | null> {
   return periodOf(match.transactions.map((tx) => isoDate(dateById.get(tx.id))));
 }
 
+type ReviewedAccounts = { glAccountId: string | null; debitGlAccountId: string | null; creditGlAccountId: string | null };
+
+export function computeReviewedSnapshot(
+  companyId: string, ruleId: string, period: string | null,
+  movements: Array<{ id: string; date: string; description: string; amount: number }>,
+  accounts: ReviewedAccounts,
+): string {
+  const rows = movements.map(row => [row.id, row.date, row.description, row.amount])
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const debit = accounts.debitGlAccountId || accounts.glAccountId;
+  const credit = accounts.creditGlAccountId || accounts.glAccountId;
+  return createHash('sha256').update(JSON.stringify([companyId, ruleId, period, debit, credit, rows])).digest('hex');
+}
+
 async function buildPreview(
+  companyId: string,
   match: MatchResult,
-  existing: { id: string; name: string; priority: number | null },
+  existing: { id: string; name: string; priority: number | null } & ReviewedAccounts,
 ): Promise<ReviewedApplyPreviewResult> {
   const txIds = match.transactions.map((tx) => tx.id);
   const dateById = await loadTxDates(txIds);
@@ -296,6 +314,7 @@ async function buildPreview(
     }))
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   return {
+    previewSnapshot: computeReviewedSnapshot(companyId, existing.id, periodOf(movements.map(row => row.date)), movements, existing),
     totalCount: match.totalCount,
     totalAmount: match.totalAmount,
     matchedRules: [
@@ -321,6 +340,7 @@ export interface ApplyReviewedRuleOptions {
    * preview is returned so the caller can re-review the new set.
    */
   reviewedTxIds?: string[];
+  previewSnapshot?: string;
   /**
    * Fase 3 — the period the preview reported ('YYYY-MM' or
    * 'YYYY-MM..YYYY-MM'). When provided, the apply verifies that the current
@@ -384,8 +404,15 @@ export async function applyReviewedRule(
       return {
         appliedCount: 0,
         status: 'STALE_PREVIEW',
-        preview: await buildPreview(match, existing),
+        preview: await buildPreview(companyId, match, existing),
       };
+    }
+  }
+
+  if (options?.previewSnapshot !== undefined) {
+    const preview = await buildPreview(companyId, match, existing);
+    if (preview.previewSnapshot !== options.previewSnapshot) {
+      return { appliedCount: 0, status: 'STALE_PREVIEW', preview };
     }
   }
 
@@ -427,8 +454,44 @@ export async function applyReviewedRule(
   }
 
   const result = await db.$transaction(async (tx) => {
-    return executeSingleRuleClassificationApply(tx, applyInput);
-  });
+    const changed = () => new ScopedRuleWriteError('Reviewed movements changed; preview them again', 409);
+    const currentRule = await tx.bankRule.findFirst({ where: { id: ruleId, companyId } });
+    if (!currentRule?.isActive || JSON.stringify(toCandidate(currentRule)) !== JSON.stringify(candidate)) {
+      throw changed();
+    }
+    const { match: lockedMatch } = await matchReviewedRuleCandidate(
+      tx, companyId, toCandidate(currentRule), ...(periodRange ? [{ periodRange }] : []),
+    );
+    const movementSignature = (rows: typeof match.transactions) =>
+      rows.map(row => JSON.stringify([row.id, Number(row.amount), row.description])).sort();
+    if (JSON.stringify(movementSignature(lockedMatch.transactions)) !== JSON.stringify(movementSignature(match.transactions))) {
+      throw changed();
+    }
+    const lockedDates = await tx.bankTransaction.findMany({
+      where: { id: { in: targetedIds } }, select: { id: true, date: true },
+    });
+    if (lockedDates.length !== targetedIds.length ||
+      lockedDates.some(row => isoDate(row.date) !== isoDate(dateById.get(row.id))) ||
+      (options?.period !== undefined && periodOf(lockedDates.map(row => isoDate(row.date))) !== options.period)) {
+      throw changed();
+    }
+    if (options?.previewSnapshot !== undefined) {
+      const dates = new Map(lockedDates.map(row => [row.id, isoDate(row.date)]));
+      const snapshot = computeReviewedSnapshot(companyId, ruleId, options.period ?? null,
+        lockedMatch.transactions.map(row => ({
+          id: row.id, date: dates.get(row.id) ?? '', description: row.description, amount: Number(row.amount),
+        })), currentRule,
+      );
+      if (snapshot !== options.previewSnapshot) throw changed();
+    }
+    const transactionalClient = tx as unknown as Prisma.TransactionClient;
+    for (const row of lockedDates) await assertActiveFiscalPeriod(companyId, row.date, transactionalClient);
+    const applied = await executeSingleRuleClassificationApply(tx, {
+      ...applyInput, reviewedPeriod: options?.reviewedTxIds ? options.period : undefined,
+    });
+    if (applied.actualMatched !== targetedIds.length) throw changed();
+    return applied;
+  }, { isolationLevel: 'Serializable' });
 
   return { appliedCount: result.actualMatched, status: 'APPLIED' as const };
 }

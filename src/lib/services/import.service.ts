@@ -1593,10 +1593,26 @@ export class ImportService {
       // Level 3: Create journal entries for transactions with auto-assigned GL accounts
       const createdTxs = await tx.bankTransaction.findMany({
         where: { statementId: statement.id, glAccountId: { not: null }, journalEntryId: null },
-        select: { id: true, date: true, amount: true, description: true, glAccountId: true },
+        select: {
+          id: true,
+          date: true,
+          amount: true,
+          description: true,
+          glAccountId: true,
+          matchedRuleId: true,
+        },
       });
       const affectedGlAccountIds = new Set<string>();
       for (const bt of createdTxs) {
+        // "Clasificar sin asentar": a rule whose postingMode is `classify_only`
+        // keeps the GL account (so the accountant report shows the
+        // classification) but NEVER posts. No journal entry, no balance
+        // movement. The movement stays unposted for a human to post.
+        const winnerRule = bt.matchedRuleId ? ruleById.get(bt.matchedRuleId) : undefined;
+        if (winnerRule?.postingMode === 'classify_only') {
+          continue;
+        }
+
         // A transaction falling in a locked/closed fiscal period must not be
         // posted. Abort the whole import (the $transaction rolls back).
         await assertActiveFiscalPeriod(companyId, bt.date, tx as any);

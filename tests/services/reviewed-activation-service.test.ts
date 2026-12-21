@@ -34,7 +34,7 @@ vi.mock('@/lib/services/rule-precedence-apply-all-resolver', () => ({
 }));
 vi.mock('@/lib/services/journal-entry.service', () => ({ JournalEntryService: {} }));
 vi.mock('@/lib/fiscal-period-guard', () => ({ assertActiveFiscalPeriod: vi.fn() }));
-vi.mock('fs/promises', () => ({ readFile: vi.fn(async () => JSON.stringify(['SOCIO', 'OTRO'])) }));
+vi.mock('fs/promises', () => { const readFile = vi.fn(async () => JSON.stringify(['SOCIO', 'OTRO'])); return { default: { readFile }, readFile }; });
 
 import { applyReviewedRule, reviewedApplyPreview } from '@/lib/services/reviewed-activation-service';
 import type { RuleRecord } from '@/lib/services/rule-precedence-import-resolver';
@@ -42,6 +42,7 @@ import type { RuleRecord } from '@/lib/services/rule-precedence-import-resolver'
 const companyId = 'c1';
 const userId = 'u1';
 const ruleId = 'rule-1';
+const txExecutor = { bankRule: { findFirst: m.bankRuleFindFirst }, bankTransaction: { findMany: m.bankTransactionFindMany } };
 
 const activeRule = {
   id: ruleId,
@@ -86,14 +87,42 @@ const matchOf = (transactions: Array<{ id: string; amount: number }>) => ({
 describe('applyReviewedRule — verify the exact reviewed movement set before writing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    m.bankRuleFindFirst.mockResolvedValue(activeRule);
-    m.bankTransactionFindMany.mockResolvedValue([
+    m.bankRuleFindFirst.mockReset().mockResolvedValue(activeRule);
+    m.bankTransactionFindMany.mockImplementation(async (query) => [
       { id: 'tx-a', date: new Date('2026-01-05') },
       { id: 'tx-b', date: new Date('2026-01-12') },
       { id: 'tx-c', date: new Date('2026-01-20') },
       { id: 'tx-d', date: new Date('2026-02-03') },
-    ]);
-    m.transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn('tx-executor'));
+    ].filter(row => query.where.id.in.includes(row.id)));
+    m.transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(txExecutor));
+  });
+
+  it('rejects classify-only rules before opening an accounting transaction', async () => {
+    m.bankRuleFindFirst.mockResolvedValue({ ...activeRule, postingMode: 'classify_only' });
+    await expect(applyReviewedRule(companyId, ruleId, userId)).rejects.toThrow('cannot post to history');
+    expect(m.transaction).not.toHaveBeenCalled();
+    expect(m.executeSingleRuleClassificationApply).not.toHaveBeenCalled();
+  });
+
+  it('rejects a rule switched to classify-only after review and before writing', async () => {
+    m.bankRuleFindFirst.mockResolvedValueOnce(activeRule).mockResolvedValueOnce({ ...activeRule, postingMode: 'classify_only' });
+    m.matchReviewedRuleCandidate.mockResolvedValue(matchOf(reviewedSet));
+    await expect(applyReviewedRule(companyId, ruleId, userId, {
+      reviewedTxIds: ['tx-a', 'tx-b', 'tx-c'],
+    })).rejects.toThrow('Reviewed movements changed');
+    expect(m.executeSingleRuleClassificationApply).not.toHaveBeenCalled();
+  });
+
+  it('blocks the posting batch before any movement write when it contains a classify-only rule', async () => {
+    const engine = await vi.importActual<typeof import('@/lib/services/apply-all-engine')>('@/lib/services/apply-all-engine');
+    const updateManyAndReturn = vi.fn();
+    const executor = {
+      bankRule: { findMany: vi.fn().mockResolvedValue([{ id: ruleId, postingMode: 'classify_only' }]) },
+      bankTransaction: { updateManyAndReturn },
+    };
+    await expect(engine.executeApplyAll(companyId, executor, matchOf(reviewedSet).match as never))
+      .rejects.toMatchObject({ code: 'RULE_CLASSIFY_ONLY' });
+    expect(updateManyAndReturn).not.toHaveBeenCalled();
   });
 
   it('(c) confirming an unchanged list applies exactly that list and nothing else', async () => {
@@ -113,7 +142,7 @@ describe('applyReviewedRule — verify the exact reviewed movement set before wr
 
     expect(m.executeSingleRuleClassificationApply).toHaveBeenCalledTimes(1);
     const [executor, input] = m.executeSingleRuleClassificationApply.mock.calls[0];
-    expect(executor).toBe('tx-executor');
+    expect(executor).toBe(txExecutor);
     // Debit (negative) / credit (non-negative) split covers exactly the reviewed set.
     expect(input.debitIds).toEqual(['tx-a', 'tx-b']);
     expect(input.creditIds).toEqual(['tx-c']);
@@ -192,13 +221,13 @@ describe('applyReviewedRule — verify the exact reviewed movement set before wr
 describe('reviewedApplyPreview — exposes the concrete movement list (date, description, amount) and period', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    m.bankRuleFindFirst.mockResolvedValue(activeRule);
-    m.bankTransactionFindMany.mockResolvedValue([
+    m.bankRuleFindFirst.mockReset().mockResolvedValue(activeRule);
+    m.bankTransactionFindMany.mockImplementation(async (query) => [
       { id: 'tx-a', date: new Date('2026-01-05') },
       { id: 'tx-b', date: new Date('2026-01-12') },
       { id: 'tx-c', date: new Date('2026-01-20') },
       { id: 'tx-d', date: new Date('2026-02-03') },
-    ]);
+    ].filter(row => query.where.id.in.includes(row.id)));
   });
 
   it('returns movements with date/description/amount and the single period covered', async () => {
@@ -238,8 +267,8 @@ const januaryRange = { gte: new Date(Date.UTC(2026, 0, 1)), lt: new Date(Date.UT
 describe('Fase 3c — the optional period scopes BOTH preview and apply through ONE parsed range', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    m.bankRuleFindFirst.mockResolvedValue(activeRule);
-    m.transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn('tx-executor'));
+    m.bankRuleFindFirst.mockReset().mockResolvedValue(activeRule);
+    m.transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn(txExecutor));
   });
 
   it('reviewedApplyPreview forwards the parsed period range to the reviewed match', async () => {

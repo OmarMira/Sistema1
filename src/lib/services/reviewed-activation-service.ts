@@ -367,6 +367,9 @@ export async function applyReviewedRule(
   const existing = await db.bankRule.findFirst({ where: { id: ruleId, companyId } });
   if (!existing) throw new ScopedRuleWriteError('Rule not found', 404);
   if (!existing.isActive) throw new ScopedRuleWriteError('Rule must be active to apply', 409);
+  if (existing.postingMode === 'classify_only') {
+    throw new ScopedRuleWriteError('This rule only classifies; it cannot post to history.', 409);
+  }
 
   const candidate = toCandidate(existing);
   // Fase 3c — the confirmed period scopes the fresh match itself: rows outside
@@ -459,6 +462,7 @@ export async function applyReviewedRule(
     if (!currentRule?.isActive || JSON.stringify(toCandidate(currentRule)) !== JSON.stringify(candidate)) {
       throw changed();
     }
+    if (currentRule.postingMode === 'classify_only') throw changed();
     const { match: lockedMatch } = await matchReviewedRuleCandidate(
       tx, companyId, toCandidate(currentRule), ...(periodRange ? [{ periodRange }] : []),
     );
@@ -487,7 +491,7 @@ export async function applyReviewedRule(
     const transactionalClient = tx as unknown as Prisma.TransactionClient;
     for (const row of lockedDates) await assertActiveFiscalPeriod(companyId, row.date, transactionalClient);
     const applied = await executeSingleRuleClassificationApply(tx, {
-      ...applyInput, reviewedPeriod: options?.reviewedTxIds ? options.period : undefined,
+      ...applyInput, rule: { ...applyInput.rule, postingMode: currentRule.postingMode }, reviewedPeriod: options?.reviewedTxIds ? options.period : undefined,
     });
     if (applied.actualMatched !== targetedIds.length) throw changed();
     return applied;

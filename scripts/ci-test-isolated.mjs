@@ -158,12 +158,10 @@ async function run(args) {
       throw new Error(`psql exited ${lastCode} while preparing ${database} (see runner stderr for the statement's own error output)`);
     };
     for (const database of ['accountexpress_test', 'registration_test', 'clean_identity_test', 'accountexpress_bootstraptest']) {
-      if (database !== 'accountexpress_test') await sql(`CREATE ROLE ${database} LOGIN PASSWORD '${password}'`);
-      if (database === 'accountexpress_test') await sql(`CREATE DATABASE ${database} OWNER identity_test`); else await sql(`CREATE DATABASE ${database} OWNER identity_test`);
-      // PostgreSQL 15+: CREATE TYPE requires ownership of the public schema.
-      // Each database connects as its own role (identity_test for the main DB,
-      // same-name role for the rest), so ownership must transfer to that role.
       const dbUser = database === 'accountexpress_test' ? 'identity_test' : database;
+      if (dbUser !== 'identity_test') await sql(`CREATE ROLE ${dbUser} LOGIN PASSWORD '${password}'`);
+      // The migration role must own its dedicated test database and public schema.
+      await sql(`CREATE DATABASE ${database} OWNER ${dbUser}`);
       await sql(`GRANT ALL ON SCHEMA public TO ${dbUser}; ALTER SCHEMA public OWNER TO ${dbUser}`, database);
       await sql('CREATE EXTENSION IF NOT EXISTS pg_trgm', database);
     }
@@ -179,7 +177,7 @@ async function run(args) {
       ...(process.platform === 'win32' ? [['Node installer tests', () => exec(process.execPath, ['--test', ...fs.readdirSync(path.join(root, 'tests', 'installer')).filter(file => file.endsWith('.test.cjs')).map(file => path.join('tests', 'installer', file))], mainEnv, false, stageTimeoutMs)]] : []),
       ['identity contracts/concurrency', () => vitest('vitest.identity-integration.config.ts', { ...common, DATABASE_URL: url('identity_phase_a', 'identity_test') })],
       ['bootstrap security/recovery/memory', async () => {
-        const schema = await tool('prisma/build/index.js', ['db', 'push', '--skip-generate'], bootstrapEnv);
+        const schema = await tool('prisma/build/index.js', ['migrate', 'deploy'], bootstrapEnv);
         return schema.code === 0 ? vitest('vitest.forensic-f9.config.ts', bootstrapEnv) : schema;
       }],
       // The portable/bootstrap recovery suite used to be invisible to CI: nothing
@@ -197,8 +195,8 @@ async function run(args) {
       }],
       // The startup self-migration contract was the other suite nothing invoked.
       // A real boot must find an EMPTY schema and apply every migration itself, so
-      // the disposable database is recreated here: the bootstrap stage left it with
-      // `db push`, which would make the contract a vacuous no-op. WITH (FORCE)
+      // the disposable database is recreated here: the bootstrap stage already
+      // built its schema, which would make the contract a vacuous no-op. WITH (FORCE)
       // closes Prisma's pooled connections so the drop cannot be blocked.
       ['startup self-migrations (applies every migration)', async () => {
         await sql('DROP DATABASE IF EXISTS accountexpress_bootstraptest WITH (FORCE)', 'accountexpress_test', 'identity_test');
@@ -212,7 +210,7 @@ async function run(args) {
     ]) {
       const stageEnv = { ...common, DATABASE_URL: url(database), [`${prefix}_TEST_PORT`]: port, [`${prefix}_TEST_OWNED`]: owner };
       stages.push([database, async () => {
-        const schema = await tool('prisma/build/index.js', ['db', 'push', '--skip-generate'], stageEnv);
+        const schema = await tool('prisma/build/index.js', ['migrate', 'deploy'], stageEnv);
         return schema.code === 0 ? vitest(config, stageEnv) : schema;
       }]);
     }

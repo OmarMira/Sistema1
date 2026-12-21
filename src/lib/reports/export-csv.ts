@@ -1,5 +1,16 @@
 import { csvCell } from '@/lib/csv-cell';
 
+/**
+ * Hard row cap for every CSV export (S23a).
+ *
+ * These endpoints used to stream whatever the database held. A 50k-row ceiling
+ * keeps a single request from pinning the Node process and the client's memory.
+ * Over the cap the export is REFUSED (413) instead of silently truncated: a
+ * bookkeeping export that quietly drops rows is worse than one that asks for a
+ * narrower date range.
+ */
+export const MAX_EXPORT_ROWS = 50_000;
+
 interface AccountRow {
   code: string;
   name: string;

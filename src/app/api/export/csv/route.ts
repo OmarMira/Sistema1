@@ -1,3 +1,4 @@
+import { exportAccountantHandoff } from '@/lib/reports/accountant-handoff-export';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
@@ -6,16 +7,7 @@ import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
 import { recordDirectReportExport } from '@/lib/reports/direct-export-audit';
 import { csvCell } from '@/lib/csv-cell';
 
-/**
- * Hard row cap for every CSV export (S23a).
- *
- * These endpoints used to stream whatever the database held. A 50k-row ceiling
- * keeps a single request from pinning the Node process and the client's memory.
- * Over the cap the export is REFUSED (413) instead of silently truncated: a
- * bookkeeping export that quietly drops rows is worse than one that asks for a
- * narrower date range.
- */
-export const MAX_EXPORT_ROWS = 50_000;
+import { MAX_EXPORT_ROWS } from '@/lib/reports/export-csv';
 
 type CsvExport = {
   csvContent: string;
@@ -36,6 +28,7 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
 
   const { searchParams } = new URL(request.url);
   const type = searchParams.get('type');
+  if (type === 'accountant_handoff') return exportAccountantHandoff({ companyId, userId }, 'csv', searchParams);
 
   // H2: validate caller-supplied dates BEFORE any Prisma condition. Invalid
   // dates used to become Invalid Date → PrismaClientValidationError → generic

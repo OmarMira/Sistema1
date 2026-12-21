@@ -26,6 +26,7 @@ export function TransactionListingTab({ companyId }: { companyId?: string }) {
   const [startDate, setStartDate] = useState(thirtyDaysAgo);
   const [endDate, setEndDate] = useState(today);
   const [glAccountId, setGlAccountId] = useState('');
+  const [includeDescriptions, setIncludeDescriptions] = useState(false);
   const [page, setPage] = useState(1);
   const [data, setData] = useState<TransactionResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -60,11 +61,12 @@ export function TransactionListingTab({ companyId }: { companyId?: string }) {
     return () => { cancelled = true; };
   }, [companyId, startDate, endDate, glAccountId, page, refreshKey]);
 
-  function handleExport(format: 'csv' | 'pdf') {
+  function handleExport(format: 'csv' | 'pdf', type: 'transactions' | 'accountant_handoff' = 'transactions') {
     if (!companyId) return;
     const base = format === 'csv' ? '/api/export/csv' : '/api/export/pdf';
-    const params = new URLSearchParams({ type: 'transactions', companyId, startDate, endDate });
-    if (glAccountId) params.set('glAccountId', glAccountId);
+    const params = new URLSearchParams({ type, companyId, startDate, endDate });
+    if (type === 'transactions' && glAccountId) params.set('glAccountId', glAccountId);
+    if (type === 'accountant_handoff' && includeDescriptions) params.set('includeDescriptions', '1');
     window.open(`${base}?${params}`, '_blank');
   }
 
@@ -95,6 +97,20 @@ export function TransactionListingTab({ companyId }: { companyId?: string }) {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          <div className="space-y-2 rounded-md border p-3">
+            <p className="text-sm font-medium">{t('reports.accountantHandoff')}</p>
+            <p className="text-xs text-muted-foreground">{t('reports.accountantScope')}</p>
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={includeDescriptions} onChange={event => setIncludeDescriptions(event.target.checked)} />
+              {t('reports.accountantDescriptions')}
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" disabled={!companyId || !startDate || !endDate}
+                onClick={() => handleExport('csv', 'accountant_handoff')}>{t('reports.accountantCsv')}</Button>
+              <Button variant="outline" size="sm" disabled={!companyId || !startDate || !endDate}
+                onClick={() => handleExport('pdf', 'accountant_handoff')}>{t('reports.accountantPrint')}</Button>
+            </div>
+          </div>
           {/* Filters */}
           <div className="flex flex-wrap gap-3">
             <div className="flex items-center gap-2">

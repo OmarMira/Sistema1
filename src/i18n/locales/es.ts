@@ -944,6 +944,11 @@ const es = {
     varianceLabel: 'Varianza',
   },
   reports: {
+    accountantHandoff: 'Informe para contabilidad',
+    accountantScope: 'Usa las fechas elegidas y todas las cuentas bancarias de esta empresa. No envía el informe a nadie.',
+    accountantDescriptions: 'Incluir descripciones (pueden contener datos personales)',
+    accountantCsv: 'Descargar informe CSV',
+    accountantPrint: 'Abrir para imprimir / guardar PDF',
     title: 'Reportes',
     exportModalTitle: 'Exportar Reportes Financieros',
     balanceSheet: 'Balance General',

@@ -10,7 +10,7 @@ export async function recordDirectReportExport(
 ) {
   const dateScope = type === 'trial_balance'
     ? { asOfDate: params.get('asOfDate') }
-    : type === 'transactions'
+    : type === 'transactions' || type === 'accountant_handoff'
       ? { startDate: params.get('startDate'), endDate: params.get('endDate') }
       : {};
   await createAuditLogWithRetry({

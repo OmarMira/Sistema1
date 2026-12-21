@@ -933,6 +933,11 @@ const en = {
     varianceLabel: 'Variance',
   },
   reports: {
+    accountantHandoff: 'Accountant handoff',
+    accountantScope: 'Uses the selected dates and all bank accounts for this company. It does not send the report to anyone.',
+    accountantDescriptions: 'Include descriptions (may contain personal information)',
+    accountantCsv: 'Download handoff CSV',
+    accountantPrint: 'Open to print / save PDF',
     title: 'Reports',
     exportModalTitle: 'Export Financial Reports',
     balanceSheet: 'Balance Sheet',

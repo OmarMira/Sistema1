@@ -1,3 +1,4 @@
+import { exportAccountantHandoff } from '@/lib/reports/accountant-handoff-export';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
@@ -17,6 +18,7 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
 
   const { searchParams } = new URL(request.url);
   const type = searchParams.get('type');
+  if (type === 'accountant_handoff') return exportAccountantHandoff({ companyId, userId }, 'print', searchParams);
 
   // H2: validate caller-supplied dates BEFORE any Prisma condition. Invalid
   // dates used to become Invalid Date → PrismaClientValidationError → generic

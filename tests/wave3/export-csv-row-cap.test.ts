@@ -52,7 +52,8 @@ vi.mock('@/lib/sessions', () => ({
 }));
 
 import { db } from '@/lib/db';
-import { GET as csvGET, MAX_EXPORT_ROWS } from '@/app/api/export/csv/route';
+import { GET as csvGET } from '@/app/api/export/csv/route';
+import { MAX_EXPORT_ROWS } from '@/lib/reports/export-csv';
 
 function makeRequest(query: string): NextRequest {
   return new NextRequest(`http://localhost/api/export/csv?companyId=c1${query}`);

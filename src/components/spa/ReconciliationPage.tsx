@@ -70,6 +70,8 @@ import type {
 } from '@/lib/types/reconciliation';
 
 /* ─── Component ─── */
+const statusTabClass = 'min-h-9 flex-none cursor-pointer whitespace-normal rounded-md border-muted-foreground/50 bg-card px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-accent dark:bg-card dark:text-foreground data-[state=active]:border-primary data-[state=active]:bg-primary data-[state=active]:text-primary-foreground dark:data-[state=active]:border-primary dark:data-[state=active]:bg-primary dark:data-[state=active]:text-primary-foreground';
+
 export function ReconciliationPage() {
   const t = useLanguageStore((s) => s.t);
   const language = useLanguageStore((s) => s.language);
@@ -997,18 +999,18 @@ export function ReconciliationPage() {
                   value={statusFilter}
                   onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}
                 >
-                  <TabsList className="h-auto flex-wrap justify-start gap-1">
-                    <TabsTrigger value="unreconciled" className="text-xs px-3 h-6">
+                  <TabsList className="h-auto flex-wrap justify-start gap-2 bg-transparent p-0" >
+                    <TabsTrigger value="unreconciled" className={statusTabClass}>
                       {t('reconciliation.showUnreconciled')} ({summary.unreconciledCount})
                     </TabsTrigger>
-                    <TabsTrigger value="pending_review" className="text-xs px-3 h-6">
+                    <TabsTrigger value="pending_review" className={statusTabClass}>
                       <AlertTriangle className="size-3 mr-1 text-warning" />
                       {t('reconciliation.report.pendingReview')} ({summary.pendingReviewCount})
                     </TabsTrigger>
-                    <TabsTrigger value="reconciled" className="text-xs px-3 h-6">
+                    <TabsTrigger value="reconciled" className={statusTabClass}>
                       {t('reconciliation.showReconciled')} ({summary.reconciledCount})
                     </TabsTrigger>
-                    <TabsTrigger value="all" className="text-xs px-3 h-6">
+                    <TabsTrigger value="all" className={statusTabClass}>
                       {t('reconciliation.showAll')} ({summary.totalTransactions})
                     </TabsTrigger>
                   </TabsList>

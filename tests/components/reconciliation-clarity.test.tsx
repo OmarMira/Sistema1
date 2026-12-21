@@ -118,3 +118,21 @@ it('localizes the preparation context in English without raw translation keys', 
   expect(page.container.textContent).not.toContain('reconciliation.report.');
   expect(screen.getByRole('tab', { name: /Pending internal review/ })).toBeTruthy();
 });
+
+it('marks the selected status clearly and changes the filter without posting', async () => {
+  await openPage();
+  const tabs = screen.getAllByRole('tab');
+  expect(tabs).toHaveLength(4);
+  expect(tabs.every(tab => tab.classList.contains('border-muted-foreground/50') && tab.classList.contains('min-h-9'))).toBe(true);
+  const open = screen.getByRole('tab', { name: /Mostrar Sin Conciliar/i });
+  const reconciled = screen.getByRole('tab', { name: /Mostrar Conciliadas/i });
+  expect(open.getAttribute('aria-selected')).toBe('true');
+  expect(reconciled.getAttribute('aria-selected')).toBe('false');
+  fireEvent.mouseDown(reconciled, { button: 0, ctrlKey: false });
+  await waitFor(() => expect(reconciled.getAttribute('aria-selected')).toBe('true'));
+  expect(open.getAttribute('aria-selected')).toBe('false');
+  // Auto-preview is a read-only POST; it never applies or stores the result.
+  const writes = fetchMock.mock.calls.filter(([url, init]) =>
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(init?.method ?? '') && !String(url).includes('/api/reconciliation/auto-preview'));
+  expect(writes).toEqual([]);
+});

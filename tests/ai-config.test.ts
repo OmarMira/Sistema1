@@ -10,6 +10,7 @@ const mockDbStore: Record<string, string> = {};
 vi.mock('@/lib/db', () => ({
   db: {
     systemConfig: {
+      findMany: vi.fn(async ({ where: { key: { in: wanted } } }: { where: { key: { in: string[] } } }) => Object.entries(mockDbStore).filter(([key]) => wanted.includes(key)).map(([key,value]) => ({key,value}))),
       findUnique: vi.fn(async ({ where: { key } }: { where: { key: string } }) => {
         const value = mockDbStore[key];
         return value ? { key, value } : null;
@@ -51,7 +52,7 @@ describe('ai-config decrypt failure', () => {
   it('throws recovery message when decrypt fails (different SESSION_SECRET)', async () => {
     // Step 1: Encrypt with SECRET_A
     const { encrypt } = await import('@/lib/crypto');
-    const encryptedKey = encrypt(TEST_API_KEY);
+    const encryptedKey = await encrypt(TEST_API_KEY);
 
     // Step 2: Store in mock DB
     mockDbStore['ai_encrypted_key'] = encryptedKey;
@@ -74,7 +75,7 @@ describe('ai-config decrypt failure', () => {
 
   it('error message does not expose the API key', async () => {
     const { encrypt } = await import('@/lib/crypto');
-    const encryptedKey = encrypt(TEST_API_KEY);
+    const encryptedKey = await encrypt(TEST_API_KEY);
 
     mockDbStore['ai_encrypted_key'] = encryptedKey;
     mockDbStore['ai_model'] = 'gpt-4o';
@@ -100,7 +101,7 @@ describe('ai-config decrypt failure', () => {
 
   it('error message does not expose the ciphertext', async () => {
     const { encrypt } = await import('@/lib/crypto');
-    const encryptedKey = encrypt(TEST_API_KEY);
+    const encryptedKey = await encrypt(TEST_API_KEY);
 
     mockDbStore['ai_encrypted_key'] = encryptedKey;
     mockDbStore['ai_model'] = 'gpt-4o';
@@ -124,7 +125,7 @@ describe('ai-config decrypt failure', () => {
 
   it('suggests re-saving configuration', async () => {
     const { encrypt } = await import('@/lib/crypto');
-    const encryptedKey = encrypt(TEST_API_KEY);
+    const encryptedKey = await encrypt(TEST_API_KEY);
 
     mockDbStore['ai_encrypted_key'] = encryptedKey;
     mockDbStore['ai_model'] = 'gpt-4o';
@@ -149,7 +150,7 @@ describe('ai-config decrypt failure', () => {
 
   it('works correctly with matching SESSION_SECRET', async () => {
     const { encrypt } = await import('@/lib/crypto');
-    const encryptedKey = encrypt(TEST_API_KEY);
+    const encryptedKey = await encrypt(TEST_API_KEY);
 
     mockDbStore['ai_encrypted_key'] = encryptedKey;
     mockDbStore['ai_model'] = 'gpt-4o';

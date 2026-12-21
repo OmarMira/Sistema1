@@ -1,12 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // ─── Mocks ────────────────────────────────────────────────────────────────
 
 const mockDb: Record<string, { key: string; value: string }[]> = {};
 
-vi.mock('@/lib/db', () => ({
-  db: {
+vi.mock('@/lib/db', () => {
+  const mock = {
     systemConfig: {
+      findMany: vi.fn(async ({ where: { key: { in: wanted } } }: { where: { key: { in: string[] } } }) => (mockDb.systemConfig ?? []).filter(row => wanted.includes(row.key))),
       findUnique: vi.fn(({ where: { key } }: { where: { key: string } }) => {
         const rows = mockDb.systemConfig ?? [];
         return Promise.resolve(rows.find((r) => r.key === key) ?? null);
@@ -24,8 +25,9 @@ vi.mock('@/lib/db', () => ({
         },
       ),
     },
-  },
-}));
+  };
+  return { db: { ...mock, $transaction: (fn: (tx: typeof mock) => unknown) => fn(mock) } };
+});
 
 vi.mock('@/lib/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },

@@ -80,12 +80,6 @@ vi.mock('@/lib/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock('@/lib/constants/ai-config', () => ({
-  AI_CONFIG: {
-    STORAGE_KEYS_SET: new Set(['ai_encrypted_key', 'ai_model', 'ai_base_url']),
-  },
-}));
-
 // Only the UUID is pinned: the snapshot seal is real cryptography in the unit
 // under test, so every other primitive must stay the genuine one.
 vi.mock('crypto', async (importOriginal) => {
@@ -131,6 +125,7 @@ describe('createBackup AI config protection', () => {
       { key: 'ai_encrypted_key', value: 'should-be-excluded' },
       { key: 'ai_model', value: 'should-be-excluded' },
       { key: 'ai_base_url', value: 'should-be-excluded' },
+      { key: 'ai_provider_profile:openrouter', value: 'should-be-excluded' },
       { key: 'normal_setting', value: 'keep-me' },
     );
     mockUUID = '11111111-1111-1111-1111-111111111111';
@@ -154,4 +149,15 @@ describe('createBackup AI config protection', () => {
     expect(exported).toBe(false);
     expect(raw).not.toContain('ai_encrypted_key');
   });
+});
+
+it('filters all legacy AI settings and provider profiles from restored backups', async () => {
+  const { filterSensitiveSystemConfig } = await import('@/lib/backup');
+  const normal = { key: 'normal_setting', value: 'keep-me' };
+  expect(filterSensitiveSystemConfig([
+    { key: 'ai_encrypted_key', value: 'synthetic' },
+    { key: 'ai_provider_profile:openrouter', value: 'synthetic' },
+    { key: 'ai_provider_profile:future-provider', value: 'synthetic' },
+    normal,
+  ])).toEqual([normal]);
 });

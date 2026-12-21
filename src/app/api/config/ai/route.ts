@@ -2,9 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireCurrentUserId } from '@/lib/context-storage';
 import { requireGlobalAdminRole } from '@/lib/rbac';
-import { safeFetch } from '@/lib/security/safe-fetch';
-import { prepareAiRequestBody } from '@/lib/ai-provider-request';
-import { getAiConfig, isMaskedKeyPayload, maskAiApiKey, setAiConfig, setAiConfigMetadata, type AiConfig } from '@/lib/ai-config';
+import { activateAiProviderProfile, getAiConfig, listSavedAiProviders, isMaskedKeyPayload, maskAiApiKey } from '@/lib/ai-config';
 import {
   AI_CONFIG,
   AiProviderReconfigurationError,
@@ -22,33 +20,9 @@ export const GET = apiHandler(
     try {
       const config = await getAiConfig();
       const maskedKey = maskAiApiKey(config.apiKey);
+      const profiles = await listSavedAiProviders();
 
       logger.info('[AI CONFIG GET]', { model: config.model, baseUrl: config.baseUrl, providerId: config.providerId });
-
-      let aiAlive = false;
-      try {
-        const verifyRes = await safeFetch(`${config.baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
-          },
-          body: JSON.stringify(prepareAiRequestBody(config.baseUrl, {
-            model: config.model || AI_CONFIG.DEFAULT_MODEL,
-            messages: [{ role: 'user', content: 'ping' }],
-            max_tokens: 128,
-          })),
-          signal: AbortSignal.timeout(10000),
-        });
-        if (verifyRes.ok) {
-          const data = await verifyRes.json().catch(() => null);
-          const content = data?.choices?.[0]?.message?.content;
-          aiAlive = typeof content === 'string' && content.trim().length > 0;
-        }
-      } catch {
-        aiAlive = false;
-      }
 
       return NextResponse.json({
         isSaved: true,
@@ -56,7 +30,7 @@ export const GET = apiHandler(
         model: config.model,
         baseUrl: config.baseUrl,
         providerId: config.providerId,
-        aiAlive,
+        profiles,
       });
     } catch (err) {
       if (err instanceof AiProviderReconfigurationError) {
@@ -65,7 +39,6 @@ export const GET = apiHandler(
           isSaved: true,
           needsReconfiguration: true,
           code: 'AI_PROVIDER_RECONFIGURATION_REQUIRED',
-          aiAlive: false,
         });
       }
       logger.error('[AI CONFIG GET] Failed to load config', { error: err instanceof Error ? err.message : String(err) });
@@ -74,57 +47,6 @@ export const GET = apiHandler(
   },
   { requireMembership: false },
 );
-
-async function readStoredConfig(): Promise<AiConfig | null> {
-  try {
-    return await getAiConfig();
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Save request that carries the masked placeholder instead of a real key: the
- * user did not change the key, so the stored one is kept and never re-encrypted.
- * Only metadata (model) may change; switching provider requires a new key.
- */
-async function saveWithUnchangedKey(params: {
-  model: unknown;
-  resolvedBaseUrl: string;
-}): Promise<NextResponse> {
-  const stored = await readStoredConfig();
-  if (!stored) {
-    return NextResponse.json(
-      { error: 'No hay una clave de API válida guardada. Ingresá tu clave para activar la IA.' },
-      { status: 400 },
-    );
-  }
-
-  if (stored.baseUrl !== params.resolvedBaseUrl) {
-    return NextResponse.json(
-      {
-        error: 'Para cambiar de proveedor tenés que ingresar la clave de API del nuevo proveedor.',
-        code: 'AI_KEY_REQUIRED_FOR_PROVIDER_CHANGE',
-      },
-      { status: 400 },
-    );
-  }
-
-  const nextModel =
-    typeof params.model === 'string' && params.model.trim() ? params.model.trim() : stored.model;
-
-  // The stored key and baseUrl stay exactly as they are; only the model can move.
-  if (nextModel !== stored.model) {
-    await setAiConfigMetadata({ model: nextModel, baseUrl: stored.baseUrl });
-    logger.info('[AI CONFIG] Saved metadata with unchanged key', { model: nextModel });
-  }
-
-  return NextResponse.json({
-    success: true,
-    providerId: stored.providerId,
-    keyUnchanged: true,
-  });
-}
 
 export const POST = apiHandler(
   async (request: NextRequest, context: RouteContext) => {
@@ -168,20 +90,19 @@ export const POST = apiHandler(
         resolvedBaseUrl = AI_CONFIG.BASE_URL;
       }
 
-      // Never persist the masked placeholder: the UI echoes back what GET returned,
-      // and a verify response of success-with-warning (HTTP 429) used to let it be
-      // encrypted over the real key, destroying it.
-      if (isMaskedKeyPayload(apiKey)) {
-        return await saveWithUnchangedKey({ model, resolvedBaseUrl });
+      const selected = providerIdForCanonicalBaseUrl(resolvedBaseUrl);
+      if (!selected) throw new AiProviderReconfigurationError();
+      const keyUnchanged = isMaskedKeyPayload(apiKey);
+      if (typeof apiKey !== 'string' || (!keyUnchanged && apiKey.trim().length < 8)) {
+        return NextResponse.json({ code: 'AI_NOT_CONFIGURED' }, { status: 400 });
       }
-
-      // Persist to DB — encrypts internally via setAiConfig and clears the cache.
-      await setAiConfig({ apiKey, model, baseUrl: resolvedBaseUrl });
-
-      return NextResponse.json({
-        success: true,
-        providerId: providerIdForCanonicalBaseUrl(resolvedBaseUrl),
-      });
+      const saved = await activateAiProviderProfile(
+        selected, typeof model === 'string' ? model : undefined, keyUnchanged ? undefined : apiKey,
+      );
+      if (!saved) {
+        return NextResponse.json({ code: 'AI_KEY_REQUIRED_FOR_PROVIDER_CHANGE', error: 'No hay una clave de API válida guardada para este proveedor.' }, { status: 400 });
+      }
+      return NextResponse.json({ success: true, providerId: selected, ...(keyUnchanged ? { keyUnchanged: true } : {}) });
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
       logger.error('[AI CONFIG] Failed to save configuration', { error: errMsg });

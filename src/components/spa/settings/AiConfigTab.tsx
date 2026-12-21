@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useLanguageStore } from '@/store/language-store';
 import { AI_PROVIDERS, type ProviderId } from '@/lib/constants/ai-config';
 
-function getProviderInstructions(isEn: boolean): Record<ProviderId, { steps: string[]; link: string; linkLabel: string; keyHint: string }> {
+function getProviderInstructions(isEn: boolean): Partial<Record<ProviderId, { steps: string[]; link: string; linkLabel: string; keyHint: string }>> {
   return {
     openrouter: {
       steps: isEn
@@ -97,21 +97,29 @@ export default function AiConfigTab() {
   const [provider, setProvider] = useState<ProviderId>('openrouter');
   const [apiKey, setApiKey] = useState('');
   const [savedKeyDisplay, setSavedKeyDisplay] = useState<string | null>(null);
-  const [savedProvider, setSavedProvider] = useState<ProviderId | null>(null);
+  const [activeProvider, setActiveProvider] = useState<ProviderId | null>(null);
+  const [profiles, setProfiles] = useState<Partial<Record<ProviderId, {apiKey: string; model: string}>>>({});
   const [model, setModel] = useState<string>(AI_PROVIDERS[0].defaultModel);
   const [status, setStatus] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [configLoading, setConfigLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
   const [showKey, setShowKey] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
-  const [aiAlive, setAiAlive] = useState<boolean | null>(null);
   const [needsReconfiguration, setNeedsReconfiguration] = useState(false);
   const revision = useRef(0);
   const verifiedRevision = useRef<number | null>(null);
-  const instructions = getProviderInstructions(isEn)[provider];
-  const recommendation = AI_PROVIDERS.find(item => item.id === provider)!.defaultModel;
-  const keyUnchanged = savedProvider === provider && savedKeyDisplay !== null && apiKey.trim() === savedKeyDisplay;
+  const selectedProvider = AI_PROVIDERS.find(item => item.id === provider)!;
+  const recommendation = selectedProvider.defaultModel;
+  const instructions = getProviderInstructions(isEn)[provider] ?? {
+    steps: isEn ? ['Open the provider console and create an API key for your account.']
+      : ['Abrí la consola del proveedor y creá una clave para tu cuenta.'],
+    link: 'keyUrl' in selectedProvider ? selectedProvider.keyUrl : '',
+    linkLabel: (isEn ? 'Open ' : 'Abrir ') + selectedProvider.name,
+    keyHint: isEn ? 'Your API key' : 'Tu clave de API',
+  };
+  const keyUnchanged = savedKeyDisplay !== null && apiKey.trim() === savedKeyDisplay;
 
   useEffect(() => {
     let active = true;
@@ -122,18 +130,30 @@ export default function AiConfigTab() {
       if (!active || revision.current !== 0) return;
       setIsSaved(data.isSaved === true);
       setNeedsReconfiguration(data.needsReconfiguration === true);
-      setAiAlive(typeof data.aiAlive === 'boolean' ? data.aiAlive : null);
+      const savedProfiles: typeof profiles = {};
+      for (const item of Array.isArray(data.profiles) ? data.profiles : []) {
+        const id = AI_PROVIDERS.find(p => p.id === item.providerId)?.id;
+        if (id && typeof item.apiKey === 'string' && typeof item.model === 'string') {
+          savedProfiles[id] = { apiKey: item.apiKey, model: item.model };
+        }
+      }
       if (data.isSaved && !data.needsReconfiguration) {
         const selected = AI_PROVIDERS.find(item => item.id === data.providerId);
-        if (selected) { setProvider(selected.id); setSavedProvider(selected.id); }
+        if (selected) {
+          setProvider(selected.id); setActiveProvider(selected.id);
+          if (typeof data.apiKey === 'string' && typeof data.model === 'string') {
+            savedProfiles[selected.id] = { apiKey: data.apiKey, model: data.model };
+          }
+        }
         if (typeof data.apiKey === 'string') { setApiKey(data.apiKey); setSavedKeyDisplay(data.apiKey); }
         if (typeof data.model === 'string' && data.model.trim()) setModel(data.model);
       }
+      setProfiles(savedProfiles);
     }).catch(() => {
       if (active) setStatus(isEn ? '❌ Could not load saved settings. Retry before editing.' : '❌ No se pudo cargar la configuración guardada. Reintentá antes de editar.');
     }).finally(() => { if (active) setConfigLoading(false); });
     return () => { active = false; };
-  }, [isEn]);
+  }, [isEn, refresh]);
 
   function invalidateVerification() {
     revision.current += 1;
@@ -145,9 +165,10 @@ export default function AiConfigTab() {
   function handleProviderChange(id: ProviderId) {
     invalidateVerification();
     setProvider(id);
-    setModel(AI_PROVIDERS.find(item => item.id === id)!.defaultModel);
-    setApiKey('');
-    setSavedKeyDisplay(null);
+    const profile = profiles[id];
+    setModel(profile?.model ?? AI_PROVIDERS.find(item => item.id === id)!.defaultModel);
+    setApiKey(profile?.apiKey ?? '');
+    setSavedKeyDisplay(profile?.apiKey ?? null);
     setShowKey(false);
   }
 
@@ -227,9 +248,10 @@ export default function AiConfigTab() {
       }
       const normalizedKey = apiKey.trim();
       const mask = keyUnchanged ? normalizedKey : normalizedKey.slice(0, 4) + '...' + normalizedKey.slice(-4);
-      setApiKey(mask); setSavedKeyDisplay(mask); setSavedProvider(provider); setShowKey(false);
+      setApiKey(mask); setSavedKeyDisplay(mask); setActiveProvider(provider); setShowKey(false);
+      setProfiles(previous => ({ ...previous, [provider]: { apiKey: mask, model: model.trim() } }));
       localStorage.setItem('ai_key_saved', 'true');
-      setIsSaved(true); setAiAlive(true); setNeedsReconfiguration(false);
+      setIsSaved(true); setNeedsReconfiguration(false);
       setStatus(isEn ? '✅ Settings saved. AI is ready to test.' : '✅ Configuración guardada. La IA está lista para probar.');
     } catch {
       if (version === revision.current) setStatus(isEn ? '❌ Could not save the settings. Retry.' : '❌ No se pudo guardar la configuración. Reintentá.');
@@ -240,7 +262,7 @@ export default function AiConfigTab() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto bg-white rounded-xl shadow-md p-6 border border-border">
+    <div className="max-w-5xl mx-auto bg-card text-card-foreground rounded-xl shadow-md p-6 border border-border">
       <h2 className="text-2xl font-bold text-foreground mb-1 flex items-center gap-2">
         <span>🤖</span> {t('aiAssistant.configTitle')}
       </h2>
@@ -281,10 +303,33 @@ export default function AiConfigTab() {
               onChange={(e) => handleProviderChange(e.target.value as ProviderId)}
             >
               {AI_PROVIDERS.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
+                <option key={p.id} value={p.id}>
+                  {p.name}{p.id === activeProvider ? (isEn ? ' (active)' : ' (activo)')
+                    : profiles[p.id] ? (isEn ? ' (saved)' : ' (guardado)') : ''}
+                </option>
               ))}
             </select>
           </div>
+
+          {provider === 'openrouter' && (
+            <div className="space-y-2 rounded-lg border border-border bg-muted p-4">
+              <p className="text-sm font-semibold">{isEn ? 'Sign in with OpenRouter' : 'Iniciar sesión con OpenRouter'}</p>
+              <p className="text-xs text-muted-foreground">{isEn
+                ? 'Authorize OpenRouter for this installation without pasting a key. It will activate the free model; provider limits still apply.'
+                : 'Autorizá OpenRouter para esta instalación sin pegar una clave. Se activará el modelo gratuito, con los límites de OpenRouter.'}</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <form action="/api/config/ai/openrouter" method="post" target="_blank" rel="noopener noreferrer">
+                  <button type="submit" disabled={loading || saving || configLoading} className="rounded bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground">
+                    {isEn ? 'Connect and activate OpenRouter' : 'Conectar y activar OpenRouter'}
+                  </button>
+                </form>
+                <button type="button" disabled={loading || saving || configLoading} className="text-sm underline"
+                  onClick={() => { invalidateVerification(); revision.current = 0; setConfigLoading(true); setRefresh(value => value + 1); }}>
+                  {isEn ? 'Refresh connections' : 'Actualizar conexiones'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Instrucciones paso a paso */}
           {instructions.steps.length > 0 && (
@@ -335,7 +380,9 @@ export default function AiConfigTab() {
           {/* API Key */}
           <div className="p-4 bg-muted rounded-lg border border-border">
             <label className="text-xs font-bold text-foreground uppercase tracking-wider block mb-1.5">
-              {isEn ? 'Step 2: Paste your API key' : 'Paso 2: Pegá tu clave de API'}
+              {provider === 'openrouter'
+                ? (isEn ? 'Alternative: use an API key' : 'Alternativa: usar una clave de API')
+                : (isEn ? 'Step 2: Use an API key' : 'Paso 2: Usá una clave de API')}
             </label>
             <div className="relative">
               <input
@@ -381,7 +428,7 @@ export default function AiConfigTab() {
             </div>
           </div>
 
-          {isSaved && <p className="text-xs text-muted-foreground">{isEn ? 'A configuration is saved. Verify any changes before saving.' : 'Hay una configuración guardada. Verificá los cambios antes de guardarlos.'} {aiAlive === false && (isEn ? 'The saved configuration did not respond when it was loaded.' : 'La configuración guardada no respondió durante su carga.')}</p>}
+          {isSaved && <p className="text-xs text-muted-foreground">{isEn ? 'A configuration is saved. Verify any changes before saving.' : 'Hay una configuración guardada. Verificá los cambios antes de guardarlos.'}</p>}
 
           {/* Status */}
           {status && (

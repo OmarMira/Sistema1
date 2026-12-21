@@ -6,7 +6,7 @@ vi.mock('@/lib/rbac', () => ({ requireGlobalAdminRole: mocks.admin }));
 vi.mock('@/lib/security/safe-fetch', () => ({ safeFetch: mocks.fetch }));
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/ai-config', () => ({
-  getAiConfig: mocks.saved, setAiConfig: mocks.write, setAiConfigMetadata: mocks.write,
+  getAiConfig: mocks.saved, getSavedAiProvider: mocks.saved, listSavedAiProviders: vi.fn(async () => []), activateAiProviderProfile: mocks.write,
   isMaskedKeyPayload: (key: unknown) => typeof key === 'string' && (key.includes('...') || key === '…'),
   maskAiApiKey: () => 'mask...only',
 }));
@@ -95,11 +95,11 @@ describe('Provider verification through the public handler', () => {
     expect(mocks.saved).not.toHaveBeenCalled();
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
-  it('does not call rate-limited or empty stored configuration alive', async () => {
-    for (const status of [429, 200]) {
-      mocks.fetch.mockResolvedValue(new Response(JSON.stringify({ choices: [] }), { status }));
-      const result = await GET(new Request('http://localhost/api/config/ai') as any, {} as any);
-      expect(await result.json()).toMatchObject({ isSaved: true, aiAlive: false });
-    }
+  it('reads stored configuration without spending provider quota', async () => {
+    const result = await GET(new Request('http://localhost/api/config/ai') as any, {} as any);
+    const body = await result.json();
+    expect(body).toMatchObject({ isSaved: true, providerId: 'openai', apiKey: 'mask...only' });
+    expect(body).not.toHaveProperty('aiAlive');
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 });

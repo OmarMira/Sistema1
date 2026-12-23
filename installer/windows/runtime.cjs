@@ -6,6 +6,7 @@ const net = require('node:net');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 const { preflight } = require('./preflight.cjs');
+const { readCode } = require('./relay-code.cjs');
 const MARKER = '.accountexpress-install.json';
 function environment(extra = {}) {
   const clean = {};
@@ -34,7 +35,8 @@ function restrictDirectory(directory) {
     'Set-Acl -LiteralPath $env:AE_PRIVATE_DATA -AclObject $acl';
   checkedRun(path.join(system, 'WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', command], environment({ AE_PRIVATE_DATA: directory }), directory, true);
 }
-function configure(app, data) {
+function configure(app, data, relayCodeFile) {
+  const relay = relayCodeFile ? readCode(relayCodeFile) : null;
   app = fs.realpathSync.native(app);
   if (!data || !path.isAbsolute(data)) throw new Error('An absolute separate data directory is required');
   data = path.resolve(data);
@@ -46,6 +48,7 @@ function configure(app, data) {
   fs.mkdirSync(data, { recursive: true });
   restrictDirectory(data);
   const config = { version: 1, ownerId: crypto.randomUUID(), appDir: app, dataDir: data, sessionSecret: crypto.randomBytes(32).toString('base64'), hmacSecret: crypto.randomBytes(32).toString('hex'), identityKey: crypto.randomBytes(32).toString('base64'), databasePassword: crypto.randomBytes(32).toString('hex'), controlToken: crypto.randomBytes(32).toString('hex'), appPort: 32180 };
+  if (relay) fs.writeFileSync(path.join(data, 'relay.json'), JSON.stringify(relay), { flag: 'wx', mode: 0o600 });
   fs.writeFileSync(path.join(data, 'instance.json'), JSON.stringify(config), { flag: 'wx', mode: 0o600 });
   fs.writeFileSync(path.join(app, MARKER), JSON.stringify({ version: 1, ownerId: config.ownerId, dataDir: data }), { flag: 'wx' });
   return { configured: true, dataDir: data };
@@ -81,6 +84,40 @@ function availablePort(requested = 0) {
 }
 function postgres(app, cfg, command, args, capture = false) {
   return checkedRun(path.join(app, 'runtime/postgres/bin', command + '.exe'), args, environment({ PGPASSWORD: cfg.databasePassword, PGCONNECT_TIMEOUT: '5' }), app, capture);
+}
+const STARTUP_READY_TIMEOUT_MS = 180000;
+const STARTUP_PROBE_TIMEOUT_MS = 8000;
+// The first boot can load dependencies and run migrations on a slow Windows PC.
+// Bound both the whole startup window and each individual socket; never accept
+// an HTTP error or a response that lacks the real bootstrap contract.
+function probeReadiness(port, timeoutMs = STARTUP_PROBE_TIMEOUT_MS) {
+  if (timeoutMs <= 0) return Promise.resolve(false);
+  return new Promise(resolve => {
+    let settled = false;
+    let timer;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/bootstrap/check' }, response => {
+      let body = '';
+      response.on('data', chunk => {
+        body += chunk;
+        if (body.length > 4096) { finish(false); req.destroy(); }
+      });
+      response.on('error', () => finish(false));
+      response.on('end', () => {
+        try {
+          const value = JSON.parse(body);
+          finish(response.statusCode === 200 && typeof value.empty === 'boolean' && typeof value.hasUsers === 'boolean');
+        } catch { finish(false); }
+      });
+    });
+    req.on('error', () => finish(false));
+    timer = setTimeout(() => { finish(false); req.destroy(); }, timeoutMs);
+  });
 }
 async function start(app, cfg, requestedPort, openBrowser = false) {
   const lock = path.join(cfg.dataDir, 'runtime.lock');
@@ -135,17 +172,12 @@ async function start(app, cfg, requestedPort, openBrowser = false) {
     await new Promise((resolve, reject) => { control.once('error', reject); control.listen(0, '127.0.0.1', resolve); });
     fs.writeFileSync(stateFile, JSON.stringify({ ownerId: cfg.ownerId, controlPort: control.address().port, appPort }), { mode: 0o600 });
     process.once('SIGINT', () => void stop()); process.once('SIGTERM', () => void stop());
-    const deadline = Date.now() + 60000;
+    const deadline = Date.now() + STARTUP_READY_TIMEOUT_MS;
     let ready = false;
     while (!stopping && Date.now() < deadline && child.exitCode === null) {
-      ready = await new Promise(resolve => {
-        const req = http.get({ host: '127.0.0.1', port: appPort, path: '/api/bootstrap/check', timeout: 1500 }, response => {
-          let body = ''; response.on('data', chunk => { body += chunk; if (body.length > 4096) req.destroy(); });
-          response.on('end', () => { try { const value = JSON.parse(body); resolve(response.statusCode === 200 && typeof value.empty === 'boolean' && typeof value.hasUsers === 'boolean'); } catch { resolve(false); } });
-        }); req.on('error', () => resolve(false)); req.on('timeout', () => req.destroy());
-      });
+      ready = await probeReadiness(appPort, Math.min(STARTUP_PROBE_TIMEOUT_MS, deadline - Date.now()));
       if (ready) break;
-      await new Promise(resolve => setTimeout(resolve, 150));
+      await new Promise(resolve => setTimeout(resolve, 500));
     }
     if (!ready) throw new Error('Application did not become ready; inspect the owned runtime logs');
     const url = 'http://127.0.0.1:' + appPort;
@@ -156,4 +188,4 @@ async function start(app, cfg, requestedPort, openBrowser = false) {
     }
   } catch (error) { await stop(); throw error; }
 }
-module.exports = { configure, readConfig, requestControl, start, environment, MARKER };
+module.exports = { configure, readConfig, requestControl, start, environment, MARKER, probeReadiness };

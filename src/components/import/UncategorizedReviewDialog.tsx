@@ -284,7 +284,7 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                         onClick={() => handleSelectTx(tx)}
                       >
                         <TableCell className="whitespace-nowrap">
-                          {new Date(tx.date).toLocaleDateString()}
+                          {new Date(tx.date).toLocaleDateString(undefined, { timeZone: 'UTC' })}
                         </TableCell>
                         <TableCell className="max-w-[220px] truncate">
                           <span className="block truncate">{tx.description}</span>
@@ -345,7 +345,7 @@ export function UncategorizedReviewDialog({ open, onOpenChange }: ReviewDialogPr
                   {t('banks.importReview.classifyTitle')}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {new Date(selectedTx.date).toLocaleDateString()} · {selectedTx.description} ·{' '}
+                  {new Date(selectedTx.date).toLocaleDateString(undefined, { timeZone: 'UTC' })} · {selectedTx.description} ·{' '}
                   {selectedTx.amount.toFixed(2)}
                 </p>
                 {!selectedTx.isReconciled && requiresMovementBreakdown(selectedTx.description) ? (

@@ -21,7 +21,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatDate, formatAccountingDate } from '@/lib/format';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -617,7 +617,7 @@ export function ReconciliationPage() {
       '─'.repeat(80),
       ...allTxs.map(
         (tx) =>
-          `${formatDate(tx.date)}\t${tx.type}\t${tx.description}\t${formatCurrency(tx.amount)}\t${tx.glAccount ? `${tx.glAccount.code} - ${tx.glAccount.name}` : '—'}\t${tx.matchedRule?.name ?? '—'}`,
+          `${formatAccountingDate(tx.date)}\t${tx.type}\t${tx.description}\t${formatCurrency(tx.amount)}\t${tx.glAccount ? `${tx.glAccount.code} - ${tx.glAccount.name}` : '—'}\t${tx.matchedRule?.name ?? '—'}`,
       ),
     ];
     const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
@@ -694,7 +694,7 @@ export function ReconciliationPage() {
         <TableCell className="w-10">
           <Checkbox checked={isSelected} onCheckedChange={() => toggleTx(tx.id)} />
         </TableCell>
-        <TableCell className="text-sm whitespace-nowrap">{formatDate(tx.date)}</TableCell>
+        <TableCell className="text-sm whitespace-nowrap">{formatAccountingDate(tx.date)}</TableCell>
         <TableCell className="max-w-[200px]">
           <div className="font-medium text-sm truncate">{tx.description}</div>
           {tx.reference && <div className="text-xs text-muted-foreground">{tx.reference}</div>}

@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Download, FileText, RefreshCw } from 'lucide-react';
 import { useLanguageStore } from '@/store/language-store';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatAccountingDate } from '@/lib/format';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -165,7 +165,7 @@ export function TransactionListingTab({ companyId }: { companyId?: string }) {
                 <TableBody>
                   {flatRows.map((row) => (
                     <TableRow key={row.id}>
-                      <TableCell className="whitespace-nowrap">{formatDate(row.entryDate)}</TableCell>
+                      <TableCell className="whitespace-nowrap">{formatAccountingDate(row.entryDate)}</TableCell>
                       <TableCell className="font-mono text-muted-foreground">{row.entryRef || '—'}</TableCell>
                       <TableCell className="max-w-[200px] truncate">{row.entryDesc}</TableCell>
                       <TableCell className="font-mono text-primary-text">{row.accountCode}</TableCell>

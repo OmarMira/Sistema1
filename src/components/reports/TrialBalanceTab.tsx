@@ -6,7 +6,7 @@ import {
   BarChart3, Download, Printer, RefreshCw,
 } from 'lucide-react';
 import { useLanguageStore } from '@/store/language-store';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatAccountingDate } from '@/lib/format';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -58,7 +58,7 @@ export function TrialBalanceTab({ companyId }: { companyId?: string }) {
           <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div>
               <CardTitle>{t('reports.trialBalance')}</CardTitle>
-              <CardDescription>{t('reports.asOf')}: {formatDate(asOfDate)}</CardDescription>
+              <CardDescription>{t('reports.asOf')}: {formatAccountingDate(asOfDate)}</CardDescription>
             </div>
             <div className="flex flex-wrap gap-2">
               <div className="flex items-center gap-2">

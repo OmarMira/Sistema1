@@ -16,6 +16,16 @@ function doPost(event) {
     if (!lock.tryLock(5000)) { lock = null; return reply_(false, 'busy'); }
 
     var now = Date.now();
+    // A receipt reports only one successful local registration for the issued ID.
+    // It never sends mail, consumes an email quota, or stores a recipient/code.
+    var activationKey = 'ae:activation:' + installation;
+    if (request.message.type === 'activation') {
+      var activation = properties.getProperty(activationKey);
+      if (activation === null) return reply_(false, 'verification_required');
+      if (activation === 'eligible') properties.setProperty(activationKey, new Date(now).toISOString());
+      else if (!Number.isFinite(Date.parse(activation))) return reply_(false, 'not_configured');
+      return reply_(true, 'accepted');
+    }
     var day = new Date(now).toISOString().slice(0, 10);
     var prefix = 'ae:' + day + ':';
     var installationKey = prefix + 'i:' + installation;
@@ -55,7 +65,10 @@ function doPost(event) {
     } catch (_) {
       receipt.result = 'delivery_failed';
     }
-    properties.setProperty(installationKey, JSON.stringify(state));
+    var completed = {};
+    completed[installationKey] = JSON.stringify(state);
+    if (receipt.result === 'accepted' && request.message.type === 'verification' && properties.getProperty(activationKey) === null) completed[activationKey] = 'eligible';
+    properties.setProperties(completed);
     // Remove only this service's previous-day counters, not operator configuration.
     // Cleanup failure cannot turn an accepted send into a request to send it again.
     try {
@@ -81,6 +94,7 @@ function parseRequest_(event) {
     if (typeof request.token !== 'string' || request.token.length > 2048) return null;
     if (typeof request.requestId !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(request.requestId)) return null;
     var message = request.message;
+    if (message && message.type === 'activation') return keys_(message, ['type']) ? request : null;
     if (!message || typeof message.to !== 'string' || message.to.length > 254) return null;
     // One literal address; no display names, header injection, CC/BCC or recipient lists.
     if (!/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(message.to)) return null;
@@ -140,6 +154,16 @@ function render_(request) {
       : (english ? 'Your AccountExpress recovery token is: ' : 'Tu token de recuperación de AccountExpress es: ') + request.message.token,
     name: 'AccountExpress'
   };
+}
+
+// Owner runs this from the private Apps Script editor. No public list endpoint.
+function activationCount() {
+  var all = PropertiesService.getScriptProperties().getProperties();
+  var count = Object.keys(all).filter(function (name) {
+    return /^ae:activation:[A-Za-z0-9_-]{8,80}$/.test(name) && Number.isFinite(Date.parse(all[name]));
+  }).length;
+  console.log('AccountExpress: ' + count + ' confirmed installation reports');
+  return count;
 }
 
 function reply_(ok, code) {

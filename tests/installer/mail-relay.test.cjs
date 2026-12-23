@@ -51,7 +51,7 @@ function harness() {
     const body = { version: 1, token: signed(), requestId: 'request-' + String(++sequence).padStart(8, '0'), language: 'es', message, ...extra };
     return JSON.parse(context.doPost({ postData: { contents: JSON.stringify(body) } }).text);
   }
-  return { request, outbox, values, logs, snapshot: () => JSON.stringify([...values]),
+  return { request, outbox, values, logs, count: () => context.activationCount(), snapshot: () => JSON.stringify([...values]),
     advance: ms => { now += ms; }, quota: n => { available = n; }, fail: () => { failDelivery = true; }, busy: () => { busy = true; } };
 }
 
@@ -85,6 +85,34 @@ test('only fixed single-recipient verification/recovery messages are accepted', 
   assert.equal(h.outbox[1].subject, 'AccountExpress — Account recovery');
   assert.match(h.outbox[1].body, /a{64}/);
   assert.equal(h.logs.length, 0); assert.ok(!JSON.stringify(h.outbox).includes(key));
+});
+
+test('activation counts one eligible authorized installation, never re-sends or counts recovery', () => {
+  const h = harness();
+  const event = { type: 'activation' };
+  assert.equal(h.request(event).code, 'verification_required');
+  assert.equal(h.request({ ...event, to: 'demo@example.com' }).code, 'invalid_request');
+  assert.equal(h.request(event, { token: 'bad' }).code, 'unauthorized');
+  assert.equal(h.request({ type: 'recovery', to: 'demo@example.com', token: 'a'.repeat(64) }).ok, true);
+  assert.equal(h.request(event).code, 'verification_required');
+  h.advance(61000);
+  assert.equal(h.request().ok, true);
+  assert.equal(h.request(event).ok, true);
+  const recorded = h.values.get('ae:activation:installation-one');
+  assert.match(recorded, /^2026-/);
+  h.advance(86400000);
+  assert.equal(h.request(event).ok, true);
+  assert.equal(h.values.get('ae:activation:installation-one'), recorded);
+  assert.equal(h.outbox.length, 2);
+  assert.equal(h.count(), 1);
+  assert.equal(h.snapshot().includes('demo@example.com'), false);
+});
+
+test('failed verification cannot enable an activation receipt', () => {
+  const h = harness(); h.fail();
+  assert.equal(h.request().code, 'delivery_failed');
+  assert.equal(h.request({ type: 'activation' }).code, 'verification_required');
+  assert.equal(h.values.has('ae:activation:installation-one'), false);
 });
 
 test('idempotent requests never send twice and reject changed content for the same ID', () => {

@@ -5,6 +5,7 @@ import { AuthService } from '@/lib/services/auth.service';
 import { registerSchema, type RegisterInput } from '@/lib/validations/auth';
 import { getClientIp } from '@/lib/security/client-ip';
 import { createSession } from '@/lib/sessions';
+import { reportInstalledActivation } from '@/lib/identity/relay-transport';
 
 export const POST = apiHandler(
   async (request: NextRequest) => {
@@ -43,6 +44,9 @@ export const POST = apiHandler(
     const user = completed.user;
     if (!user) throw new Error('Registration transaction did not finalize');
     const token = await createSession(user.id);
+    // Best-effort, recipient-free report only after the local registration transaction
+    // and session succeed. Never let reporting failure invalidate the account.
+    if (input && process.env.NODE_ENV !== 'test') await reportInstalledActivation(true);
     const response = NextResponse.json({
       user: { id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName, role: user.platformRole, avatar: user.avatar },
       companies: user.companyMemberships.map(membership => membership.company),

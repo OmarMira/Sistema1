@@ -895,7 +895,7 @@ const en = {
     welcome: 'Start here',
     welcomeBody: 'Prepare your company and verify your email before creating system access.',
     local:
-      'The application and accounting records stay on this PC. Only verification and recovery use the email service.',
+      'The application and accounting records stay on this PC. The email service verifies and recovers access and records one activation per authorized installation.',
     business: 'Company legal name',
     currency: 'Working currency',
     bank: 'Bank balances are recorded when each statement is imported. Missing balances are not treated as confirmed zero.',

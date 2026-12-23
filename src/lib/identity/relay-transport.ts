@@ -10,7 +10,7 @@ interface RelayCredential {
   relayUrl: string;
   token: string;
 }
-function credential(): RelayCredential {
+function credential(): RelayCredential & { root: string } {
   const root = process.env.ACCOUNTEXPRESS_DATA_DIR;
   if (!root || !path.isAbsolute(root) || root.split(/[\\/]/).includes('..')) throw new Error('configuration');
   let ancestor = path.resolve(root);
@@ -18,7 +18,8 @@ function credential(): RelayCredential {
     if (fs.lstatSync(ancestor).isSymbolicLink()) throw new Error('configuration');
     const parent = path.dirname(ancestor); if (parent === ancestor) break; ancestor = parent;
   }
-  const file = path.join(fs.realpathSync.native(root), 'relay.json');
+  const realRoot = fs.realpathSync.native(root);
+  const file = path.join(realRoot, 'relay.json');
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) throw new Error('configuration');
   const value = JSON.parse(fs.readFileSync(file, 'utf8')) as RelayCredential;
@@ -28,7 +29,7 @@ function credential(): RelayCredential {
     typeof value.token !== 'string' || value.token.length < 16 || value.token.length > 2048) throw new Error('configuration');
   const url = new URL(value.relayUrl);
   if (url.protocol !== 'https:' || url.hostname !== 'script.google.com' || url.port || url.username || url.password || url.hash || url.search || !/^\/macros\/s\/[A-Za-z0-9_-]{10,256}\/exec$/.test(url.pathname)) throw new Error('configuration');
-  return value;
+  return { ...value, root: realRoot };
 }
 async function boundedJson(response: Response): Promise<unknown> {
   if (!response.body) throw new Error('response');
@@ -44,13 +45,42 @@ async function boundedJson(response: Response): Promise<unknown> {
   } finally { reader.releaseLock(); }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-export class RelayTransport implements IdentityMailTransport {
-  async send(message: IdentityMessage): Promise<void> {
+// A non-secret empty local marker allows retry on a later successful login.
+// A receipt is tied to the issued ID; changing a token for the same ID does not recount.
+function marker(file: string): boolean {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== 0) throw new Error('configuration');
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+export async function reportInstalledActivation(begin: boolean): Promise<void> {
+  if (process.env.ACCOUNTEXPRESS_MAIL_MODE !== 'relay') return;
+  try {
+    const cfg = credential();
+    const pending = path.join(cfg.root, 'relay-activation-' + cfg.installationId + '.pending');
+    const confirmed = path.join(cfg.root, 'relay-activation-' + cfg.installationId + '.confirmed');
+    if (marker(confirmed)) return;
+    if (!marker(pending)) {
+      if (!begin) return;
+      try { fs.writeFileSync(pending, '', { flag: 'wx', mode: 0o600 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !marker(pending)) throw error; }
+    }
+    await deliverRelay({ type: 'activation' }, 3000, cfg);
+    // The remote operation is deduplicated, including concurrent retries. A crash
+    // before this rename leaves a pending marker and cannot create another count.
+    if (!marker(confirmed) && marker(pending)) fs.renameSync(pending, confirmed);
+  } catch { /* Never make authentication depend on telemetry availability. */ }
+}
+async function deliverRelay(message: IdentityMessage | { type: 'activation' }, timeoutMs: number, issuedConfig?: RelayCredential): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const config = credential();
+      const config = issuedConfig ?? credential();
       const controller = new AbortController();
-      timer = setTimeout(() => controller.abort(), 10000);
+      timer = setTimeout(() => controller.abort(), timeoutMs);
       let url = config.relayUrl;
       const body = JSON.stringify({ version: 1, token: config.token, requestId: randomUUID(), language: process.env.ACCOUNTEXPRESS_LANGUAGE === 'en' ? 'en' : 'es', message });
       for (let hop = 0; hop <= 2; hop++) {
@@ -73,5 +103,8 @@ export class RelayTransport implements IdentityMailTransport {
       // One sanitized failure; never log credentials, codes, recipients or provider errors.
       throw new Error('Relay delivery unavailable');
     } finally { if (timer !== undefined) clearTimeout(timer); }
-  }
+}
+export class RelayTransport implements IdentityMailTransport {
+  async send(message: IdentityMessage): Promise<void> { return deliverRelay(message, 10000); }
+  async recordActivation(): Promise<void> { return deliverRelay({ type: 'activation' }, 3000); }
 }

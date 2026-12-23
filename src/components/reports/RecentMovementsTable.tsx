@@ -11,7 +11,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatAccountingDate } from '@/lib/format';
 import { useLanguageStore } from '@/store/language-store';
 import { type MovementSummaryResponse } from '@/lib/types/movement-summary';
 
@@ -62,7 +62,7 @@ export function RecentMovementsTable({ data, loading }: RecentMovementsTableProp
               <TableBody>
                 {data.recentMovements.map((mv) => (
                   <TableRow key={`${mv.id}-${mv.account}`}>
-                    <TableCell className="whitespace-nowrap">{formatDate(mv.date)}</TableCell>
+                    <TableCell className="whitespace-nowrap">{formatAccountingDate(mv.date)}</TableCell>
                     <TableCell className="max-w-[200px] truncate">{mv.description}</TableCell>
                     <TableCell className="hidden md:table-cell font-mono text-primary-text text-xs">
                       {mv.account}

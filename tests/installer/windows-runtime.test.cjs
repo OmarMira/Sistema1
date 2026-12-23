@@ -45,3 +45,31 @@ test('configure separates data, generates independent secrets and refuses replac
     assert.equal(overlap.status, 1); assert.equal(fs.existsSync(path.join(app, 'unsafe')), false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+const http = require('node:http');
+const { probeReadiness } = require('../../installer/windows/runtime.cjs');
+async function withServer(handler, check) {
+  const server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try { await check(server.address().port); }
+  finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+}
+test('cold startup probe accepts valid response slower than the old 1.5s timeout', async () => {
+  await withServer((req, res) => {
+    assert.equal(req.url, '/api/bootstrap/check');
+    setTimeout(() => { res.end(JSON.stringify({ empty: true, hasUsers: false })); }, 1800);
+  }, async port => assert.equal(await probeReadiness(port), true));
+});
+test('startup probe rejects HTTP error, malformed contract, and oversized body', async () => {
+  for (const [status, body] of [[503, '{"empty":true,"hasUsers":false}'], [200, '{"empty":true}'], [200, 'x'.repeat(4097)]]) {
+    await withServer((req, res) => { res.writeHead(status); res.end(body); }, async port => assert.equal(await probeReadiness(port), false));
+  }
+});
+test('startup probe cancels timed-out socket and never treats it as ready', async () => {
+  let close;
+  const closed = new Promise(resolve => { close = resolve; });
+  await withServer((req, res) => { res.once('close', close); }, async port => {
+    assert.equal(await probeReadiness(port, 100), false);
+    await Promise.race([closed, new Promise((_, reject) => setTimeout(() => reject(Error('socket not closed')), 1000))]);
+  });
+});

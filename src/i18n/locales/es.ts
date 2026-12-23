@@ -904,7 +904,7 @@ const es = {
     welcomeBody:
       'Vamos a preparar tu empresa y confirmar tu correo antes de crear el acceso al sistema.',
     local:
-      'La aplicación y tus datos contables quedan en esta PC. Solo la confirmación y recuperación de acceso utilizan el servicio de correo.',
+      'La aplicación y tus datos contables quedan en esta PC. El servicio de correo confirma y recupera el acceso, y registra una sola activación por instalación autorizada.',
     business: 'Nombre legal de tu empresa',
     currency: 'Moneda de trabajo',
     bank: 'Los saldos bancarios se incorporan al importar cada estado de cuenta. No se interpreta un saldo faltante como cero.',

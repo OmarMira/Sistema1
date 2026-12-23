@@ -81,7 +81,7 @@ describe.each([['csv', 'csv', csv], ['pdf', 'print', print]] as const)(
 );
 
 vi.mock('@/lib/reports/aggregation', () => ({ aggregateFinancialData: vi.fn().mockResolvedValue({}) }));
-vi.mock('@/lib/reports/export-csv', () => ({ exportToCSVContent: vi.fn().mockReturnValue('Synthetic report') }));
+vi.mock('@/lib/reports/export-csv', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/reports/export-csv')>()), exportToCSVContent: vi.fn().mockReturnValue('Synthetic report') }));
 import { GET as aggregateReport } from '@/app/api/reports/export/route';
 import { aggregateFinancialData } from '@/lib/reports/aggregation';
 import { exportToCSVContent } from '@/lib/reports/export-csv';

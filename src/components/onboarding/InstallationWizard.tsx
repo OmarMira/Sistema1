@@ -71,7 +71,8 @@ export function InstallationWizard({ onBack }: { onBack: () => void }) {
       if (verified) await finish(verified);
       else if (!sent) {
         const result = await request('/api/auth/register', registration());
-        if (!result.requiresVerification || result.deliveryFailed) throw new Error(text.mailFailed);
+        if (!result.requiresVerification) throw new Error(text.mailFailed);
+        if (result.deliveryFailed) { setSent(true); throw new Error(text.mailFailed); }
         setSent(true); setNotice(text.delivered);
       } else {
         const result = await request('/api/auth/verify', { ...registration(), code }) as Verification;

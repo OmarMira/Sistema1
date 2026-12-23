@@ -10,6 +10,7 @@ export default defineConfig({
     environment: 'node',
     include: [
       'tests/installer/relay-transport.test.ts',
+      'tests/installer/activation-http.test.ts',
       'tests/installer/installation-wizard.test.tsx',
     ],
     setupFiles: [],

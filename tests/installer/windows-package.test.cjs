@@ -12,6 +12,11 @@ test('packaging rejects unknown options without reporting a successful build', (
   const r = invoke('build.cjs', ['--invented']);
   assert.equal(r.status, 2); assert.equal(r.stdout, ''); assert.match(r.stderr, /Invalid options/);
 });
+test('packaging rejects missing or unverified VC++ redistributable', () => {
+  const { verifyVCRedist } = require('../../installer/windows/build.cjs');
+  assert.throws(() => verifyVCRedist(), /Redistributable is required/);
+  assert.throws(() => verifyVCRedist(__filename), /checksum mismatch/);
+});
 test('PostgreSQL staging retains runtime and notices without pgAdmin or auxiliary installers', () => {
   const scratch=fs.mkdtempSync(path.join(base,'postgres-package-'));
   try {

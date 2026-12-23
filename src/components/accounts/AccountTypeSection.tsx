@@ -19,6 +19,9 @@ export interface AccountTypeSectionProps {
   expandedIds: Set<string>;
   childrenMap: Map<string, GlAccountType[]>;
   onToggleExpand: (id: string) => void;
+  selectedAccountId?: string;
+  onSelectAccount?: (account: GlAccountType) => void;
+  onNewSubaccount?: (account: GlAccountType) => void;
   onOpenEdit: (account: GlAccountType) => void;
   onToggleActive: (account: GlAccountType) => void;
   onDeleteClick: (account: GlAccountType) => void;
@@ -33,6 +36,9 @@ export function AccountTypeSection({
   expandedIds,
   childrenMap,
   onToggleExpand,
+  selectedAccountId,
+  onSelectAccount,
+  onNewSubaccount,
   onOpenEdit,
   onToggleActive,
   onDeleteClick,
@@ -99,6 +105,9 @@ export function AccountTypeSection({
                   expandedIds={expandedIds}
                   childrenMap={childrenMap}
                   onToggleExpand={onToggleExpand}
+                  selectedAccountId={selectedAccountId}
+                  onSelectAccount={onSelectAccount}
+                  onNewSubaccount={onNewSubaccount}
                   onOpenEdit={onOpenEdit}
                   onToggleActive={onToggleActive}
                   onDeleteClick={onDeleteClick}

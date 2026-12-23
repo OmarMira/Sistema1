@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { apiHandler } from '@/lib/api-handler';
-import { db } from '@/lib/db';
+import { createAuditLogWithRetry } from '@/lib/audit';
 import { requireCompanyContext } from '@/lib/context-storage';
 import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
 import { toUTCRange } from '@/lib/reports/date-filter';
@@ -33,13 +33,15 @@ export const GET = apiHandler(async (req: NextRequest) => {
     return NextResponse.json({ error: 'companyId y type son requeridos' }, { status: 400 });
   }
 
+  if (format !== 'csv' && !PRINT_FORMATS.has(format)) {
+    return NextResponse.json({ error: 'Formato no soportado' }, { status: 400 });
+  }
+
+  let response: NextResponse;
+  let auditDetails: string;
   try {
     const { startDate, endDate } = toUTCRange(startDateStr, endDateStr);
-
-    // 1. Obtener datos agregados
     const data = await aggregateFinancialData(companyId, startDate, endDate, type);
-
-    // 2. Generar el payload del reporte a firmar
     const reportPayload = {
       type,
       format,
@@ -48,65 +50,32 @@ export const GET = apiHandler(async (req: NextRequest) => {
       data,
       exportedAt: new Date().toISOString(),
     };
-
-    // 3. Generar el hash de integridad criptográfico pre-render
     const hash = generateHash(reportPayload);
-
-    // 4. Registrar auditoría
-    await db.auditLog.create({
-      data: {
-        companyId,
-        userId,
-        action: 'REPORT_EXPORTED',
-        entity: 'Company',
-        entityId: companyId,
-        details: JSON.stringify({
-          type,
-          format,
-          startDate: startDate.toISOString(),
-          endDate: endDate.toISOString(),
-          hash,
-        }),
-      },
-    });
-
     if (format === 'csv') {
       const csvContent = exportToCSVContent(data as TrialBalanceData | IncomeStatementData | BalanceSheetData, companyId, type, hash);
-      const response = new NextResponse(csvContent);
+      response = new NextResponse(csvContent);
       response.headers.set('Content-Type', 'text/csv; charset=utf-8');
-      response.headers.set(
-        'Content-Disposition',
-        `attachment; filename="reporte-${type}-${companyId}-${Date.now()}.csv"`,
-      );
-      response.headers.set('X-Integrity-Hash', hash);
-      return response;
-    }
-
-    // PDF Mock o exportación nativa
-    if (PRINT_FORMATS.has(format)) {
-      const html = renderPrintableReport({
-        type,
-        companyId,
-        data: data as TrialBalanceData | IncomeStatementData | BalanceSheetData,
-        hash,
-        startDate,
-        endDate,
-      });
-
-      const response = new NextResponse(html);
+      response.headers.set('Content-Disposition', 'attachment; filename="reporte-' + type + '-' + companyId + '-' + Date.now() + '.csv"');
+    } else {
+      const html = renderPrintableReport({ type, companyId, data: data as TrialBalanceData | IncomeStatementData | BalanceSheetData, hash, startDate, endDate });
+      response = new NextResponse(html);
       response.headers.set('Content-Type', 'text/html; charset=utf-8');
-      response.headers.set(
-        'Content-Disposition',
-        `inline; filename="reporte-${type}-${companyId}-${Date.now()}.html"`,
-      );
-      response.headers.set('X-Integrity-Hash', hash);
-      return response;
+      response.headers.set('Content-Disposition', 'inline; filename="reporte-' + type + '-' + companyId + '-' + Date.now() + '.html"');
     }
-
-    throw new Error('Formato no soportado');
+    response.headers.set('X-Integrity-Hash', hash);
+    response.headers.set('Cache-Control', 'private, no-store');
+    auditDetails = JSON.stringify({
+      type, format: format === 'csv' ? 'csv' : 'print',
+      startDate: startDate.toISOString(), endDate: endDate.toISOString(), hash,
+    });
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }
+
+  await createAuditLogWithRetry({
+    companyId, userId, action: 'REPORT_EXPORTED', entity: 'Company', entityId: companyId, details: auditDetails,
+  });
+  return response;
 });
 
 const REPORT_TITLES: Record<string, string> = {

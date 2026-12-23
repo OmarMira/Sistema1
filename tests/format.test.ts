@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatCurrency, formatDate, formatNumber, cn } from '@/lib/format';
+import { formatCurrency, formatDate, formatAccountingDate, formatNumber, cn } from '@/lib/format';
 
 describe('formatCurrency', () => {
   it('formats positive amount', () => {
@@ -114,5 +114,19 @@ describe('cn', () => {
 
   it('handles single argument', () => {
     expect(cn('only')).toBe('only');
+  });
+});
+
+describe('formatAccountingDate', () => {
+  it('preserves date-only input and midnight UTC on the first and last day of a period', () => {
+    expect(formatAccountingDate('2025-03-31')).toBe('Mar 31, 2025');
+    expect(formatAccountingDate('2025-03-15T00:00:00.000Z')).toBe('Mar 15, 2025');
+    expect(formatAccountingDate('2025-03-20T00:00:00.000Z')).toBe('Mar 20, 2025');
+    expect(formatAccountingDate(new Date('2025-01-01T00:00:00Z'))).toBe('Jan 1, 2025');
+  });
+  it('uses calendar date semantics without changing local event timestamp formatting', () => {
+    const instant = new Date('2025-03-31T00:00:00Z');
+    expect(formatAccountingDate(instant)).toBe('Mar 31, 2025');
+    expect(formatDate(instant)).toBe(instant.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }));
   });
 });

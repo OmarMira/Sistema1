@@ -24,8 +24,8 @@ import { ACCOUNT_TYPES } from '@/lib/constants/account-types';
 
 const TYPE_HELPERS: Record<string, { en: string; es: string }> = {
   asset: {
-    en: 'Resources owned by the company (cash, receivables, inventory)',
-    es: 'Recursos propiedad de la empresa (efectivo, cuentas por cobrar, inventario)',
+    en: 'Resources the company holds, such as cash, investments, and amounts owed to it.',
+    es: 'Recursos de la empresa, como efectivo, inversiones y dinero que le deben.',
   },
   liability: {
     en: 'Debts and obligations (payables, loans, taxes)',
@@ -45,11 +45,11 @@ const TYPE_HELPERS: Record<string, { en: string; es: string }> = {
 const BALANCE_HELPERS: Record<string, { en: string; es: string }> = {
   debit: {
     en: 'Increases with debits (Assets, Expenses)',
-    es: 'Aumenta con cargos (Activos, Gastos)',
+    es: 'La cuenta aumenta con débitos contables. No significa que entre dinero al banco.',
   },
   credit: {
     en: 'Increases with credits (Liabilities, Equity, Revenue)',
-    es: 'Aumenta con abonos (Pasivos, Capital, Ingresos)',
+    es: 'La cuenta aumenta con créditos contables. No significa que salga dinero del banco.',
   },
 };
 
@@ -119,7 +119,7 @@ export function AccountFormClientDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>
-            {editingAccount ? t('accounts.editAccount') : t('accounts.newAccount')}
+            {editingAccount ? t('accounts.editAccount') : t(formData.parentId !== 'none' && formData.parentId ? 'accounts.newSubaccount' : 'accounts.newAccount')}
           </DialogTitle>
           <DialogDescription>
             {editingAccount
@@ -221,8 +221,8 @@ export function AccountFormClientDialog({
                   <SelectValue placeholder={t('accounts.normalBalance')} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="debit">{t('accounts.debit')}</SelectItem>
-                  <SelectItem value="credit">{t('accounts.credit')}</SelectItem>
+                  <SelectItem value="debit">{t('accounts.normalDebit')}</SelectItem>
+                  <SelectItem value="credit">{t('accounts.normalCredit')}</SelectItem>
                 </SelectContent>
               </Select>
               {formErrors.normalBalance && (

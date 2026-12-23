@@ -1,3 +1,4 @@
+import { computeReviewedSnapshot } from '@/lib/services/reviewed-activation-service';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 const m = vi.hoisted(() => ({
@@ -37,6 +38,8 @@ vi.mock('@/lib/db', () => ({ db: {
   $transaction: vi.fn(async (work: any) => work({
     $queryRaw: vi.fn(async () => []),
     bankRule: { findFirst: m.find, update: m.update },
+    bankTransaction: { findMany: m.txFindMany },
+    fiscalPeriod: { findFirst: m.fiscalPeriodFindFirst },
     glAccount: { findFirst: vi.fn(async () => glAccountFixture), findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
     bankAccount: { findFirst: vi.fn(async () => ({ id: 'Bank-A', companyId: 'c1', isActive: true })) },
   })),
@@ -104,7 +107,7 @@ const applyReq = (body: unknown) =>
     method: 'POST',
     body: JSON.stringify(body),
   });
-const applyBody = { reviewedTxIds: ['t1', 't2'], period: '2026-01' };
+const applyBody = { reviewedTxIds: ['t1', 't2'], period: '2026-01', previewSnapshot: computeReviewedSnapshot('c1', 'r1', '2026-01', [{id:'t1',date:'2026-01-05',description:'x',amount:100},{id:'t2',date:'2026-01-20',description:'y',amount:50}],activeRule) };
 
 describe('reviewed apply refuses a closed fiscal period before writing', () => {
   beforeEach(() => {

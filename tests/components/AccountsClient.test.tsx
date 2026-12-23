@@ -38,8 +38,11 @@ vi.mock('framer-motion', () => ({
 
 vi.mock('next/dynamic', () => ({
   default: function mockDynamic() {
-    return function MockComponent() {
-      return null;
+    return function MockComponent(props: { formData?: {code: string; parentId: string; accountType: string; normalBalance: string}; editingAccount?: { id: string }; target?: { id: string }; onOpenChange: (open: boolean) => void }) {
+      return <div role="dialog">
+        <div data-testid="account-dialog-state">{JSON.stringify({ form: props.formData, edit: props.editingAccount?.id, remove: props.target?.id })}</div>
+        <button onClick={() => props.onOpenChange(false)}>Close mock</button>
+      </div>;
     };
   },
 }));
@@ -164,4 +167,40 @@ describe('AccountsClient', () => {
     const skeletons = document.querySelectorAll('[data-slot="skeleton"]');
     expect(skeletons.length).toBeGreaterThan(0);
   });
+});
+
+it('highlights a nested account and opens create, edit and delete without writing', async () => {
+  mockFetch.mockClear();
+  setupFetchStub();
+  setupFetchSuccess();
+  const user = userEvent.setup();
+  render(<AccountsClient />);
+  await screen.findByText('Cash');
+  await user.click(screen.getByRole('button', { name: 'accounts.expandedView' }));
+  const name = await screen.findByText('Checking');
+  await user.click(name);
+  const row = name.closest('[data-selected]')!;
+  expect(row).toHaveAttribute('data-selected', 'true');
+  expect(row).toHaveFocus();
+  const form = () => JSON.parse(screen.getByTestId('account-dialog-state').textContent!);
+  const close = () => user.click(screen.getByRole('button', { name: 'Close mock' }));
+  await user.click(screen.getByRole('button', { name: 'accounts.newSubaccount' }));
+  expect(form()).toEqual({ form: { code: '1011-01', accountType: 'asset', normalBalance: 'debit', parentId: 'a2', name: '' } });
+  await close();
+  (row as HTMLElement).focus();
+  await user.keyboard('{Insert}');
+  expect(form().form.parentId).toBe('a2');
+  await close();
+  (row as HTMLElement).focus();
+  await user.keyboard('{Enter}');
+  expect(form().edit).toBe('a2');
+  await close();
+  (row as HTMLElement).focus();
+  await user.keyboard('{Delete}');
+  expect(form().remove).toBe('a2');
+  await close();
+  await user.click(name);
+  await user.click(screen.getByRole('button', { name: 'accounts.newAccount' }));
+  expect(form().form.parentId).toBe('none');
+  expect(mockFetch.mock.calls.every(([, options]) => !options?.method)).toBe(true);
 });

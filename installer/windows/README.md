@@ -1,18 +1,18 @@
 # AccountExpress single-PC Windows installer
 
-The installer includes its own Node.js and PostgreSQL. Customers do **not** need Inno Setup, Node.js, npm, Docker or a separate PostgreSQL installation. Inno Setup is a developer build tool only. See [STATUS.md](STATUS.md) for observed verification; source code or a successful prerequisite check is not installed-product proof.
+The installer includes its own Node.js and PostgreSQL. Customers do **not** need Inno Setup, Node.js, npm, Docker or a separate PostgreSQL installation. If the required Microsoft Visual C++ x64 runtime is missing or outdated, setup opens the official bundled Microsoft installer before writing AccountExpress files; Windows may request administrator consent. Cancellation or failure stops setup. Inno Setup is a developer build tool only. See [STATUS.md](STATUS.md) for observed verification; source code or a successful prerequisite check is not installed-product proof.
 
-**Verified local artifact:** `installer/windows/dist/AccountExpress-Setup.exe`. Actual installation/start/restart/uninstall with data retention passed on this Windows host. Google activation and real inbox/first-account acceptance remain pending; an unsigned executable is not a trusted-signed or clean-VM release.
+**Acceptance:** see STATUS.md and the laboratory evidence. Prior isolated clean-Windows experiments verified initial start, individual email authorization, actual verification/recovery, and native uninstall with complete data retention. An unsigned executable is not a trusted-signed release; the unified candidate requires its own final acceptance.
 
 ## Customer installation
 
 1. Open the delivered `AccountExpress-Setup.exe` and select Spanish or English.
 2. Choose an empty program directory, then a **separate empty data directory**. Existing files, accounting data, junctions, overlapping paths, unsafe paths, insufficient space and unwritable locations are rejected instead of overwritten.
 3. Start AccountExpress using its Start-menu shortcut or `start.cmd` in the selected program folder. The owned runtime starts PostgreSQL and opens the application in the browser only after its bootstrap endpoint responds successfully.
-4. Follow the company, fiscal period, administrator, review and email verification screens. No global opening balance is requested. The account/company are created by the existing verification transaction, not a local completion flag.
+4. Paste the individually issued mail authorization code in the installer; no file copy or shared owner key is required. Then follow the company, fiscal period, administrator, review and email verification screens. No global opening balance is requested. The account/company are created by the existing verification transaction, not a local completion flag.
 5. Use the Stop shortcut or `stop.cmd` before shutting down the runtime. While the foreground launcher is running, keep its console open.
 
-Program files and durable data remain separate. This single-user installation does not create Windows services, install global runtimes, change machine-wide registry settings, or register itself in Windows Settings. Its Start-menu Uninstall shortcut (or `unins000.exe`) removes installed files **but retains the selected data directory**. The installer is unsigned; Windows may show an unknown-publisher warning. No trusted signing is claimed.
+Program files and durable data remain separate. This single-user installation does not create Windows services, install global Node.js or PostgreSQL runtimes, or change machine-wide application registry settings. It registers the application for the current Windows user. Windows Settings/Programs and Features or its Start-menu Uninstall shortcut (or `unins000.exe`) removes installed files **but retains the selected data directory**. The installer is unsigned; Windows may show an unknown-publisher warning. No trusted signing is claimed.
 
 An existing installation/data directory requires an explicit upgrade/recovery procedure; this first-install package does not silently migrate, reset, merge or overwrite existing accounting data.
 
@@ -20,7 +20,7 @@ The fresh-start action uses the operational `InstallationWizard`, not the standa
 
 ## Email activation is separate
 
-The application/data stay local. Email verification and recovery use the owner's mail-only Google relay. Follow [the owner activation guide](../mail-relay/README.md), then place **only this installation's issued credential** at `<selected-data-directory>/relay.json`. Do not distribute the signing key, another customer's authorization, Gmail app password or development `.env` files.
+The application/data stay local. Email verification and recovery use the owner's mail-only Google relay. Follow [the owner activation guide](../mail-relay/README.md), then paste **only this installation's issued authorization code** into Setup. Setup provisions the decoded authorization inside the selected private data directory; no manual credential file copy is needed. Do not distribute the signing key, another customer's authorization, Gmail app password or development `.env` files.
 
 Packaged mode explicitly selects the relay. Missing, invalid, expired or unavailable mail configuration causes a visible delivery failure; there is no fallback pretending that a code was sent. HTTP200 alone is not delivery success. Real inbox/code acceptance requires owner Google authorization and is not established by local tests.
 
@@ -32,8 +32,10 @@ Pinned runtime inputs live in project-only `.cache`: Node24.22.2 and PostgreSQL1
 node installer/windows/build.cjs --status
 node installer/windows/build.cjs --build
 # Read installer/windows/.checks/latest-build.json for its actual payload path:
-node installer/windows/build.cjs --compile "C:\absolute\owned-build\payload"
+node installer/windows/build.cjs --compile "C:\absolute\owned-build\payload" "C:\absolute\vc_redist.x64.exe"
 ```
+
+The compile step requires the official Microsoft VC++ x64 redistributable 14.52.37025.0 (SHA-256 pinned in build.cjs; obtain from Microsoft and verify Authenticode). The binary is not source code and must not be committed. Verify Microsoft redistribution rights before shipping to customers. Silent installation requires the prerequisite already installed; no license or elevation is silently accepted.
 
 The build snapshots allowlisted source, immutable rules/defaults and public assets into a new owned `.checks/build-*` workspace. It does not load development `.env`, use the development database, or replace the active `.next`. Only a deliberately unreachable private loopback database URL and disposable build secrets are supplied during compilation. Runtime migrations are **not** replaced by build success.
 

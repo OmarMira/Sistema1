@@ -63,19 +63,17 @@ beforeEach(()=>{
  m.journalLines.mockResolvedValue([]);
 });
 describe('source-account forwarding through actual public HTTP loaders',()=>{
- it('single-rule apply resolves bank from each statement, never from body or another statement',async()=>{
-  const r=await apply(request({action:'apply',bankAccountId:'Bank-B'}),context);
-  expect(r.status).toBe(200);expect(await r.json()).toEqual({success:true,matched:1,total:4});
-  expect(m.statementRead).toHaveBeenCalledWith({where:{companyId:'c1'},select:{id:true,bankAccountId:true}});
-  expect(m.acquire).toHaveBeenCalledExactlyOnceWith(db,expect.objectContaining({companyId:'c1',debitIds:['sA'],creditIds:[]}));
-  expect(vi.mocked(transactionMatchesRule).mock.calls.map(([t])=>t.bankAccountId)).toEqual(['Bank-A','Bank-B','bank-a',undefined]);
-  expect(m.write).not.toHaveBeenCalled();expect(m.fiscal).toHaveBeenCalledTimes(1);
- });
- it('single-rule apply preserves unscoped matching across all source accounts',async()=>{
-  m.scoped=false;const r=await apply(request({action:'apply'}),context);
-  expect(r.status).toBe(200);expect((await r.json()).matched).toBe(4);
-  expect(m.acquire.mock.calls[0][1]).toMatchObject({debitIds:['sA','sB','sCase','sMissing'],creditIds:[]});
- });
+ for (const scoped of [true, false]) {
+  it(`rejects legacy historical apply before reading or writing movements (scoped=${scoped})`, async () => {
+    m.scoped = scoped;
+    const r = await apply(request({action:'apply',bankAccountId:'Bank-B'}),context);
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({error:expect.stringContaining('reviewed preview and period')});
+    for (const fn of [m.statementRead, m.transactionRead, m.acquire, m.write, m.audit, m.transaction]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
+  });
+ }
  for(const [name,handler]of [['auto',auto],['preview',preview]]as const){
   for(const [account,matched]of [['Bank-A',1],['Bank-B',0],['bank-a',0]]as const){
    it(`${name} forwards the verified ${account} account to matching and winner selection`,async()=>{

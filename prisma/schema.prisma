@@ -28,6 +28,15 @@ enum ObservedNameRole {
   UNKNOWN
 }
 
+/// What a BankRule does after it matches a future movement.
+/// `post` (default, unchanged): classify AND create the accounting journal
+/// entry on import. `classify_only`: classify for the accountant report without
+/// creating any journal entry; the movement stays unposted until a human posts.
+enum BankRulePostingMode {
+  post
+  classify_only
+}
+
 enum EntityType {
   PERSON
   COMPANY
@@ -409,6 +418,9 @@ model BankRule {
   conditionType        String
   conditionValue       String
   transactionDirection String               @default("any")
+  /// What a match does: `post` creates the journal entry on import (default,
+  /// unchanged); `classify_only` classifies for the report and never posts.
+  postingMode          BankRulePostingMode  @default(post)
   glAccountId          String?
   conditions           Json?
   debitGlAccountId     String?

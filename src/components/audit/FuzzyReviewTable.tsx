@@ -24,7 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { useFuzzyMatchAudit } from '@/hooks/useFuzzyMatchAudit';
 import { LinkJournalModal } from './LinkJournalModal';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatAccountingDate } from '@/lib/format';
 import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { useLanguageStore } from '@/store/language-store';
@@ -156,7 +156,7 @@ export function FuzzyReviewTable({
                 <>
                   <TableRow key={tx.id} className={isExpanded ? 'bg-muted/10' : ''}>
                     <TableCell className="font-medium text-muted-foreground">
-                      {formatDate(tx.date)}
+                      {formatAccountingDate(tx.date)}
                     </TableCell>
                     <TableCell>
                       <p className="font-semibold text-sm text-foreground">{tx.description}</p>
@@ -243,7 +243,7 @@ export function FuzzyReviewTable({
                                           Confianza: {match.score}%
                                         </Badge>
                                         <span className="text-xs text-muted-foreground">
-                                          {formatDate(match.date)}
+                                          {formatAccountingDate(match.date)}
                                         </span>
                                       </div>
 

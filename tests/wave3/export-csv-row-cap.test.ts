@@ -12,6 +12,8 @@ import { NextRequest } from 'next/server';
  * /lib/db is mocked so the cap can be exercised without seeding 50k rows; the
  * handler, the guard order and the response contract are the real ones.
  */
+vi.mock('@/lib/audit', () => ({ createAuditLogWithRetry: vi.fn() }));
+
 vi.mock('@/lib/db', () => {
   return {
     db: {
@@ -50,7 +52,8 @@ vi.mock('@/lib/sessions', () => ({
 }));
 
 import { db } from '@/lib/db';
-import { GET as csvGET, MAX_EXPORT_ROWS } from '@/app/api/export/csv/route';
+import { GET as csvGET } from '@/app/api/export/csv/route';
+import { MAX_EXPORT_ROWS } from '@/lib/reports/export-csv';
 
 function makeRequest(query: string): NextRequest {
   return new NextRequest(`http://localhost/api/export/csv?companyId=c1${query}`);

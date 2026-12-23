@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { ArrowLeftRight, Download, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useLanguageStore } from '@/store/language-store';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatAccountingDate } from '@/lib/format';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
@@ -151,7 +151,7 @@ export function ReconciliationTab({ companyId }: { companyId?: string }) {
                       <TableBody>
                         {data.unreconciledTransactions.map((tx) => (
                           <TableRow key={tx.id}>
-                            <TableCell className="whitespace-nowrap">{formatDate(tx.date)}</TableCell>
+                            <TableCell className="whitespace-nowrap">{formatAccountingDate(tx.date)}</TableCell>
                             <TableCell className="max-w-[250px] truncate">{tx.description}</TableCell>
                             <TableCell className={`text-right font-mono ${tx.amount >= 0 ? 'text-success-text' : 'text-rose-600 dark:text-rose-400'}`}>
                               {formatCurrency(tx.amount)}

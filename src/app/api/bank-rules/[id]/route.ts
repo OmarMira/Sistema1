@@ -6,23 +6,14 @@ import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
 import { requireCompanyContext } from '@/lib/context-storage';
 import { requireCompanyRole } from '@/lib/rbac';
 import { createAuditLogWithRetry } from '@/lib/audit';
-import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
 import { validateDirectionProfile } from '@/lib/services/direction-validation';
 import { validateActiveRuleAccountingIntegrity } from '@/lib/services/active-rule-integrity';
 import { serverT } from '@/lib/server-i18n';
 import { transactionIntentSchema } from '@/lib/constants/transaction-intent';
 import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope';
 import { wildcardExclusionError } from '@/lib/rule-engine/wildcard';
-import { eligibleForClassificationWhere } from '@/lib/services/transaction-invariants';
-import { executeSingleRuleClassificationApply, excludePendingHumanDecisions } from '@/lib/services/single-rule-apply.service';
 import { withAutoMatchCounts } from '@/lib/services/rule-draft-preview';
 
-import {
-  transactionMatchesRule,
-  loadEntityFirstContext,
-  type Transaction,
-  type Rule,
-} from '@/lib/services/rule-matching-engine';
 
 const bankRuleEntityContextAuditSelect = {
   id: true,
@@ -508,127 +499,13 @@ export const DELETE = apiHandler(async (request: NextRequest, context: RouteCont
 });
 
 // ─── POST /api/bank-rules/[id] (action=apply) ──────────────────────
-// Apply this single rule to all unmatched transactions.
-// Body: { action: 'apply' }
-export const POST = apiHandler(async (request: NextRequest, context: RouteContext) => {
-  const { userId, companyId } = requireCompanyContext();
+// The legacy endpoint deliberately cannot write historical movements.
+export const POST = apiHandler(async () => {
+  const { companyId } = requireCompanyContext();
   await requireCompanyRole(companyId, ['company_admin']);
   await requireModuleEntitlement('banking');
-  const { id } = await context.params;
-
-  const body = await request.json();
-  const { action } = body;
-
-  if (action !== 'apply') {
-    return NextResponse.json({ error: "Invalid action. Use 'apply'." }, { status: 400 });
-  }
-
-  const rule = await db.bankRule.findFirst({
-    where: { id, companyId },
-  });
-  if (!rule) {
-    return NextResponse.json({ error: 'Rule not found' }, { status: 404 });
-  }
-
-  if (!rule.isActive) {
-    return NextResponse.json({ error: 'Cannot apply an inactive rule' }, { status: 400 });
-  }
-
-  // Load entity-first context for SOCIO conflict detection
-  const efCtx = await loadEntityFirstContext(companyId);
-
-  // Find all unmatched transactions for this company (via statements)
-  const companyStatements = await db.bankStatement.findMany({
-    where: { companyId: rule.companyId },
-    select: { id: true, bankAccountId: true },
-  });
-  const statementIds = companyStatements.map((s) => s.id);
-  const sourceAccounts = new Map(companyStatements.map(s => [s.id, s.bankAccountId]));
-
-  // Match-time guard (§6): transactions governed by an ACTIVE pending human
-  // decision never enter the candidate set.
-  const unmatchedTransactions = await db.bankTransaction.findMany({
-    where: {
-      AND: [
-        eligibleForClassificationWhere({
-          statementId: { in: statementIds },
-        }),
-        await excludePendingHumanDecisions(db, companyId),
-      ],
-    },
-  });
-
-  // Match transactions in memory
-  const matchedIds = unmatchedTransactions
-    .filter((tx) =>
-      transactionMatchesRule(
-        { ...tx, bankAccountId: sourceAccounts.get(tx.statementId) } as Transaction,
-        rule as Rule,
-        efCtx.knownSocioPatterns,
-        efCtx.entityFirstMode,
-      ),
-    )
-    .map((tx) => tx.id);
-
-  // Collect unique dates from matched transactions for fiscal period guard
-  const matchedTxs = unmatchedTransactions.filter((t) => matchedIds.includes(t.id));
-  const uniqueDates = [...new Set(matchedTxs.map((t) => t.date.toISOString()))];
-  for (const dateStr of uniqueDates) {
-    await assertActiveFiscalPeriod(companyId, dateStr);
-  }
-
-  // Apply in a single transaction — both updateMany + audit log
-  let actualMatched = 0;
-
-  if (matchedIds.length > 0) {
-    const debitIds: string[] = [];
-    const creditIds: string[] = [];
-
-    for (const txId of matchedIds) {
-      const tx = unmatchedTransactions.find((t) => t.id === txId);
-      if (tx) {
-        if (tx.amount < 0) debitIds.push(txId);
-        else creditIds.push(txId);
-      }
-    }
-
-    const result = await db.$transaction(async (tx) => {
-      return executeSingleRuleClassificationApply(tx, {
-        companyId,
-        userId,
-        rule: {
-          id: rule.id,
-          name: rule.name,
-          glAccountId: rule.glAccountId,
-          debitGlAccountId: rule.debitGlAccountId,
-          creditGlAccountId: rule.creditGlAccountId,
-        },
-        debitIds,
-        creditIds,
-      });
-    });
-    actualMatched = result.actualMatched;
-  } else {
-    await createAuditLogWithRetry({
-      companyId,
-      userId,
-      action: 'RULE_APPLIED',
-      entity: 'BankRule',
-      entityId: rule.id,
-      details: JSON.stringify({ matchedCount: 0, ruleName: rule.name }),
-    });
-  }
-
-  if (actualMatched < matchedIds.length) {
-    logger.warn('[single-rule apply] TOCTOU protection', {
-      protected: matchedIds.length - actualMatched,
-      total: matchedIds.length,
-    });
-  }
-
-  return NextResponse.json({
-    success: true,
-    matched: actualMatched,
-    total: unmatchedTransactions.length,
-  });
+  return NextResponse.json(
+    { error: 'Historical application requires a reviewed preview and period' },
+    { status: 409 },
+  );
 });

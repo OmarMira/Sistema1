@@ -3,7 +3,6 @@ import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
 import { requireCompanyContext } from '@/lib/context-storage';
 import { requireCompanyRole } from '@/lib/rbac';
-import { createAuditLogWithRetry } from '@/lib/audit';
 import { applyReviewedRule } from '@/lib/services/reviewed-activation-service';
 import { ScopedRuleWriteError } from '@/lib/services/scoped-bank-rule-write';
 
@@ -49,23 +48,21 @@ export const POST = apiHandler(async (request, context: RouteContext) => {
     );
   }
 
+  const previewSnapshot = (body as { previewSnapshot?: unknown } | null)?.previewSnapshot;
+  if (typeof previewSnapshot !== 'string' || !/^[a-f0-9]{64}$/.test(previewSnapshot)) {
+    return NextResponse.json({ error: 'The reviewed preview snapshot is required' }, { status: 400 });
+  }
+
   try {
     const result = await applyReviewedRule(companyId, id, userId, {
       reviewedTxIds,
+      previewSnapshot,
       period,
     });
     if (result.status === 'STALE_PREVIEW') {
       // Fail closed: nothing was written; the caller re-reviews the fresh preview.
       return NextResponse.json(result);
     }
-    await createAuditLogWithRetry({
-      companyId,
-      userId,
-      action: 'RULE_APPLIED',
-      entity: 'BankRule',
-      entityId: id,
-      details: JSON.stringify({ matchedCount: result.appliedCount, verified: true, period }),
-    });
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof ScopedRuleWriteError) {

@@ -95,7 +95,7 @@ function toIsoDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-function detectCadence(dayTimestamps: number[]): { cadence: ObservedCadence; medianIntervalDays: number | null } {
+export function detectCadence(dayTimestamps: number[]): { cadence: ObservedCadence; medianIntervalDays: number | null } {
   if (dayTimestamps.length === 0) return { cadence: 'unknown', medianIntervalDays: null };
   if (dayTimestamps.length === 1) return { cadence: 'single', medianIntervalDays: null };
 

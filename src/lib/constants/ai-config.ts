@@ -4,6 +4,12 @@ export const AI_PROVIDERS = [
   { id: 'anthropic', name: 'Anthropic (Claude)', baseUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-sonnet-4-6' },
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-5.4-mini' },
   { id: 'google', name: 'Google (Gemini)', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', defaultModel: 'gemini-3.6-flash' },
+  { id: "groq", name: "Groq", baseUrl: "https://api.groq.com/openai/v1", defaultModel: "openai/gpt-oss-20b", keyUrl: "https://console.groq.com/keys" },
+  { id: "mistral", name: "Mistral AI", baseUrl: "https://api.mistral.ai/openai/v1", defaultModel: "mistral-small-latest", keyUrl: "https://admin.mistral.ai/" },
+  { id: "xai", name: "Grok (xAI)", baseUrl: "https://api.grok.com/v1", defaultModel: "grok-4.7", keyUrl: "https://console.x.ai/team/default/api-keys" },
+  { id: "cerebras", name: "Cerebras", baseUrl: "https://api.cerebras.ai/v1", defaultModel: "qwen-3.8-27b", keyUrl: "https://cloud.cerebras.ai/" },
+  { id: "together", name: "Together AI", baseUrl: "https://api.together.ai/v1", defaultModel: "meta-models/Muse-Glimmer-30B", keyUrl: "https://api.together.ai/settings/api-keys" },
+  { id: "fireworks", name: "Fireworks AI", baseUrl: "https://api.fireworks.ai/inference/v1", defaultModel: "accounts/fireworks/models/glm-5p3-flash", keyUrl: "https://app.fireworks.ai/api-keys" },
 ] as const;
 
 export type ProviderId = (typeof AI_PROVIDERS)[number]['id'];
@@ -45,6 +51,8 @@ export function providerIdForCanonicalBaseUrl(baseUrl: string): ProviderId | nul
   const provider = AI_PROVIDERS.find((p) => p.baseUrl === baseUrl);
   return provider ? provider.id : null;
 }
+
+export const AI_PROFILE_KEY_PREFIX = 'ai_provider_profile:';
 
 export const AI_CONFIG = {
   DEFAULT_MODEL: 'openrouter/free',

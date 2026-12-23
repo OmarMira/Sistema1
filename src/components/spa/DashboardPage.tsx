@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { useLanguageStore } from '@/store/language-store';
 import { useAuthStore } from '@/store/auth-store';
-import { formatCurrency, formatDate } from '@/lib/format';
+import { formatCurrency, formatAccountingDate } from '@/lib/format';
 import { useAccountingFlow } from '@/hooks/useAccountingFlow';
 import { FlowKpiCards } from '@/components/accounting-flow/FlowKpiCards';
 import { FlowErrorBoundary } from '@/components/accounting-flow/FlowErrorBoundary';
@@ -310,7 +310,7 @@ export function DashboardPage() {
                       const template = t('dashboard.periodEnds');
                       return template
                         .replace('{name}', p.name)
-                        .replace('{date}', formatDate(p.endDate));
+                        .replace('{date}', formatAccountingDate(p.endDate));
                     })
                     .join(', ')}
                 </span>

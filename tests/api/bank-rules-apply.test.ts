@@ -1,3 +1,4 @@
+import { computeReviewedSnapshot } from '@/lib/services/reviewed-activation-service';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createTestUser, createTestCompany, createTestCompanyMember, createTestGlAccount, createTestBankAccount, createTestBankStatement, createTestBankTransaction, clearDatabase } from '../helpers/factories';
 import { db } from '@/lib/db';
@@ -20,7 +21,7 @@ vi.mock('@/lib/audit', async (importOriginal) => {
   };
 });
 
-describe('H3 — POST /api/bank-rules/[id] (action=apply)', () => {
+describe('H3 — POST /api/bank-rules/[id]/apply (reviewed history)', () => {
   beforeEach(async () => {
     mockCreateAuditLog.mockClear();
     await clearDatabase();
@@ -53,6 +54,15 @@ describe('H3 — POST /api/bank-rules/[id] (action=apply)', () => {
     });
     createdPendingApprovalIds.push(row.id);
     return row;
+  }
+
+  async function reviewedPayload(companyId: string, ruleId: string, statementId: string) {
+    const period = '2025-06';
+    const movements = (await db.bankTransaction.findMany({
+      where: { statementId }, select: { id: true, date: true, description: true, amount: true },
+    })).map(row => ({ ...row, amount: Number(row.amount), date: row.date.toISOString().slice(0,10) }));
+    return { reviewedTxIds: movements.map(row => row.id), period,
+      previewSnapshot: computeReviewedSnapshot(companyId, ruleId, period, movements, await db.bankRule.findUniqueOrThrow({ where: { id: ruleId } })) };
   }
 
   async function createRule(companyId: string, glAccountId: string) {
@@ -92,21 +102,21 @@ describe('H3 — POST /api/bank-rules/[id] (action=apply)', () => {
     });
 
     const rule = await createRule(company.id, gl.id);
-    const { POST } = await import('../../src/app/api/bank-rules/[id]/route');
+    const { POST } = await import('../../src/app/api/bank-rules/[id]/apply/route');
 
     const res = await POST(
-      new NextRequest(`http://localhost/api/bank-rules/${rule.id}?companyId=${company.id}`, {
+      new NextRequest(`http://localhost/api/bank-rules/${rule.id}/apply?companyId=${company.id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'apply' }),
+        body: JSON.stringify(await reviewedPayload(company.id, rule.id, statement.id)),
       }),
       { params: Promise.resolve({ id: rule.id }) },
     );
 
-    expect(res.status).toBe(200);
+    expect(res.status, await res.clone().text()).toBe(200);
     const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(body.matched).toBe(2);
+    expect(body.status).toBe('APPLIED');
+    expect(body.appliedCount).toBe(2);
 
     const classifiedTxns = await db.bankTransaction.findMany({
       where: { matchedRuleId: rule.id },
@@ -121,6 +131,7 @@ describe('H3 — POST /api/bank-rules/[id] (action=apply)', () => {
     });
     expect(auditLogs).toHaveLength(1);
     expect(auditLogs[0].action).toBe('RULE_APPLIED');
+    expect(JSON.parse(auditLogs[0].details ?? '{}')).toMatchObject({ verified: true, period: '2025-06', matchedCount: 2 });
   });
 
   it('rollback: si createAuditLogWithRetry falla las transacciones no se clasifican', async () => {
@@ -142,18 +153,18 @@ describe('H3 — POST /api/bank-rules/[id] (action=apply)', () => {
     });
 
     const rule = await createRule(company.id, gl.id);
-    const { POST } = await import('../../src/app/api/bank-rules/[id]/route');
+    const { POST } = await import('../../src/app/api/bank-rules/[id]/apply/route');
 
     const res = await POST(
-      new NextRequest(`http://localhost/api/bank-rules/${rule.id}?companyId=${company.id}`, {
+      new NextRequest(`http://localhost/api/bank-rules/${rule.id}/apply?companyId=${company.id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'apply' }),
+        body: JSON.stringify(await reviewedPayload(company.id, rule.id, statement.id)),
       }),
       { params: Promise.resolve({ id: rule.id }) },
     );
 
-    expect(res.status).toBe(500);
+    expect(res.status, await res.clone().text()).toBe(500);
 
     const reloadedTx = await db.bankTransaction.findUnique({ where: { id: tx.id } });
     expect(reloadedTx?.glAccountId).toBeNull();
@@ -194,18 +205,18 @@ describe('H3 — POST /api/bank-rules/[id] (action=apply)', () => {
     });
 
     const rule = await createRule(company.id, gl.id);
-    const { POST } = await import('../../src/app/api/bank-rules/[id]/route');
+    const { POST } = await import('../../src/app/api/bank-rules/[id]/apply/route');
 
     const res = await POST(
-      new NextRequest(`http://localhost/api/bank-rules/${rule.id}?companyId=${company.id}`, {
+      new NextRequest(`http://localhost/api/bank-rules/${rule.id}/apply?companyId=${company.id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'apply' }),
+        body: JSON.stringify(await reviewedPayload(company.id, rule.id, statement.id)),
       }),
       { params: Promise.resolve({ id: rule.id }) },
     );
 
-    expect(res.status).toBe(403);
+    expect(res.status, await res.clone().text()).toBe(403);
 
     const auditLogs = await db.auditLog.findMany({
       where: { entity: 'BankRule', entityId: rule.id },
@@ -233,21 +244,18 @@ describe('H3 — POST /api/bank-rules/[id] (action=apply)', () => {
     await createPendingAiProposal(company.id, importHash);
 
     const rule = await createRule(company.id, gl.id);
-    const { POST } = await import('../../src/app/api/bank-rules/[id]/route');
+    const { POST } = await import('../../src/app/api/bank-rules/[id]/apply/route');
 
     const res = await POST(
-      new NextRequest(`http://localhost/api/bank-rules/${rule.id}?companyId=${company.id}`, {
+      new NextRequest(`http://localhost/api/bank-rules/${rule.id}/apply?companyId=${company.id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'apply' }),
+        body: JSON.stringify(await reviewedPayload(company.id, rule.id, statement.id)),
       }),
       { params: Promise.resolve({ id: rule.id }) },
     );
 
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(body.matched).toBe(0);
+    expect(res.status, await res.clone().text()).toBe(409);
 
     const reloadedTx = await db.bankTransaction.findUnique({ where: { id: tx.id } });
     expect(reloadedTx?.glAccountId).toBeNull();
@@ -339,21 +347,21 @@ describe('H3 — POST /api/bank-rules/[id] (action=apply)', () => {
     await db.bankTransaction.update({ where: { id: tx.id }, data: { importHash } });
 
     const rule = await createRule(company.id, gl.id);
-    const { POST } = await import('../../src/app/api/bank-rules/[id]/route');
+    const { POST } = await import('../../src/app/api/bank-rules/[id]/apply/route');
 
     const res = await POST(
-      new NextRequest(`http://localhost/api/bank-rules/${rule.id}?companyId=${company.id}`, {
+      new NextRequest(`http://localhost/api/bank-rules/${rule.id}/apply?companyId=${company.id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'apply' }),
+        body: JSON.stringify(await reviewedPayload(company.id, rule.id, statement.id)),
       }),
       { params: Promise.resolve({ id: rule.id }) },
     );
 
-    expect(res.status).toBe(200);
+    expect(res.status, await res.clone().text()).toBe(200);
     const body = await res.json();
-    expect(body.success).toBe(true);
-    expect(body.matched).toBe(1);
+    expect(body.status).toBe('APPLIED');
+    expect(body.appliedCount).toBe(1);
 
     const reloadedTx = await db.bankTransaction.findUnique({ where: { id: tx.id } });
     expect(reloadedTx?.glAccountId).toBe(gl.id);

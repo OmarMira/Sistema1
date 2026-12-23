@@ -66,19 +66,27 @@ function build(resumeWork) {
   for (const name of ['.prisma/client', '@napi-rs', '@img']) copy(path.join(ROOT, 'node_modules', name), path.join(payload, 'node_modules', name));
   copy(NODE_HOME, path.join(payload, 'runtime/node'));
   copyPostgres(POSTGRES, path.join(payload, 'runtime/postgres'));
-  for (const name of ['launcher.cjs', 'runtime.cjs', 'preflight.cjs', 'start.cmd', 'stop.cmd']) copy(path.join(__dirname, name), path.join(payload, name));
+  for (const name of ['launcher.cjs', 'runtime.cjs', 'preflight.cjs', 'relay-code.cjs', 'start.cmd', 'stop.cmd']) copy(path.join(__dirname, name), path.join(payload, name));
   fs.writeFileSync(path.join(payload, 'payload.json'), JSON.stringify({ version: '0.2.0', node: '24.22.2', postgres: '16.15', createdAt: new Date().toISOString() }));
   fs.writeFileSync(path.join(__dirname, '.checks/latest-build.json'), JSON.stringify({ work, source, payload }, null, 2));
   console.log('PAYLOAD_READY=' + payload);
 }
-function compile(payload) {
+const VC_REDIST_SHA256 = '7aca0477c32519e54d888102ecf02495c8c05f83d61858a73bf75958ddc29835';
+function verifyVCRedist(file) {
+  if (!file || !fs.existsSync(file)) throw new Error('Official Microsoft VC++ x64 Redistributable is required for packaging');
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  if (hash !== VC_REDIST_SHA256) throw new Error('Microsoft VC++ x64 Redistributable checksum mismatch');
+  return path.resolve(file);
+}
+function compile(payload, vcRedist) {
+  vcRedist = verifyVCRedist(vcRedist);
   const compiler = discoverISCC(); if (!compiler) throw new Error('Inno Setup compiler not found');
   payload = path.resolve(payload);
-  for (const name of ['server.js', 'runtime/node/node.exe', 'runtime/postgres/bin/postgres.exe', 'payload.json']) if (!fs.existsSync(path.join(payload, name))) throw new Error('Incomplete payload: ' + name);
+  for (const name of ['server.js', 'runtime/node/node.exe', 'runtime/postgres/bin/postgres.exe', 'payload.json', 'relay-code.cjs', 'launcher.cjs', 'runtime.cjs', 'preflight.cjs']) if (!fs.existsSync(path.join(payload, name))) throw new Error('Incomplete payload: ' + name);
   let size = 0; const walk = dir => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const file = path.join(dir, e.name); if (e.isSymbolicLink()) throw new Error('Payload must not contain links'); if (e.isDirectory()) walk(file); else size += fs.statSync(file).size; } }; walk(payload);
   const compilerWork = fs.mkdtempSync(path.join(__dirname, '.checks/compiler-'));
   console.log('COMPILER_WORKSPACE=' + compilerWork);
-  run(compiler, ['/Qp', '/DPayloadDir=' + payload, '/DProgramBytes=' + String(size * 2), path.join(__dirname, 'setup.iss')], { env: baseEnv({ TEMP: compilerWork, TMP: compilerWork }) });
+  run(compiler, ['/Qp', '/DPayloadDir=' + payload, '/DProgramBytes=' + String(size * 2), '/DVCRedistFile=' + vcRedist, path.join(__dirname, 'setup.iss')], { env: baseEnv({ TEMP: compilerWork, TMP: compilerWork }) });
   const exe = path.join(__dirname, '.checks/output/AccountExpress-Setup.exe');
   if (!fs.existsSync(exe)) throw new Error('Compiler did not produce the installer');
   const hash = crypto.createHash('sha256').update(fs.readFileSync(exe)).digest('hex');
@@ -87,12 +95,12 @@ function compile(payload) {
 }
 function main(args) {
   try {
-    if (!args.length || args.length === 1 && args[0] === '--help') { console.log('AccountExpress Windows packaging\n  node build.cjs --build              Build production in a new isolated project workspace\n  node build.cjs --compile <payload>  Compile a verified payload using Inno Setup\n  node build.cjs --status             Report runtime/compiler availability (not build success)\nNo ambient .env, development database, .next or customer files are used.'); return; }
+    if (!args.length || args.length === 1 && args[0] === '--help') { console.log('AccountExpress Windows packaging\n  node build.cjs --build              Build production in a new isolated project workspace\n  node build.cjs --compile <payload> <vc_redist.x64.exe>  Compile a verified payload using Inno Setup\n  node build.cjs --status             Report runtime/compiler availability (not build success)\nNo ambient .env, development database, .next or customer files are used.'); return; }
     if (args.length === 1 && args[0] === '--build') { build(); return; }
-    if (args.length === 2 && args[0] === '--compile') { compile(args[1]); return; }
+    if (args.length === 3 && args[0] === '--compile') { compile(args[1], args[2]); return; }
     if (args.length === 1 && args[0] === '--status') { console.log(JSON.stringify({ platform: process.platform, compiler: discoverISCC(), nodeAvailable: fs.existsSync(path.join(NODE_HOME, 'node.exe')), postgresAvailable: fs.existsSync(path.join(POSTGRES, 'bin/postgres.exe')) })); return; }
     console.error('Invalid options; use --help.'); process.exitCode = 2;
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
-module.exports = { discoverISCC, baseEnv, build, compile };
+module.exports = { discoverISCC, baseEnv, build, compile, verifyVCRedist };
 if (require.main === module) main(process.argv.slice(2));

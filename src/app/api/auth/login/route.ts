@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSession } from '@/lib/sessions';
+import { reportInstalledActivation } from '@/lib/identity/relay-transport';
 import { apiHandler } from '@/lib/api-handler';
 import { validateRequest } from '@/lib/validate-request';
 import { loginSchema } from '@/lib/validations/auth';
@@ -40,6 +41,8 @@ export const POST = apiHandler(
       authRateLimiter.reset(null, email);
 
       const token = await createSession(result.user.id);
+      // Only retry a pending local registration report; ordinary login never starts one.
+      if (process.env.NODE_ENV !== 'test') await reportInstalledActivation(false);
 
       const response = NextResponse.json({
         user: result.user,

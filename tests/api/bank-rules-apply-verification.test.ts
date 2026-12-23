@@ -1,3 +1,4 @@
+import { computeReviewedSnapshot } from '@/lib/services/reviewed-activation-service';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
@@ -130,12 +131,18 @@ const matchOf = (transactions: Array<{ id: string; amount: number; description: 
   snapshot: {},
 });
 
-const req = (body: unknown) =>
-  new NextRequest('http://localhost/api/bank-rules/r1/apply', {
+const req = (body: { reviewedTxIds?: string[]; period?: string; previewSnapshot?: string | null }) => {
+  const snapshot = body.previewSnapshot === undefined
+    ? computeReviewedSnapshot(companyId, ruleId, body.period ?? null,
+        [janRow, janRow2, febRow, janNewRow].filter(row => body.reviewedTxIds?.includes(row.id))
+          .map(row => ({ ...row, date: row.date.toISOString().slice(0,10) })), activeRule)
+    : body.previewSnapshot;
+  return new NextRequest('http://localhost/api/bank-rules/r1/apply', {
     method: 'POST',
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, previewSnapshot: snapshot }),
     headers: { 'Content-Type': 'application/json' },
   });
+};
 const params = Promise.resolve({ id: ruleId });
 const previewParams = Promise.resolve({ id: ruleId });
 
@@ -149,7 +156,7 @@ beforeEach(() => {
     const ids: string[] = where.id.in;
     return txDates.filter((t) => ids.includes(t.id));
   });
-  m.transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn('tx-executor'));
+  m.transaction.mockImplementation(async (fn: (tx: unknown) => unknown) => fn({ bankRule: { findFirst: m.find }, bankTransaction: { findMany: m.findTx }, fiscalPeriod: { findFirst: m.fiscalPeriodFindFirst } }));
   m.audit.mockResolvedValue(undefined);
   // The reviewed apply asserts the active fiscal period before writing (the
   // same guard as the single-rule path). A null row means the locked-period
@@ -190,7 +197,78 @@ describe('POST /api/bank-rules/[id]/apply — exact-set verification (reviewed "
     expect(input.creditIds).toEqual(['t2']);
     expect([...input.debitIds, ...input.creditIds].sort()).toEqual([...reviewedIds].sort());
 
-    expect(m.audit).toHaveBeenCalledTimes(1);
+    expect(input.reviewedPeriod).toBe('2026-01');
+  });
+
+  it('refuses when the reviewed set changes at the transaction boundary', async () => {
+    m.matchReviewedRuleCandidate.mockResolvedValueOnce(matchOf([janRow, janRow2]));
+    currentSet = [janRow, janNewRow];
+    const res = await apply(req({ reviewedTxIds: reviewedIds, period: '2026-01' }), { params });
+    expect(res.status).toBe(409);
+    expect(m.transaction.mock.calls[0][1]).toMatchObject({ isolationLevel: 'Serializable' });
+    expect(m.executeSingleRuleClassificationApply).not.toHaveBeenCalled();
+    expect(m.audit).not.toHaveBeenCalled();
+  });
+
+  it('throws inside the transaction before reporting success if only part of the reviewed set is acquired', async () => {
+    m.executeSingleRuleClassificationApply.mockResolvedValueOnce({ actualMatched: 1, acquiredIds: ['t1'] });
+    const res = await apply(req({ reviewedTxIds: reviewedIds, period: '2026-01' }), { params });
+    expect(res.status).toBe(409);
+    expect(m.executeSingleRuleClassificationApply).toHaveBeenCalledOnce();
+    expect(m.audit).not.toHaveBeenCalled();
+  });
+
+  it.each([{ amount: -101 }, { description: 'same ID updated description' }])(
+    'returns a fresh preview if an existing movement changed before POST',
+    async mutation => {
+      currentSet = [{ ...janRow, ...mutation }, janRow2];
+      const res = await apply(req({ reviewedTxIds: reviewedIds, period: '2026-01' }), { params });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ status: 'STALE_PREVIEW', appliedCount: 0 });
+      expect(m.transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it('returns a fresh preview for a date change within the same reviewed month', async () => {
+    m.findTx.mockImplementation(async ({ where }) =>
+      txDates.filter(row => where.id.in.includes(row.id)).map(row =>
+        row.id === 't1' ? { ...row, date: new Date('2026-01-06') } : row),
+    );
+    const res = await apply(req({ reviewedTxIds: reviewedIds, period: '2026-01' }), { params });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: 'STALE_PREVIEW', appliedCount: 0 });
+    expect(m.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([{ debitGlAccountId: 'ordinary-debit-edit' }, { creditGlAccountId: 'ordinary-credit-edit' }])(
+    'rejects a confirmation after editing either destination account',
+    async edit => {
+      const p = await applyPreview(req({ period: '2026-01' }), { params: previewParams });
+      const reviewed = await p.json();
+      m.find.mockResolvedValue({ ...activeRule, ...edit });
+      const result = await apply(req({ reviewedTxIds: reviewedIds, period: '2026-01', previewSnapshot: reviewed.previewSnapshot }), { params });
+      expect(result.status).toBe(200);
+      expect(await result.json()).toMatchObject({ status: 'STALE_PREVIEW', appliedCount: 0 });
+      expect(m.transaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a changed fallback destination when the rule has no separate debit or credit account', async () => {
+    const legacy = { ...activeRule, debitGlAccountId: null, creditGlAccountId: null };
+    m.find.mockResolvedValue(legacy);
+    const p = await applyPreview(req({ period: '2026-01' }), { params: previewParams });
+    const reviewed = await p.json();
+    m.find.mockResolvedValue({ ...legacy, glAccountId: 'ordinary-base-edit' });
+    const result = await apply(req({ reviewedTxIds: reviewedIds, period: '2026-01', previewSnapshot: reviewed.previewSnapshot }), { params });
+    expect(result.status).toBe(200);
+    expect(await result.json()).toMatchObject({ status: 'STALE_PREVIEW', appliedCount: 0 });
+    expect(m.transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects without a snapshot even when IDs and period are valid', async () => {
+    const res = await apply(req({ reviewedTxIds: reviewedIds, period: '2026-01', previewSnapshot: null }), { params });
+    expect(res.status).toBe(400);
+    expect(m.transaction).not.toHaveBeenCalled();
   });
 
   it('(b) different list with the SAME TOTAL writes nothing and returns a fresh preview with HTTP 200', async () => {
@@ -270,7 +348,7 @@ describe('POST /api/bank-rules/[id]/apply — exact-set verification (reviewed "
     expect(input.creditIds).toEqual([]);
     // Zero February writes: t3 appears in no write list.
     expect([...input.debitIds, ...input.creditIds]).not.toContain('t3');
-    expect(m.audit).toHaveBeenCalledTimes(1);
+    expect(input.reviewedPeriod).toBe('2026-01');
   });
 
   it('(f) January list changes before confirm → NO writes + fresh January-scoped preview for re-review', async () => {

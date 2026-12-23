@@ -1,8 +1,10 @@
+import { exportAccountantHandoff } from '@/lib/reports/accountant-handoff-export';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireCompanyContext } from '@/lib/context-storage';
 import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
+import { recordDirectReportExport } from '@/lib/reports/direct-export-audit';
 import { escapeHtml } from '@/lib/html-escape';
 
 /**
@@ -16,6 +18,7 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
 
   const { searchParams } = new URL(request.url);
   const type = searchParams.get('type');
+  if (type === 'accountant_handoff') return exportAccountantHandoff({ companyId, userId }, 'print', searchParams);
 
   // H2: validate caller-supplied dates BEFORE any Prisma condition. Invalid
   // dates used to become Invalid Date → PrismaClientValidationError → generic
@@ -89,8 +92,12 @@ export const GET = apiHandler(async (request: NextRequest, context: RouteContext
     : '';
   htmlContent = htmlContent.replace('<!--COMPANY_LOGO_PLACEHOLDER-->', logoHtml);
 
+  if (filename !== 'error.html') {
+    await recordDirectReportExport({ companyId, userId }, type, 'print', htmlContent, searchParams);
+  }
   return new NextResponse(htmlContent, {
     headers: {
+      'Cache-Control': 'private, no-store',
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Disposition': `attachment; filename="${filename}"`,
     },

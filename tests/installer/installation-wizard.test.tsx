@@ -86,5 +86,13 @@ describe('operational installation wizard', () => {
     await screen.findByText('No se pudo enviar el correo. Revisá la configuración de correo antes de reintentar.');
     expect(auth.login).not.toHaveBeenCalled(); expect(auth.hydrate).not.toHaveBeenCalled();
     expect(vi.mocked(fetch).mock.calls).toHaveLength(1);
+    expect(screen.getByLabelText('C\u00f3digo de verificaci\u00f3n')).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Solicitar otro c\u00f3digo'})).toBeTruthy();
+    vi.mocked(fetch).mockResolvedValueOnce(response({message:'Solicitud recibida'}) as Response);
+    fireEvent.click(screen.getByRole('button',{name:'Solicitar otro c\u00f3digo'}));
+    await waitFor(()=>expect(vi.mocked(fetch).mock.calls).toHaveLength(2));
+    expect(vi.mocked(fetch).mock.calls.map(c=>c[0])).toEqual(['/api/auth/register','/api/auth/resend-verification']);
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1][1]?.body))).toEqual({email:'ana@example.com'});
+    expect(auth.hydrate).not.toHaveBeenCalled();
   });
 });

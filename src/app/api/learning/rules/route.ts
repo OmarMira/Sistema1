@@ -395,7 +395,7 @@ export const POST = apiHandler(async (request: NextRequest, context: RouteContex
       });
 
       // Upsert Entity Context inside transaction (role only — GL authority is KE, not EntityContext)
-      if (pattern && role) {
+      if (newRule.isActive && pattern && role) {
         const normalizedPattern = pattern.toLowerCase();
         await tx.entityContext.upsert({
           where: {

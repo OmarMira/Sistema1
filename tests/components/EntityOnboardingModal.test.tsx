@@ -2562,11 +2562,11 @@ describe('EntityOnboardingModal', () => {
     });
 
     it('J: maintains complete ES/EN i18n parity for all unified review keys', () => {
-      expect(typeof es.bankRules.reviewMovements).toBe('string');
-      expect(typeof en.bankRules.reviewMovements).toBe('string');
-      expect(es.bankRules.reviewMovements).not.toBe('');
-      expect(en.bankRules.reviewMovements).not.toBe('');
-      expect(es.bankRules.reviewMovements).not.toBe(en.bankRules.reviewMovements);
+      expect(typeof es.learning.reviewMovementsTitle).toBe('string');
+      expect(typeof en.learning.reviewMovementsTitle).toBe('string');
+      expect(es.learning.reviewMovementsTitle).not.toBe('');
+      expect(en.learning.reviewMovementsTitle).not.toBe('');
+      expect(es.learning.reviewMovementsTitle).not.toBe(en.learning.reviewMovementsTitle);
 
       const learningKeys = [
         'reviewMovementsTitle',

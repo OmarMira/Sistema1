@@ -31,6 +31,7 @@ interface AccountSelectorProps {
   value: string | null;
   onChange: (accountId: string | null) => void;
   placeholder?: string;
+  showFullName?: boolean;
   disabled?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -57,6 +58,7 @@ export function AccountSelector({
   value,
   onChange,
   placeholder,
+  showFullName = false,
   disabled = false,
   open: controlledOpen,
   onOpenChange: controlledOnOpenChange,
@@ -97,21 +99,22 @@ export function AccountSelector({
           role="combobox"
           aria-expanded={open}
           className={cn(
-            'w-full justify-between font-normal h-9',
+            'w-full min-w-0 justify-between font-normal',
+            showFullName ? 'h-9 whitespace-nowrap text-left' : 'h-9',
             !selectedAccount && 'text-muted-foreground',
             disabled && 'opacity-50 cursor-not-allowed',
           )}
           disabled={disabled}
         >
           {selectedAccount ? (
-            <span className="flex items-center gap-2 truncate">
+            <span className={cn("flex min-w-0 items-center gap-2", showFullName ? "overflow-x-auto" : "truncate")} title={showFullName ? selectedAccount.name : undefined}>
               <span className="font-mono text-xs text-primary-text shrink-0">
                 {selectedAccount.code}
               </span>
-              <span className="truncate">{selectedAccount.name}</span>
+              <span className={showFullName ? "shrink-0 whitespace-nowrap" : "truncate"}>{selectedAccount.name}</span>
             </span>
           ) : (
-            <span className="truncate">{placeholder ?? t('journal.selectAccount')}</span>
+            <span className={showFullName ? "min-w-0 overflow-x-auto whitespace-nowrap" : "truncate"} title={showFullName ? placeholder : undefined}>{placeholder ?? t('journal.selectAccount')}</span>
           )}
           {selectedAccount && !disabled && (
             <X
@@ -122,7 +125,12 @@ export function AccountSelector({
           {!disabled && <ChevronsUpDown className="ml-1 size-3 shrink-0 opacity-50" />}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+      <PopoverContent
+        className={cn('p-0', showFullName
+          ? 'w-max min-w-[min(var(--radix-popover-trigger-width),var(--radix-popover-content-available-width))] max-w-[min(calc(100vw-1rem),var(--radix-popover-content-available-width))]'
+          : 'w-[--radix-popover-trigger-width]')}
+        align="start"
+      >
         <Command>
           <CommandInput placeholder={`${t('common.search')}...`} />
           <CommandList className="max-h-[280px]">
@@ -159,10 +167,10 @@ export function AccountSelector({
                           value === account.id ? 'opacity-100' : 'opacity-0',
                         )}
                       />
-                      <span className="font-mono text-xs text-primary-text shrink-0 w-14 text-right mr-2">
+                      <span className="font-mono text-xs text-primary-text shrink-0 min-w-[8ch] whitespace-nowrap text-right mr-2">
                         {account.code}
                       </span>
-                      <span className="truncate">{account.name}</span>
+                      <span className={showFullName ? 'min-w-0 break-words' : 'min-w-0 truncate'} title={account.name}>{account.name}</span>
                     </CommandItem>
                   ))}
                 </CommandGroup>

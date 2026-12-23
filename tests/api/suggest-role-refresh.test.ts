@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   identity: vi.fn(),
   identities: vi.fn(),
   transactions: vi.fn(),
+  selectionCount: vi.fn(),
+  memoryRead: vi.fn(),
+  memoryWrite: vi.fn(),
   contexts: vi.fn(),
   safeFetch: vi.fn(),
   getAiConfig: vi.fn(),
@@ -15,13 +18,14 @@ const mocks = vi.hoisted(() => ({
 
 // Exercise the public POST handler without sessions, persistence or external calls.
 vi.mock('@/lib/api-handler', () => ({ apiHandler: (handler: unknown) => handler }));
-vi.mock('@/lib/context-storage', () => ({ requireCompanyContext: () => ({ companyId: 'active-company' }) }));
+vi.mock('@/lib/context-storage', () => ({ requireCompanyContext: () => ({ companyId: 'active-company', userId: 'active-user' }) }));
 vi.mock('@/lib/module-entitlement-guard', () => ({ requireModuleEntitlement: vi.fn() }));
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/db', () => ({ db: {
   company: { findUnique: mocks.company },
   companyKnowledge: { findFirst: mocks.identity, findMany: mocks.identities },
-  bankTransaction: { findMany: mocks.transactions },
+  bankTransaction: { findMany: mocks.transactions, count: mocks.selectionCount },
+  systemMemory: { findFirst: mocks.memoryRead, upsert: mocks.memoryWrite },
   entityContext: { findMany: mocks.contexts },
   glAccount: { findMany: mocks.accounts },
 } }));
@@ -1343,4 +1347,433 @@ describe('Per-group movement interpretation (Casos A–F)', () => {
       expect(userPrompt).toContain('OWNER_CONTRIBUTION');
     });
   });
+});
+
+describe('bank statement account preview', () => {
+  const interpretation = 'Pago por mantenimiento de equipos.';
+  const evidence = 'mantenimiento de equipos';
+  const chart = [
+    { id: 'parent', code: 'A91', name: 'Mantenimiento', accountType: 'expense', normalBalance: 'debit', parentId: null },
+    { id: 'child', code: 'A91-01', name: 'Reparacion de equipos', accountType: 'expense', normalBalance: 'debit', parentId: 'parent' },
+    { id: 'income', code: 'B18', name: 'Cobros', accountType: 'revenue', normalBalance: 'credit', parentId: null },
+  ];
+  async function preview(answer: object, input: Record<string, unknown> = {}) {
+    mocks.accounts.mockResolvedValue(chart);
+    mocks.safeFetch.mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(answer) } }],
+    })));
+    return request({ previewAccountOnly: true, previewRole: 'Proveedor', movementClarification: 'Pago por mantenimiento de equipos', directionProfile: { debitPct: 1, creditPct: 0 }, ...input }, 'es');
+  }
+  const understood = { interpretation, evidence, needsClarification: false, intent: 'OPERATING_EXPENSE' };
+
+
+  describe('economic treatment against the active chart', () => {
+    const assetRoot = { id: 'assets', code: 'ZX-77', name: 'Activos', accountType: 'asset', normalBalance: 'debit', parentId: null };
+    const investmentParent = { id: 'investments', code: 'IM-42', name: 'Participaciones en empresas vinculadas', accountType: 'asset', normalBalance: 'debit', parentId: 'assets' };
+    const investment = { id: 'joint', code: 'IM-98', name: 'Participación en Sur Delta', accountType: 'asset', normalBalance: 'debit', parentId: 'investments' };
+    const equity = { id: 'equity', code: 'EQ-20', name: 'Capital de Sur Delta', accountType: 'equity', normalBalance: 'credit', parentId: null };
+    const revenue = { id: 'services', code: 'RS-05', name: 'Ingresos por servicios', accountType: 'revenue', normalBalance: 'credit', parentId: null };
+    const otherRevenue = { id: 'interest', code: 'RS-91', name: 'Ingresos por intereses', accountType: 'revenue', normalBalance: 'credit', parentId: null };
+    const receivables = { id: 'receivables', code: 'AR-88', name: 'Cuentas por cobrar', accountType: 'asset', normalBalance: 'debit', parentId: 'assets' };
+    const clarification = 'Capital enviado a Sur Delta. La participación quedó a nombre de nuestra empresa.';
+    const evidence = 'Capital enviado a Sur Delta';
+    const ownershipEvidence = 'La participación quedó a nombre de nuestra empresa';
+    const capital = { economicTreatment: 'CAPITAL_INVESTED', ownership: 'paying_company', intent: 'OWNER_CONTRIBUTION', evidence, ownershipEvidence, needsClarification: false };
+    async function tryTreatment(output: object, accounts: object[], input: object = {}) {
+      mocks.accounts.mockResolvedValue(accounts);
+      mocks.safeFetch.mockResolvedValue(new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(output) } }] })));
+      return request({ previewAccountOnly: true, previewRole: 'Empresa relacionada',
+        movementClarification: clarification, directionProfile: { debitPct: 1, creditPct: 0 }, ...input }, 'es');
+    }
+
+    it('uses explicit capital purpose and known ownership without consulting the model', async () => {
+      const res=await tryTreatment({},[assetRoot,investmentParent,equity],{previewCounterparty:'Monte Claro',
+        movementClarification:'Fue un aporte para capitalizar a Monte Claro. La participación es de Active Company.'});
+      expect(await res.json()).toMatchObject({question:null,accountId:null,subaccountProposal:{parent:{code:'IM-42'},name:'Inversión en Monte Claro'}});
+      expect(mocks.safeFetch).not.toHaveBeenCalled();
+    });
+    it('uses a startup contribution and explicit ownership from successive replies', async () => {
+      const purpose = 'Fue un aporte propio inicial para la creación de la empresa.';
+      const ownership = 'La participación quedó a nombre de Active Company.';
+      const res = await tryTreatment({}, [assetRoot], { previewCounterparty: 'Monte Claro',
+        previewAnswer: ownership, movementClarification: purpose + ' ' + ownership });
+      expect(await res.json()).toMatchObject({ question: null, accountId: null, subaccountProposal: { parent: { code: 'ZX-77' } } });
+      expect(mocks.safeFetch).not.toHaveBeenCalled();
+    });
+    it('accepts short ownership wording and ampersand spelling across replies', async () => {
+      mocks.company.mockResolvedValueOnce({ legalName: 'Sur & Norte LLC' });
+      const answer = 'La participación quedó a Sur and Norte LLC.';
+      const opts = { previewCounterparty: 'Monte Claro', previewAnswer: answer,
+        movementClarification: ['Pago inicial para la creación de la empresa.', 'Fue un aporte propio de Sur & Norte LLC.', answer].join(' ') };
+      const res = await tryTreatment({}, [assetRoot], opts);
+      expect(await res.json()).toMatchObject({ question: null, accountId: null, subaccountProposal: { parent: { code: 'ZX-77' } } });
+      expect(mocks.safeFetch).not.toHaveBeenCalled();
+    });
+    it('resumes from existing short replies without asking again or consulting the provider', async () => {
+      mocks.selectionCount.mockResolvedValue(2);
+      mocks.company.mockResolvedValue({ legalName: 'Sur & Norte LLC' });
+      mocks.memoryRead.mockResolvedValue({ content: JSON.stringify(['transferencia de capital', 'a nombre de mi empresa', 'a nombre de Sur and Norte LLC']) });
+      const res = await tryTreatment({}, [assetRoot], { movementClarification: '', previewCounterparty: 'Monte Claro',
+        previewSelection: { bankAccountId: 'bank', ids: ['one', 'two'] } });
+      expect(await res.json()).toMatchObject({ question: null, accountId: null, subaccountProposal: { parent: { code: 'ZX-77' } } });
+      expect(mocks.safeFetch).not.toHaveBeenCalled();
+      expect(mocks.memoryWrite).not.toHaveBeenCalled();
+    });
+    it('recovers the same selected payments after reopening without a browser transcript', async () => {
+      const records = new Map<string, string>();
+      mocks.selectionCount.mockImplementation(async query => query.where.id.in.length);
+      mocks.memoryRead.mockImplementation(async ({ where }) => ({ content: records.get(where.id) ?? '[]' }));
+      mocks.memoryWrite.mockImplementation(async ({ where, create }) => records.set(where.id, create.content));
+      const group = { bankAccountId: 'bank', ids: ['one', 'two'] };
+      const req = (options: object) => tryTreatment({}, [assetRoot], { movementClarification: '',
+        previewCounterparty: 'Monte Claro', previewSelection: group, ...options });
+      const first = await req({ previewAnswer: 'Fue un aporte de capital para constituir la empresa.' });
+      expect((await first.json()).question).toContain('a nombre');
+      const second = await req({ previewAnswer: 'mi empresa', previewQuestion: '¿La participación en la otra empresa quedó a nombre de tu empresa o a nombre de los socios?' });
+      expect((await second.json()).subaccountProposal.parent.code).toBe('ZX-77');
+      const reopened = await req({ previewSelection: { ...group, ids: ['two', 'one'] } });
+      expect((await reopened.json()).subaccountProposal.parent.code).toBe('ZX-77');
+      expect(mocks.safeFetch).not.toHaveBeenCalled();
+    });
+    it('handles the offered capital transfer wording even with no provider', async () => {
+      mocks.getAiConfig.mockRejectedValueOnce(new Error('Provider unavailable'));
+      const res = await tryTreatment({}, [assetRoot], { previewCounterparty: 'Monte Claro',
+        previewAnswer: 'transferencia de capital', movementClarification: 'transferencia de capital' });
+      expect(await res.json()).toMatchObject({ accountId: null, question: expect.stringContaining('a nombre') });
+      expect(mocks.getAiConfig).not.toHaveBeenCalled();
+      expect(mocks.safeFetch).not.toHaveBeenCalled();
+    });
+    it('prefers the one compatible Other Assets parent over unrelated asset siblings without hardcoded codes', async () => {
+      const other = { id: 'other', code: 'LONG-91', name: 'Other Assets / Otros activos', accountType: 'asset', normalBalance: 'debit', parentId: 'assets' };
+      const inventory = { ...other, id: 'inventory', code: 'STK', name: 'Inventory' };
+      const answer = 'Transferencia de capital. La participaci\u00f3n qued\u00f3 a nombre de nuestra empresa.';
+      const res = await tryTreatment({}, [assetRoot, other, inventory], { previewCounterparty: 'Monte Claro', movementClarification: answer });
+      expect(await res.json()).toMatchObject({ accountId: null, subaccountProposal: { parent: { code: 'LONG-91' } } });
+      const duplicate = { ...other, id: 'other2', code: 'OTHER-X' };
+      const ambiguous = await tryTreatment({}, [assetRoot, other, duplicate, inventory], { previewCounterparty: 'Monte Claro', movementClarification: answer });
+      expect(await ambiguous.json()).not.toHaveProperty('subaccountProposal');
+      expect(mocks.safeFetch).not.toHaveBeenCalled();
+    });
+    it('asks only for ownership when the user already gave the purpose', async () => {
+      const phrase='Fue un aporte propio para capitalizar a otra empresa. No fue un préstamo.';
+      const res=await tryTreatment({},[assetRoot],{previewCounterparty:'Monte Claro',movementClarification:phrase,previewQuestion:'¿Para qué fueron los movimientos marcados?',previewAnswer:phrase});
+      expect(await res.json()).toMatchObject({accountId:null,question:'¿La participación en la otra empresa quedó a nombre de tu empresa o a nombre de los socios?'});
+      expect(mocks.safeFetch).not.toHaveBeenCalled();
+    });
+    it('does not take a negated capital contribution as evidence', async () => {
+      const res=await tryTreatment({needsClarification:true,clarificationQuestion:'¿Qué originó la salida?'},[assetRoot],{
+        previewCounterparty:'Monte Claro',movementClarification:'No fue un aporte de capital. Fue un préstamo.'});
+      expect(await res.json()).toMatchObject({question:'¿Qué originó la salida?',accountId:null});
+      expect(mocks.safeFetch).toHaveBeenCalledOnce();
+    });
+    it('shares the payer perspective without sharing privately known company or counterparty names', async () => {
+      const res=await tryTreatment({needsClarification:true,clarificationQuestion:'¿Qué originó la salida?'},[assetRoot],{
+        previewCounterparty:'Contraparte reservada',movementClarification:''});
+      expect(res.status).toBe(200);
+      const request=JSON.parse(String(mocks.safeFetch.mock.calls[0]?.[1]?.body));
+      expect(JSON.parse(request.messages[1].content).bankFacts).toEqual({companyRole:'payer',counterpartyAlreadyIdentified:true});
+      expect(request.messages[1].content).not.toContain('Contraparte reservada');
+      expect(request.messages[1].content).not.toContain('Active Company');
+    });
+    it('uses an actual investment account for this counterparty even when the model supplied a wrong equity code', async () => {
+      const res = await tryTreatment({ ...capital, accountCode: equity.code }, [assetRoot, investmentParent, investment, equity], { previewCounterparty: 'Sur Delta' });
+      expect(await res.json()).toMatchObject({ accountId: 'joint', question: null, interpretation: expect.stringContaining('Activo') });
+    });
+    it('proposes a new child under the compatible mother without assigning it or borrowing another entity account', async () => {
+      const res = await tryTreatment({ ...capital, accountCode: investment.code, evidence: 'Aporte a Monte Claro', ownershipEvidence },
+        [assetRoot, investmentParent, investment, equity], { previewCounterparty: 'Monte Claro', movementClarification: 'Aporte a Monte Claro. La participación quedó a nombre de nuestra empresa.' });
+      expect(await res.json()).toMatchObject({ accountId: null, question: null, subaccountProposal: {
+        parent: { id: 'investments', code: 'IM-42' }, name: 'Inversión en Monte Claro',
+      } });
+    });
+    it('offers an investment child under the catalog asset root when there is no investment branch', async () => {
+      const res = await tryTreatment(capital, [assetRoot, equity, receivables], { previewCounterparty: 'Sur Delta' });
+      expect(await res.json()).toMatchObject({ accountId: null, question: null, subaccountProposal: {
+        parent: { id: 'assets', code: 'ZX-77' }, name: 'Inversión en Sur Delta',
+      } });
+    });
+    it('does not treat common owners as evidence that the payer acquired the participation', async () => {
+      const res = await tryTreatment({ ...capital, ownership: 'unknown', ownershipEvidence: '' }, [assetRoot, investmentParent, investment, equity]);
+      expect(await res.json()).toEqual({ accountId: null, interpretation: '', question: '¿La participación en la otra empresa quedó a nombre de tu empresa o a nombre de los socios?' });
+    });
+    it('finds service revenue in the actual catalog without using the payer name or an exact model code', async () => {
+      const res = await tryTreatment({ economicTreatment: 'SERVICE_REVENUE', evidence: 'cobro de servicios prestados', needsClarification: false }, [revenue, otherRevenue, receivables], {
+        previewCounterparty: 'Pagos del Valle', movementClarification: 'Es un cobro de servicios prestados que no estaba registrado.',
+        directionProfile: { debitPct: 0, creditPct: 1 },
+      });
+      expect(await res.json()).toMatchObject({ accountId: 'services', question: null, interpretation: expect.stringContaining('servicios') });
+    });
+    it('uses a receivable rather than recognizing revenue again when the service was already recorded', async () => {
+      const res = await tryTreatment({ economicTreatment: 'SERVICE_RECEIVABLE', evidence: 'factura por servicios ya registrada', accountCode: revenue.code, needsClarification: false }, [revenue, receivables, assetRoot], {
+        movementClarification: 'Es el cobro de una factura por servicios ya registrada.',
+        directionProfile: { debitPct: 0, creditPct: 1 },
+      });
+      expect(await res.json()).toMatchObject({ accountId: 'receivables', question: null });
+    });
+    it('does not make a revenue suggestion when the same facts are attached to an outgoing movement', async () => {
+      const res = await tryTreatment({ economicTreatment: 'SERVICE_REVENUE', evidence: 'cobro de servicios prestados', needsClarification: false }, [revenue], {
+        movementClarification: 'Es un cobro de servicios prestados', directionProfile: { debitPct: 1, creditPct: 0 },
+      });
+      expect(await res.json()).toMatchObject({ accountId: null, question: expect.stringContaining('dirección') });
+    });
+  });
+  it('uses a valid exact account without requiring the legacy role or explanation in the response', async () => {
+    const res = await preview({ ...understood, accountCode: 'A91-01' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ interpretation, accountId: 'child', question: null });
+    expect(mocks.accounts).toHaveBeenCalledWith(expect.objectContaining({ where: { companyId: 'active-company', isActive: true } }));
+  });
+  it('asks why money moved instead of declaring a missing account on a generic transfer', async () => {
+    const res = await preview({ ...understood, interpretation: 'Salida por transferencia bancaria.', intent: 'TRANSFER', evidence: 'Transferencia bancaria' },
+      { movementClarification: '', description: 'Transferencia bancaria' });
+    expect(await res.json()).toEqual({
+      interpretation: 'Salida por transferencia bancaria.', accountId: null, question: '¿Para qué fueron los movimientos marcados?',
+    });
+  });
+  it('rejects a received-contribution interpretation for outgoing money even when no account was proposed', async () => {
+    const res = await preview({ ...understood, interpretation: 'Aporte de los socios recibido por la empresa.', intent: 'OWNER_CONTRIBUTION', evidence: 'aporte de socios' },
+      { movementClarification: 'aporte de socios' });
+    expect(await res.json()).toEqual({
+      accountId: null, interpretation: 'La plata salió de tu empresa; no es un aporte recibido por ella.',
+      question: '¿La empresa mandó la plata como aporte propio, como préstamo o por cuenta de los socios?',
+    });
+  });
+  it('does not repeat the generic direction fallback once it was answered', async () => {
+    const repeat = '¿La empresa mandó la plata como aporte propio, como préstamo o por cuenta de los socios?';
+    const res = await preview({ ...understood, intent: 'OWNER_CONTRIBUTION' },
+      { previewQuestion: repeat, previewAnswer: 'Por cuenta de los socios', movementClarification: 'Por cuenta de los socios' });
+    expect(await res.json()).toMatchObject({ accountId: null, question: null, accountIssue: 'unresolved' });
+  });
+  it.each(['Es una tarjeta personal', 'Personal'])('keeps the explicit card ownership clarification %s before spending quota', async previewAnswer => {
+    const res = await preview({ ...understood, intent: 'OWNER_CONTRIBUTION' },
+      { previewQuestion: '¿La tarjeta es de la empresa o personal de la socia?', previewAnswer, movementClarification: previewAnswer });
+    expect(await res.json()).toEqual({ accountId: null, interpretation: 'La tarjeta es personal.',
+      question: '¿Se pagaron consumos personales o se reintegraron gastos de la empresa hechos con esa tarjeta?' });
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+  it('restores the card clarification only for the same selected payments', async () => {
+    const records = new Map<string, string>();
+    mocks.selectionCount.mockImplementation(async query => query.where.id.in.length);
+    mocks.memoryRead.mockImplementation(async ({ where }) => ({ content: records.get(where.id) ?? '[]' }));
+    mocks.memoryWrite.mockImplementation(async ({ where, create }) => records.set(where.id, create.content));
+    const previewSelection = { bankAccountId: 'bank', ids: ['first', 'second'] };
+    const opts = { previewAccountOnly: true, previewSelection, directionProfile: { debitPct: 1, creditPct: 0 } };
+    const initial = await request({ ...opts, previewQuestion: '¿La tarjeta era corporativa o personal?', previewAnswer: 'Personal' }, 'es');
+    expect(await initial.json()).toMatchObject({ interpretation: 'La tarjeta es personal.' });
+    const reopened = await request({ ...opts, previewSelection: { ...previewSelection, ids: ['second', 'first'] } }, 'es');
+    expect(await reopened.json()).toMatchObject({ interpretation: 'La tarjeta es personal.', question: expect.stringContaining('consumos personales') });
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+    mocks.safeFetch.mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ needsClarification: true, clarificationQuestion: '¿Para qué fue el movimiento?' }) } }] })));
+    const changed = await request({ ...opts, previewSelection: { ...previewSelection, ids: ['first', 'third'] } }, 'es');
+    expect((await changed.json()).interpretation).not.toContain('tarjeta es personal');
+    expect(mocks.safeFetch).toHaveBeenCalledOnce();
+  });
+  const withdrawalChart = [
+    { id: 'draw-root', code: 'W10', name: 'Retiros de socios', accountType: 'equity', normalBalance: 'debit', parentId: null },
+    { id: 'draw-first', code: 'W10-01', name: 'Retiros de Socio · Dana Flores', accountType: 'equity', normalBalance: 'debit', parentId: 'draw-root' },
+    { id: 'draw-second', code: 'W10-02', name: 'Retiros de Socio · Robin Jara', accountType: 'equity', normalBalance: 'debit', parentId: 'draw-root' },
+  ];
+  const personalQuestion = '¿Se pagaron consumos personales o se reintegraron gastos de la empresa hechos con esa tarjeta?';
+  const holderQuestion = '¿De qué socia o socio es la tarjeta personal? Indicá su nombre o el código de su cuenta de retiros.';
+  it.each(['Consumos personales', 'personales', 'eran personales'])('asks for the cardholder rather than recommending the account root after %s', async previewAnswer => {
+    mocks.accounts.mockResolvedValue(withdrawalChart);
+    const res = await request({ previewAccountOnly: true, previewAnswer, previewQuestion: personalQuestion,
+      directionProfile: { debitPct: 1, creditPct: 0 } }, 'es');
+    expect(await res.json()).toMatchObject({ accountId: null, question: expect.stringContaining(holderQuestion) });
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+  it.each([[false, 'Dana'], [true, 'W10-01']])('proposes or reuses only the card destination after confirming the owner', async (exists, holder) => {
+    const options = [...withdrawalChart];
+    if (exists) options.push({ id: 'personal-card', code: 'W10-01-07', name: 'Pagos de tarjeta personal · Tarjeta Delta', accountType: 'equity', normalBalance: 'debit', parentId: 'draw-first' });
+    mocks.accounts.mockResolvedValue(options);
+    mocks.selectionCount.mockResolvedValue(2);
+    mocks.memoryRead.mockResolvedValue({ content: JSON.stringify([
+      { answer: 'es una tarjeta personal', question: '¿La tarjeta es de la empresa o personal?' },
+      { answer: 'personales', question: personalQuestion },
+    ]) });
+    const res = await request({ previewAccountOnly: true, previewSelection: { bankAccountId: 'bank', ids: ['first', 'second'] },
+      previewCounterparty: 'Tarjeta Delta', previewQuestion: holderQuestion, previewAnswer: holder,
+      directionProfile: { debitPct: 1, creditPct: 0 } }, 'es');
+    const result = await res.json();
+    if (exists) {
+      expect(result).toMatchObject({ accountId: 'personal-card', question: null });
+      expect(result.subaccountProposal).toBeUndefined();
+    } else {
+      expect(result).toMatchObject({ accountId: null, question: null, subaccountProposal: {
+        parent: { id: 'draw-first', code: 'W10-01' }, name: 'Pagos de tarjeta personal · Tarjeta Delta',
+      } });
+    }
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+  it.each([true, false])('reuses the named cardholder only if all reviewed payments corroborate it: %s', async allMatch => {
+    mocks.accounts.mockResolvedValue(withdrawalChart);
+    mocks.selectionCount.mockResolvedValue(2);
+    mocks.memoryRead.mockResolvedValue({ content: JSON.stringify([
+      { answer: 'Es una tarjeta personal', question: '¿Es un pago de tarjeta de la empresa o de la tarjeta personal de Dana Flores?' },
+      { answer: 'personales', question: personalQuestion },
+    ]) });
+    mocks.transactions.mockResolvedValue([
+      { description: 'Card issuer Dana Flores', amount: -10 },
+      { description: allMatch ? 'Issuer DANA-FLORES' : 'Issuer Robin Jara', amount: -15 },
+    ]);
+    const res = await request({ previewAccountOnly: true, previewSelection: { bankAccountId: 'bank', ids: ['first', 'second'] },
+      previewCounterparty: 'Tarjeta Delta', directionProfile: { debitPct: 1, creditPct: 0 } }, 'es');
+    expect(await res.json()).toMatchObject(allMatch
+      ? { accountId: null, question: null, subaccountProposal: { parent: { id: 'draw-first' }, name: 'Pagos de tarjeta personal · Tarjeta Delta' } }
+      : { accountId: null, question: expect.stringContaining(holderQuestion) });
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+  it('keeps direct withdrawals distinct from personal card payments', async () => {
+    mocks.accounts.mockResolvedValue(withdrawalChart);
+    const res = await request({ previewAccountOnly: true, previewAnswer: 'Fue un retiro de socio', previewQuestion: '¿Para qué fue?',
+      directionProfile: { debitPct: 1, creditPct: 0 } }, 'es');
+    expect(await res.json()).toMatchObject({ accountId: 'draw-root', question: null, understood: 'ownerWithdrawal' });
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+  it('rejects an outgoing card-payment interpretation for incoming money', async () => {
+    const res = await preview({ ...understood, intent: 'CREDIT_CARD_PAYMENT', accountCode: 'A91-01' },
+      { directionProfile: { debitPct: 0, creditPct: 1 } });
+    expect(await res.json()).toEqual({
+      accountId: null, interpretation: 'La plata entró a tu empresa; no es un pago que hizo ella.',
+      question: '¿Por qué motivo recibió la plata tu empresa?',
+    });
+  });
+  it('does not ask again for the purpose after the user answered a question with an explanation', async () => {
+    const res = await preview({ needsClarification: true, clarificationQuestion: '¿Para qué fueron los movimientos marcados?' },
+      { previewQuestion: '¿Qué representó este pago?', previewAnswer: 'Capital para iniciar otra empresa', movementClarification: 'Capital para iniciar otra empresa' });
+    expect(await res.json()).toEqual({ accountId: null, interpretation: '', question: null, accountIssue: 'unresolved' });
+  });
+  it('allows a new material question after the user answered the purpose', async () => {
+    const res = await preview({ economicTreatment:'CAPITAL_INVESTED', needsClarification:false, evidence:'Capital para iniciar otra empresa' },
+      { previewQuestion:'¿Para qué fue el pago?',previewAnswer:'Capital para iniciar otra empresa',movementClarification:'Capital para iniciar otra empresa' });
+    expect((await res.json()).question).toContain('a nombre');
+  });
+  it('returns a distinct provider rate-limit result when local information is insufficient', async () => {
+    mocks.safeFetch.mockResolvedValue(new Response(JSON.stringify({ error: { message: 'Rate limit' } }), { status: 429 }));
+    const res = await request({ previewAccountOnly: true, previewRole: 'Proveedor', directionProfile: { debitPct: 1, creditPct: 0 } }, 'es');
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ code: 'AI_PROVIDER_RATE_LIMITED' });
+    expect(mocks.safeFetch).toHaveBeenCalledOnce();
+  });
+  it('preserves a concrete question instead of proposing an account before clarification', async () => {
+    const res = await preview({ ...understood, needsClarification: true, clarificationQuestion: '¿De qué equipo fue el servicio?', accountCode: 'A91-01' });
+    expect(await res.json()).toEqual({ interpretation, accountId: null, question: '¿De qué equipo fue el servicio?' });
+  });
+  it('keeps the explanation and question complete past the former 220 character cutoff', async () => {
+    const explanation = 'La empresa hizo un pago a otra entidad relacionada. '.repeat(5).trim();
+    const question = 'Para distinguir una compra, un reintegro, un servicio ya prestado u otro tipo de movimiento, '.repeat(3) + '¿qué se pagó exactamente?';
+    expect(explanation.length).toBeGreaterThan(220);
+    expect(question.length).toBeGreaterThan(220);
+    const res = await preview({ needsClarification: true, evidence, interpretation: explanation, clarificationQuestion: question });
+    expect(await res.json()).toMatchObject({ interpretation: explanation, question });
+  });
+  it('proposes a compatible existing parent without returning it as the account to assign', async () => {
+    const res = await preview({ ...understood, accountCode: null, parentAccountCode: 'A91', subaccountName: 'Mantenimiento de compresores' });
+    expect(await res.json()).toMatchObject({
+      interpretation, accountId: null, accountIssue: 'missing', question: null,
+      subaccountProposal: { parent: { id: 'parent', code: 'A91' }, name: 'Mantenimiento de compresores' },
+    });
+  });
+  it.each([
+    ['missing parent', 'UNKNOWN', 'Mantenimiento adicional'],
+    ['wrong account type', 'B18', 'Mantenimiento adicional'],
+    ['duplicate account name', 'A91', 'Reparacion de equipos'],
+  ])('does not suggest a child with %s', async (_case, parentAccountCode, subaccountName) => {
+    const res = await preview({ ...understood, accountCode: null, parentAccountCode, subaccountName });
+    expect(await res.json()).toEqual({ interpretation, accountId: null, accountIssue: 'missing', question: null });
+  });
+  it('separates a rejected account from a missing one', async () => {
+    const res = await preview({ ...understood, accountCode: 'B18' });
+    expect(await res.json()).toEqual({ interpretation, accountId: null, accountIssue: 'rejected', question: null });
+  });
+  it('does not present an ungrounded interpretation or a subaccount proposal', async () => {
+    const res = await preview({ ...understood, evidence: 'This is not present', parentAccountCode: 'A91', subaccountName: 'Otro' });
+    expect(await res.json()).toMatchObject({ interpretation: '', accountId: null, question: expect.any(String) });
+  });
+  it('requests Spanish explicitly and replaces English prose with a Spanish question without changing evidence', async () => {
+    const res = await preview({ ...understood, needsClarification: true,
+      interpretation: 'This payment was sent to the recipient without further details.',
+      clarificationQuestion: 'Who is the recipient and what is the purpose of the payment?' });
+    expect(await res.json()).toEqual({ interpretation: '', accountId: null, question: '¿Para qué fueron los movimientos marcados?' });
+    const payload = JSON.parse(String(mocks.safeFetch.mock.calls.at(-1)?.[1]?.body));
+    expect(payload.messages[0].content).toContain('exclusivamente en español');
+    expect(payload.messages[0].content).toContain('Conservá evidence exactamente');
+  });
+  it('distinguishes an invalid provider response from no matching account', async () => {
+    const res = await preview({ role: 'REVIEW' });
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ code: 'AI_PREVIEW_INVALID' });
+  });
+});
+
+describe('public entity relationship wording', () => {
+  const publicIdentity = { name: 'Example Vehicle Finance', summary: 'Financiación de vehículos.' };
+
+  function respond(relationship: string | null, question: string | null) {
+    mocks.safeFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ relationship, question }) } }],
+    }), { status: 200 }));
+  }
+
+  it.each([
+    ['le pago las cuotas de los vehículos', 'Tu empresa le paga a esta financiera las cuotas de los vehículos.'],
+    ['me paga por viajes que hizo mi empresa', 'Tu empresa cobra de esta entidad por los viajes que prestó.'],
+  ])('preserves who pays whom in %s', async (description, relationship) => {
+    respond(relationship, null);
+    const res = await request({ relationshipOnly: true, description, publicIdentity }, 'es-AR');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ relationship, question: null });
+    const sent = JSON.parse(String(mocks.safeFetch.mock.calls[0]?.[1]?.body));
+    expect(sent.messages[0].content).toContain('Tu empresa');
+    expect(sent.messages[0].content).toContain('who pays whom');
+    expect(JSON.parse(sent.messages[1].content)).toMatchObject({ description });
+    expect(mocks.safeFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.memoryWrite).not.toHaveBeenCalled();
+  });
+
+  it.each(['payer', 'Your company pays the lender.', 'Tu empresa pagador'])(
+    'does not return %s as a confirmable Spanish relationship', async relationship => {
+      respond(relationship, null);
+      const res = await request({ relationshipOnly: true, description: 'le pago las cuotas de los vehículos', publicIdentity }, 'es');
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ code: 'AI_REQUEST_FAILED' });
+      expect(mocks.safeFetch).toHaveBeenCalledTimes(1);
+      expect(mocks.memoryWrite).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a Spanish question instead of confirming an unclear relationship', async () => {
+    const question = '¿Tu empresa le paga a esa entidad o ella le paga a tu empresa?';
+    respond(null, question);
+    const res = await request({ relationshipOnly: true, description: 'Tenemos pagos entre ambas empresas' }, 'es');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ relationship: null, question });
+    expect(mocks.memoryWrite).not.toHaveBeenCalled();
+  });
+});
+
+it('removes private names and identifiers from the account preview sent to the provider', async () => {
+  mocks.accounts.mockResolvedValue([
+    { id: 'private-id', code: 'EXP-77', name: 'Servicios de Contraparte Reservada', accountType: 'expense', parentId: null },
+  ]);
+  mocks.safeFetch.mockResolvedValue(new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify({ needsClarification: true, clarificationQuestion: '¿Qué servicio te prestaron?' }) } }],
+  })));
+  const response = await request({
+    previewAccountOnly: true,
+    description: 'Pago por mantenimiento a CONTRAPARTE RESERVADA, REF-123456789',
+    previewRole: 'Proveedor de Active Company',
+    previewCounterparty: 'Contraparte Reservada',
+    movementClarification: 'Reparación de equipos con Contraparte Reservada. contacto@example.invalid y referencia 9876-5432.',
+    directionProfile: { debitPct: 1, creditPct: 0 },
+  }, 'es');
+  expect(response.status).toBe(200);
+  const sent = JSON.parse(String(mocks.safeFetch.mock.calls[0]?.[1]?.body));
+  const user = JSON.parse(sent.messages[1].content);
+  expect(user.movement).toContain('Pago por mantenimiento');
+  expect(user.clarification).toContain('Reparación de equipos');
+  expect(user.bankFacts.companyRole).toBe('payer');
+  expect(user.catalog[0]).toMatchObject({ code: 'EXP-77', name: 'Servicios de' });
+  expect(sent.messages[1].content).not.toMatch(/contraparte reservada|active company|123456789|9876-5432|contacto@example\.invalid|private-id/i);
+  expect(mocks.safeFetch).toHaveBeenCalledTimes(1);
 });

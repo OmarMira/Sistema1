@@ -193,6 +193,13 @@ export async function proxy(request: NextRequest) {
   const nonce = nonceForRequest();
   const securityHeaders = getSecurityHeaders(nonce);
 
+  // Experimental screens are never served by a production build.
+  if (isProduction() && ['/pilot', '/entender-movimiento'].some(
+    route => pathname === route || pathname.startsWith(route + '/'),
+  )) {
+    return new NextResponse(null, { status: 404, headers: securityHeaders });
+  }
+
   // 0. CORS preflight
   if (isApi && method === 'OPTIONS') {
     const cors = corsHeaders(request);

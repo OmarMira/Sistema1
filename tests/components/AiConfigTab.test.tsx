@@ -76,3 +76,30 @@ it('ignores verification that finishes after the selection changes', async () =>
   await act(async () => { resolve(reply({ success: true })); });
   expect(screen.queryByText(/Conexión verificada/)).not.toBeInTheDocument();
 });
+
+it('switches to another saved profile without revealing a key or making a request', async () => {
+  saved = { isSaved: true, apiKey: 'mask...only', providerId: 'openrouter', model: 'openrouter/free',
+    profiles: [{ providerId: 'deepseek', model: 'deepseek-custom', apiKey: '...' }] };
+  const fields = await form();
+  await waitFor(() => expect(fields.key).toHaveValue('mask...only'));
+  fireEvent.change(fields.provider, { target: { value: 'deepseek' } });
+  expect(fields.model).toHaveValue('deepseek-custom');
+  expect(fields.key).toHaveValue('...');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('option', { name: 'OpenRouter (activo)' })).toBeInTheDocument();
+});
+
+it('lists both existing and new providers without changing the active configuration', async () => {
+  saved = { isSaved: true, providerId: 'openrouter', apiKey: 'mask...only', model: 'openrouter/free' };
+  const fields = await form();
+  await waitFor(() => expect(screen.getByRole('option', { name: 'OpenRouter (activo)' })).toBeInTheDocument());
+  for (const name of ['Groq', 'Mistral AI', 'Grok (xAI)', 'Cerebras', 'Together AI', 'Fireworks AI']) {
+    expect(screen.getByRole('option', { name })).toBeInTheDocument();
+  }
+  fireEvent.change(fields.provider, { target: { value: 'mistral' } });
+  expect(fields.model).toHaveValue('mistral-small-latest');
+  expect(fields.key).toHaveValue('');
+  expect(screen.getByRole('link', { name: /Abrir Mistral AI/ })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Conectar y activar OpenRouter' })).not.toBeInTheDocument();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});

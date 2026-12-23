@@ -12,6 +12,11 @@ test('packaging rejects unknown options without reporting a successful build', (
   const r = invoke('build.cjs', ['--invented']);
   assert.equal(r.status, 2); assert.equal(r.stdout, ''); assert.match(r.stderr, /Invalid options/);
 });
+test('packaging rejects missing or unverified VC++ redistributable', () => {
+  const { verifyVCRedist } = require('../../installer/windows/build.cjs');
+  assert.throws(() => verifyVCRedist(), /Redistributable is required/);
+  assert.throws(() => verifyVCRedist(__filename), /checksum mismatch/);
+});
 test('PostgreSQL staging retains runtime and notices without pgAdmin or auxiliary installers', () => {
   const scratch=fs.mkdtempSync(path.join(base,'postgres-package-'));
   try {
@@ -31,6 +36,11 @@ test('payload CLI copies production output and assets, excludes all credentials 
     fs.mkdirSync(path.join(source, '.next/standalone'), { recursive: true });
     fs.writeFileSync(path.join(source, '.next/standalone/server.js'), '/* fixture */');
     fs.writeFileSync(path.join(source, '.next/standalone/.env'), 'DO_NOT_SHIP=secret');
+    for (const name of ['.credentials/provider.json', '.data/postgres/PG_VERSION', 'backups/company.json']) {
+      const file = path.join(source, '.next/standalone', name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'synthetic private fixture');
+    }
     const modules = path.join(source, '.next/standalone/node_modules');
     fs.mkdirSync(path.join(modules, '.cache/old'), { recursive: true });
     fs.symlinkSync(modules, path.join(modules, '.cache/old/node_modules'), 'junction');
@@ -46,7 +56,9 @@ test('payload CLI copies production output and assets, excludes all credentials 
     assert.equal(fs.readFileSync(path.join(destination, 'server.js'), 'utf8'), '/* fixture */');
     assert.equal(fs.readFileSync(path.join(destination, '.next/static/a.js'), 'utf8'), 'static');
     assert.equal(fs.readFileSync(path.join(destination, 'public/hero-dashboard.png'), 'utf8'), 'background');
-    assert.equal(fs.existsSync(path.join(destination, '.env')), false);
+    for (const name of ['.env', '.credentials', '.data', 'backups']) {
+      assert.equal(fs.existsSync(path.join(destination, name)), false);
+    }
     assert.equal(fs.existsSync(path.join(destination, 'node_modules')), false);
     assert.equal(fs.existsSync(path.join(destination, 'public/uploads')), false);
     const before = fs.readFileSync(path.join(destination, 'server.js'));

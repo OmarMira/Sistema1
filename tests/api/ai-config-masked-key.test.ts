@@ -19,9 +19,10 @@ const NEW_KEY = 'sk-or-v1-ffffffffffffffffNEWK';
 
 const mockDbStore: Record<string, string> = {};
 
-vi.mock('@/lib/db', () => ({
-  db: {
+vi.mock('@/lib/db', () => {
+  const mock = {
     systemConfig: {
+      findMany: vi.fn(async ({ where: { key: { in: wanted } } }: { where: { key: { in: string[] } } }) => Object.entries(mockDbStore).filter(([key]) => wanted.includes(key)).map(([key,value]) => ({key,value}))),
       findUnique: vi.fn(async ({ where: { key } }: { where: { key: string } }) => {
         const value = mockDbStore[key];
         return value ? { key, value } : null;
@@ -34,8 +35,9 @@ vi.mock('@/lib/db', () => ({
       ),
     },
     bankProfile: { upsert: vi.fn(async () => ({})) },
-  },
-}));
+  };
+  return { db: { ...mock, $transaction: (fn: (tx: typeof mock) => unknown) => fn(mock) } };
+});
 
 vi.mock('@/lib/logger', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -384,4 +386,36 @@ describe('POST /api/config/ai/verify with the masked placeholder', () => {
     expect(body.error).toBe('El proveedor no aceptó la clave de API.');
     expect(body.code).toBe('AI_AUTHENTICATION_FAILED');
   });
+});
+
+it('remembers each provider, verifies it without activating, and restores the original ciphertext', async () => {
+  await seedStoredConfig();
+  const before = storedCiphertext();
+  const next = await postConfig({ apiKey: NEW_KEY, model: 'deepseek-flash', providerId: 'deepseek' });
+  expect(next.status).toBe(200);
+  expect((await getAiConfig()).providerId).toBe('deepseek');
+  const listed = await configGET(new Request('http://localhost/api/config/ai') as never, {} as never);
+  const summary = await listed.json();
+  expect(summary.profiles).toEqual(expect.arrayContaining([
+    { providerId: 'openrouter', model: 'openrouter/free', apiKey: '...' },
+    { providerId: 'deepseek', model: 'deepseek-flash', apiKey: '...' },
+  ]));
+  expect(JSON.stringify(summary)).not.toContain(RAW_STORED_KEY);
+  safeFetchMock.mockResolvedValue(new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] })));
+  const verified = await postVerify({ useSavedKey: true, providerId: 'openrouter', model: 'openrouter/free' });
+  expect(verified.status).toBe(200);
+  expect(safeFetchMock.mock.calls[0][0]).toBe('https://openrouter.ai/api/v1/chat/completions');
+  expect((await getAiConfig()).providerId).toBe('deepseek');
+  const restored = await postConfig({ apiKey: '...', providerId: 'openrouter' });
+  expect(restored.status).toBe(200);
+  expect((await getAiConfig()).providerId).toBe('openrouter');
+  expect(storedCiphertext()).toBe(before);
+});
+
+it('starts clean without a provider, secret, or outbound request', async () => {
+  const result = await configGET(new Request('http://localhost/api/config/ai') as never, {} as never);
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ isSaved: false });
+  expect(safeFetchMock).not.toHaveBeenCalled();
+  expect(Object.keys(mockDbStore)).toHaveLength(0);
 });

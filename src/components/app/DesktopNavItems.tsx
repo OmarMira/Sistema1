@@ -31,10 +31,10 @@ export function DesktopNavItems({ collapsed }: { collapsed: boolean }) {
     if (view === 'accounts') {
       router.push('/accounts');
     } else {
+      setCurrentView(view);
       if (pathname !== '/') {
         router.push('/');
       }
-      setCurrentView(view);
     }
   }
 
@@ -69,7 +69,7 @@ export function DesktopNavItems({ collapsed }: { collapsed: boolean }) {
                 {!collapsed && t(item.labelKey)}
               </button>
             </TooltipTrigger>
-            <TooltipContent side="right">
+            <TooltipContent side="right" className="pointer-events-none">
               <p>{t(item.tooltipKey)}</p>
             </TooltipContent>
           </Tooltip>
@@ -90,7 +90,7 @@ export function DesktopNavItems({ collapsed }: { collapsed: boolean }) {
             {!collapsed && t('aiAssistant.title')}
           </button>
         </TooltipTrigger>
-        <TooltipContent side="right">
+        <TooltipContent side="right" className="pointer-events-none">
           <p>{t('sidebar.aiAssistantTooltip')}</p>
         </TooltipContent>
       </Tooltip>

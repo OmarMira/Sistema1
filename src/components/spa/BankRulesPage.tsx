@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import {
   Plus,
   Play,
@@ -59,7 +59,8 @@ import { useLanguageStore } from '@/store/language-store';
 import { useAuthStore } from '@/store/auth-store';
 import { toast } from 'sonner';
 import { AccountSelector, type GlAccountOption } from '@/components/spa/journal/AccountSelector';
-import { EntityOnboardingModal } from '@/components/learning/EntityOnboardingModal';
+import { BankStatementAnalysisPanel, type StatementRuleSuggestion } from './BankStatementAnalysisPanel';
+import { hasBankAccountScope } from '@/lib/rule-engine/bank-account-scope';
 import { AppliedBatchesPanel } from '@/components/rules/AppliedBatchesPanel';
 import { RuleConflictsPanel, type RuleConflict } from '@/components/rules/RuleConflictsPanel';
 
@@ -167,6 +168,20 @@ interface RuleDraftPreview {
 // Typing a condition asks once the operator pauses, not once per keystroke.
 const DRAFT_PREVIEW_DEBOUNCE_MS = 300;
 
+function buildFormConditions(
+  form: { conditionType: string; conditionValue: string },
+  editingRule: BankRule | null,
+  bankAccountId?: string,
+  requiredDescription?: string,
+  requiredDescriptionOperator: 'contains' | 'ends_with' = 'contains',
+) {
+  const conditions = buildSimpleFormConditions(form, editingRule);
+  if (requiredDescription) conditions.push({ field: 'description', operator: requiredDescriptionOperator, value: requiredDescription });
+  return bankAccountId
+    ? [...conditions, { field: 'bankAccountId', operator: 'equals', value: bankAccountId }]
+    : conditions;
+}
+
 const defaultForm: RuleForm = {
   name: '',
   conditionType: 'contains',
@@ -230,7 +245,7 @@ const directions = ['any', 'debit', 'credit'];
 // always carries `field: 'amount'` so both engines compare the movement amount
 // instead of its description. Shared with the draft preview, so the preview
 // answers for exactly the rule the save would persist.
-function buildFormConditions(
+function buildSimpleFormConditions(
   payload: { conditionType: string; conditionValue: string },
   editingRule: BankRule | null,
 ): { field: string; operator: string; value: string }[] {
@@ -244,14 +259,14 @@ function buildFormConditions(
     !!editingRule &&
     (payload.conditionType !== editingRule.conditionType ||
       payload.conditionValue.trim() !== editingRule.conditionValue);
-  const ownedSimpleSlot = (c: { field: string; operator: string }) =>
-    c.operator === editingRule?.conditionType ||
-    c.field === conditionFieldFor(editingRule?.conditionType ?? payload.conditionType);
+  const ownedSimpleSlot = loadedConditions.findIndex(c =>
+    c.field === conditionFieldFor(editingRule?.conditionType ?? payload.conditionType) &&
+    c.operator === editingRule?.conditionType && String(c.value).trim() === editingRule.conditionValue.trim());
   return loadedConditions.length === 0 || !editingRule
     ? [simpleCondition]
     : descriptionEdited
-      ? loadedConditions.some(ownedSimpleSlot)
-        ? loadedConditions.map((c) => (ownedSimpleSlot(c) ? simpleCondition : c))
+      ? ownedSimpleSlot >= 0
+        ? loadedConditions.map((c, index) => (index === ownedSimpleSlot ? simpleCondition : c))
         : [simpleCondition, ...loadedConditions]
       : loadedConditions;
 }
@@ -368,13 +383,17 @@ export function BankRulesPage() {
 
   const [rules, setRules] = useState<BankRule[]>([]);
   const [loading, setLoading] = useState(true);
-  const [accounts, setAccounts] = useState<GlAccountOption[]>([]);
+  const [accountCatalog, setAccountCatalog] = useState<{ companyId: string; accounts: GlAccountOption[] }>();
+  const accounts = accountCatalog?.companyId === activeCompany?.id ? accountCatalog?.accounts ?? [] : [];
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<BankRule | null>(null);
   const [form, setForm] = useState<RuleForm>(defaultForm);
+  const [ruleSuggestion, setRuleSuggestion] = useState<StatementRuleSuggestion | null>(null);
+  const [notifySuggestionSaved, setNotifySuggestionSaved] = useState<(() => void) | null>(null);
   const [accountsTouched, setAccountsTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   // Draft preview: how many movements the draft the form shows would match.
@@ -396,6 +415,8 @@ export function BankRulesPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkDeleteDialogOpen, setBulkDeleteDialogOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkStatus, setBulkStatus] = useState<{ companyId: string; target: boolean; rules: BankRule[] } | null>(null);
+  const [bulkChanging, setBulkChanging] = useState(false);
 
   // Apply all dialog
   const [applyDialogOpen, setApplyDialogOpen] = useState(false);
@@ -411,23 +432,22 @@ export function BankRulesPage() {
   const [resolvingConflictTxId, setResolvingConflictTxId] = useState<string | null>(null);
 
   // Entity onboarding / unified movement review modal
-  const [entityOnboardingOpen, setEntityOnboardingOpen] = useState(false);
 
   // Bumped after every successful application so the applied-batches list below
   // the table shows the batch the user just applied, ready to be undone.
   const [appliedBatchesRefreshToken, setAppliedBatchesRefreshToken] = useState(0);
 
   // Fetch accounts for dropdown
-  const fetchAccounts = useCallback(async () => {
+  const fetchAccounts = useCallback(async (signal: AbortSignal) => {
     if (!activeCompany?.id) return;
     try {
-      const res = await fetch(`/api/journal/accounts?companyId=${activeCompany.id}`);
+      const res = await fetch(`/api/journal/accounts?companyId=${activeCompany.id}`, { signal });
       if (res.ok) {
         const data = await res.json();
-        setAccounts(data.data ?? data);
+        if (!signal.aborted) setAccountCatalog({ companyId: activeCompany.id, accounts: data.data ?? data });
       }
     } catch {
-      toast.error(t('bankRules.errors.loadAccountsFailed'));
+      if (!signal.aborted) toast.error(t('bankRules.errors.loadAccountsFailed'));
     }
   }, [activeCompany, t]);
 
@@ -450,8 +470,10 @@ export function BankRulesPage() {
   }, [activeCompany, t]);
 
   useEffect(() => {
-    fetchAccounts();
+    const catalogRequest = new AbortController();
+    fetchAccounts(catalogRequest.signal);
     fetchRules();
+    return () => catalogRequest.abort();
   }, [fetchAccounts, fetchRules]);
 
   // Toggle sort direction
@@ -466,6 +488,9 @@ export function BankRulesPage() {
   const isAllSelected =
     sortedRules.length > 0 && sortedRules.every((r) => selectedIds.includes(r.id));
   const isSomeSelected = selectedIds.length > 0 && !isAllSelected;
+  const selectedRules = sortedRules.filter(rule => selectedIds.includes(rule.id));
+  const selectedActive = selectedRules.filter(rule => rule.isActive);
+  const selectedInactive = selectedRules.filter(rule => !rule.isActive);
 
   const handleSelectAll = (checked: boolean | 'indeterminate') => {
     if (checked === true) {
@@ -510,14 +535,39 @@ export function BankRulesPage() {
 
   // Open create modal
   const handleCreate = () => {
+    setRuleSuggestion(null);
+    setConditionPreview(null);
     setEditingRule(null);
     setForm(defaultForm);
     setAccountsTouched(false);
     setModalOpen(true);
   };
 
+  const handleSuggestedRule = (draft: StatementRuleSuggestion, onSaved: () => void) => {
+    if (draft.companyId !== activeCompany?.id) return;
+    setRuleSuggestion(draft);
+    setNotifySuggestionSaved(() => onSaved);
+    setConditionPreview(null);
+    setEditingRule(null);
+    setAccountsTouched(false);
+    setAccountCatalog(current => {
+      const list = current?.companyId === draft.companyId ? current.accounts : [];
+      return list.some(account => account.id === draft.account.id) ? current : { companyId: draft.companyId, accounts: [...list, draft.account] };
+    });
+    setForm({
+      ...defaultForm,
+      name: draft.name, conditionType: draft.conditionType, conditionValue: draft.conditionValue,
+      transactionDirection: draft.direction, isActive: false,
+      debitGlAccountId: draft.direction === 'debit' ? draft.account.id : null,
+      creditGlAccountId: draft.direction === 'credit' ? draft.account.id : null,
+    });
+    setModalOpen(true);
+  };
+
   // Open edit modal
   const handleEdit = (rule: BankRule) => {
+    setRuleSuggestion(null);
+    setConditionPreview(null);
     setEditingRule(rule);
     setAccountsTouched(false);
     setForm({
@@ -608,6 +658,13 @@ export function BankRulesPage() {
   const draftAmountInvalid =
     isAmountConditionType(draftConditionType) && !isNumericAmount(draftConditionValue);
   const draftCompanyId = activeCompany?.id ?? null;
+  const suggestedBankAccountId = ruleSuggestion?.bankAccountId;
+  const suggestedRequiredDescription = ruleSuggestion?.requiredDescription;
+  const suggestedRequiredDescriptionOperator = ruleSuggestion?.requiredDescriptionOperator;
+  const retainedDescription = editingRule?.conditions?.find(c => c.field === 'description' &&
+    (c.operator === 'contains' || c.operator === 'ends_with') && c.value !== editingRule.conditionValue);
+  const additionalDescription = suggestedRequiredDescription ?? retainedDescription?.value;
+  const additionalDescriptionOperator = suggestedRequiredDescriptionOperator ?? retainedDescription?.operator;
 
   useEffect(() => {
     const value = draftConditionValue.trim();
@@ -616,6 +673,7 @@ export function BankRulesPage() {
       return;
     }
     let cancelled = false;
+    setConditionPreview(null);
     const timer = setTimeout(async () => {
       try {
         const res = await fetch(`/api/bank-rules/preview?companyId=${draftCompanyId}`, {
@@ -627,6 +685,9 @@ export function BankRulesPage() {
             conditions: buildFormConditions(
               { conditionType: draftConditionType, conditionValue: value },
               editingRule,
+              suggestedBankAccountId,
+              suggestedRequiredDescription,
+              suggestedRequiredDescriptionOperator,
             ),
             transactionDirection: draftDirection,
           }),
@@ -652,6 +713,9 @@ export function BankRulesPage() {
     draftDirection,
     draftAmountInvalid,
     editingRule,
+    suggestedBankAccountId,
+    suggestedRequiredDescription,
+    suggestedRequiredDescriptionOperator,
   ]);
 
   // Save rule — activation guard (Fase 3): saving a rule that would become
@@ -659,7 +723,8 @@ export function BankRulesPage() {
   // "Activar" only flips the draft to active (future movements) and never
   // applies it to history.
   const handleSave = async () => {
-    if (!activeCompany?.id || !hasDestinationAccount || !form.name.trim()) return;
+    if (!activeCompany?.id || !hasDestinationAccount || !form.name.trim() || (ruleSuggestion && !form.conditionValue.trim())) return;
+    if (ruleSuggestion && ruleSuggestion.companyId !== activeCompany.id) return;
     const preview = conditionPreview;
     // Active rule whose preview already counted matches: always pause and show
     // that count before writing. A preview that answered zero matches needs no
@@ -667,7 +732,7 @@ export function BankRulesPage() {
     const matchesMovements = form.isActive && preview !== null && preview.matchCount > 0;
     const zeroMatches = preview !== null && preview.matchCount === 0;
     const needsActivationGuard = !editingRule?.isActive && form.isActive;
-    if (matchesMovements || (!zeroMatches && needsActivationGuard)) {
+    if ((ruleSuggestion && form.isActive) || matchesMovements || (!zeroMatches && needsActivationGuard)) {
       setActivateConfirmOpen(true);
       return;
     }
@@ -679,10 +744,11 @@ export function BankRulesPage() {
 
     setSaving(true);
     try {
-      const url = editingRule ? `/api/bank-rules/${editingRule.id}` : '/api/bank-rules';
+      const url = editingRule ? `/api/bank-rules/${editingRule.id}` : ruleSuggestion
+        ? `/api/bank-rules?companyId=${encodeURIComponent(ruleSuggestion.companyId)}` : '/api/bank-rules';
       const method = editingRule ? 'PUT' : 'POST';
 
-      const conditions = buildFormConditions(payload, editingRule);
+      const conditions = buildFormConditions(payload, editingRule, suggestedBankAccountId, suggestedRequiredDescription, suggestedRequiredDescriptionOperator);
 
       // Account fields: the server accepts a single glAccountId for a one-way
       // rule and the debit/credit pair for an "any" rule. An edit that leaves
@@ -716,7 +782,7 @@ export function BankRulesPage() {
         conditionValue: payload.conditionValue,
         transactionDirection: payload.transactionDirection,
         priority: payload.priority,
-        isActive: payload.isActive,
+        isActive: ruleSuggestion ? false : payload.isActive,
         conditions,
         ...accountFields,
       };
@@ -728,6 +794,16 @@ export function BankRulesPage() {
       });
 
       if (res.ok) {
+        if (ruleSuggestion && payload.isActive) {
+          // Scoped rules must be created inactive. This separate, explicit
+          // activation never applies the rule to existing movements.
+          const saved = await res.json().catch(() => null);
+          const id = saved?.data?.id;
+          if (typeof id !== 'string' || !(await performToggleActive({ id, conditions }, true, false))) {
+            toast.error(t('bankRules.errors.savedInactiveActivationFailed'));
+          }
+        }
+        if (ruleSuggestion) notifySuggestionSaved?.();
         setModalOpen(false);
         fetchRules();
       } else {
@@ -745,7 +821,7 @@ export function BankRulesPage() {
     setActivating(true);
     try {
       if (pendingToggleRule) {
-        await performToggleActive(pendingToggleRule, true);
+        if (!(await performToggleActive(pendingToggleRule, true))) return;
         setPendingToggleRule(null);
       } else {
         await performSave({ ...form, isActive: true });
@@ -763,7 +839,8 @@ export function BankRulesPage() {
 
   // Account shown in the activation confirmation (plain language).
   const confirmAccount =
-    editingRule?.glAccount ?? accounts.find((a) => a.id === form.glAccountId) ?? null;
+    editingRule?.glAccount ?? accounts.find((a) => a.id === (form.glAccountId ??
+      (form.transactionDirection === 'credit' ? form.creditGlAccountId : form.debitGlAccountId))) ?? null;
 
   // What the activation confirmation is about: the draft in the modal, or the
   // inactive rule the list switch asked to turn on.
@@ -782,26 +859,59 @@ export function BankRulesPage() {
       };
 
   // Toggle active. Deactivating needs no confirmation; activating goes through
-  // the same explicit confirmation the modal uses. Both write through the same
-  // endpoint the modal path uses.
-  const performToggleActive = async (rule: { id: string }, isActive: boolean): Promise<boolean> => {
+  // explicit confirmation. Account-scoped drafts have their own activation endpoint.
+  const performToggleActive = async (rule: { id: string; conditions?: BankRule['conditions'] }, isActive: boolean, report = true): Promise<boolean> => {
     if (!activeCompany?.id) return false;
     try {
-      const res = await fetch(`/api/bank-rules/${rule.id}`, {
-        method: 'PUT',
+      const scopedActivation = isActive && hasBankAccountScope(rule.conditions);
+      const base = `/api/bank-rules/${encodeURIComponent(rule.id)}`;
+      const url = scopedActivation
+        ? `${base}/activate?companyId=${encodeURIComponent(activeCompany.id)}`
+        : report ? base : `${base}?companyId=${encodeURIComponent(activeCompany.id)}`;
+      const res = await fetch(url, {
+        method: scopedActivation ? 'POST' : 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isActive, companyId: activeCompany.id }),
+        ...(scopedActivation ? {} : { body: JSON.stringify({ isActive, companyId: activeCompany.id }) }),
       });
       if (!res.ok) {
-        toast.error(t('bankRules.errors.toggleFailed'));
-        fetchRules();
+        const detail = scopedActivation && res.status >= 400 && res.status < 500
+          ? await res.json().catch(() => null) : null;
+        if (report) {
+          toast.error(typeof detail?.error === 'string' ? detail.error : t('bankRules.errors.toggleFailed'));
+          void fetchRules();
+        }
         return false;
       }
-      fetchRules();
+      if (report) void fetchRules();
       return true;
     } catch {
-      toast.error(t('bankRules.errors.toggleFailed'));
+      if (report) toast.error(t('bankRules.errors.toggleFailed'));
       return false;
+    }
+  };
+
+  const openBulkStatus = (target: boolean) => {
+    const targets = target ? selectedInactive : selectedActive;
+    if (activeCompany?.id && targets.length && !bulkChanging) {
+      setBulkStatus({ companyId: activeCompany.id, target, rules: targets });
+    }
+  };
+
+  const confirmBulkStatus = async () => {
+    if (!bulkStatus || bulkStatus.companyId !== activeCompany?.id || bulkChanging) return;
+    setBulkChanging(true);
+    const failed: string[] = [];
+    try {
+      for (const rule of bulkStatus.rules) {
+        if (!(await performToggleActive(rule, bulkStatus.target, false))) failed.push(rule.name);
+      }
+      const changed = bulkStatus.rules.length - failed.length;
+      if (changed) toast.success(t(bulkStatus.target ? 'bankRules.bulkActivated' : 'bankRules.bulkDeactivated', { count: changed }));
+      if (failed.length) toast.error(t('bankRules.bulkStatusFailed', { names: failed.join(', ') }));
+      await fetchRules();
+    } finally {
+      setBulkChanging(false);
+      setBulkStatus(null);
     }
   };
 
@@ -946,7 +1056,17 @@ export function BankRulesPage() {
           <h2 className="text-2xl font-bold tracking-tight">{t('bankRules.title')}</h2>
           <p className="text-sm text-muted-foreground mt-1">{t('bankRules.rulesDescription')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedInactive.length > 0 && (
+            <Button type="button" size="sm" variant="outline" disabled={bulkChanging} onClick={() => openBulkStatus(true)} className="border-green-700/50 bg-green-500/10 text-green-800 hover:bg-green-500/20 hover:text-green-900 dark:border-green-400/50 dark:text-green-300 dark:hover:text-green-200">
+              {t('bankRules.bulkActivate', { count: selectedInactive.length })}
+            </Button>
+          )}
+          {selectedActive.length > 0 && (
+            <Button type="button" size="sm" variant="outline" disabled={bulkChanging} onClick={() => openBulkStatus(false)} className="border-amber-700/50 bg-amber-500/10 text-amber-800 hover:bg-amber-500/20 hover:text-amber-900 dark:border-amber-400/50 dark:text-amber-300 dark:hover:text-amber-200">
+              {t('bankRules.bulkDeactivate', { count: selectedActive.length })}
+            </Button>
+          )}
           {selectedIds.length > 0 && (
             <Button
               variant="destructive"
@@ -958,19 +1078,23 @@ export function BankRulesPage() {
               {t('bankRules.deleteSelected')} ({selectedIds.length})
             </Button>
           )}
+          {selectedIds.length === 0 && (
+            <Button
+              type="button"
+              size="sm"
+              data-testid="analyze-statement-btn"
+              disabled={!activeCompany}
+              onClick={() => setAnalysisOpen(true)}
+              className="gap-2 bg-orange-400 text-neutral-950 hover:bg-orange-300 dark:bg-orange-400 dark:hover:bg-orange-300"
+            >
+              <Sparkles className="size-4" aria-hidden="true" />
+              {t('bankRules.analyzeStatement')}
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
-            data-testid="review-movements-btn"
-            onClick={() => setEntityOnboardingOpen(true)}
-            className="gap-2 border-violet-500/30 hover:border-violet-500/60 bg-violet-500/5 hover:bg-violet-500/10 text-violet-600 dark:text-violet-400 dark:hover:bg-violet-500/20"
-          >
-            <Sparkles className="size-4" />
-            <span>{t('bankRules.reviewMovements')}</span>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
+            disabled={!activeCompany}
             onClick={() => {
               setApplyState({ view: 'idle', data: null });
               setApplyDialogOpen(true);
@@ -987,6 +1111,9 @@ export function BankRulesPage() {
         </div>
       </div>
 
+      {analysisOpen && activeCompany ? (
+        <BankStatementAnalysisPanel key={activeCompany.id} companyId={activeCompany.id} accounts={accounts} onClose={() => setAnalysisOpen(false)} onSuggestRule={handleSuggestedRule} />
+      ) : (<>
       {/* Conflicts from the last apply-all run: the operator decides which rule
           stays active. It sits beside the rules table, never over it. */}
       <RuleConflictsPanel
@@ -1024,6 +1151,7 @@ export function BankRulesPage() {
                   <TableRow>
                     <TableHead className="w-10 pr-0">
                       <Checkbox
+                        className="data-[state=unchecked]:border-muted-foreground/70"
                         checked={isAllSelected ? true : isSomeSelected ? 'indeterminate' : false}
                         onCheckedChange={handleSelectAll}
                         aria-label={t('bankRules.selectAllAria')}
@@ -1058,6 +1186,7 @@ export function BankRulesPage() {
                     >
                       <TableCell className="pr-0">
                         <Checkbox
+                          className="data-[state=unchecked]:border-muted-foreground/70"
                           checked={selectedIds.includes(rule.id)}
                           onCheckedChange={(checked) => handleSelectRule(rule.id, checked)}
                           aria-label={t('bankRules.selectRuleAria').replace('{name}', rule.name)}
@@ -1138,20 +1267,26 @@ export function BankRulesPage() {
       {/* Applied batches: the place a user who just applied something looks
           for the action that undoes it. */}
       <AppliedBatchesPanel refreshToken={appliedBatchesRefreshToken} />
+      </>)}
 
       {/* Create/Edit Modal */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-        <DialogContent className="sm:max-w-[520px] max-h-[90vh] overflow-y-auto">
+        <DialogContent className="grid-cols-[minmax(0,1fr)] p-4 sm:p-6 sm:max-w-[680px] max-h-[90vh] min-w-0 overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {editingRule ? t('bankRules.editRule') : t('bankRules.newRule')}
             </DialogTitle>
             <DialogDescription>
-              {editingRule ? t('bankRules.editRuleDesc') : t('bankRules.newRuleDesc')}
+              {ruleSuggestion ? t('bankRules.statementAnalysis.editSuggestedRule') : editingRule ? t('bankRules.editRuleDesc') : t('bankRules.newRuleDesc')}
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            {ruleSuggestion && <div className="rounded-md border bg-muted/50 px-3 py-2 text-sm">
+              <strong>{ruleSuggestion.bankAccount}</strong>
+              {' · '}{t('bankRules.statementAnalysis.ruleSourceExamples', { count: ruleSuggestion.exampleCount })}
+              {ruleSuggestion.role && <p className="text-muted-foreground">{t('bankRules.statementAnalysis.relationshipConfirmed')} {ruleSuggestion.role}</p>}
+            </div>}
             {/* Name */}
             <div className="space-y-2">
               <Label htmlFor="rule-name">{t('bankRules.ruleName')}</Label>
@@ -1164,7 +1299,7 @@ export function BankRulesPage() {
             </div>
 
             {/* Condition Type + Value */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label>{t('bankRules.conditionType')}</Label>
                 <Select
@@ -1192,6 +1327,13 @@ export function BankRulesPage() {
                 />
               </div>
             </div>
+
+            {additionalDescription && (
+              <p className="text-sm [overflow-wrap:anywhere]">
+                {t(additionalDescriptionOperator === 'ends_with' ? 'bankRules.statementAnalysis.ruleAlsoEndsWith' : 'bankRules.statementAnalysis.ruleAlsoContains')}{' '}
+                <strong>{additionalDescription}</strong>
+              </p>
+            )}
 
             {amountValueInvalid && form.conditionValue.trim() !== '' && (
               <p role="alert" className="text-xs text-destructive">
@@ -1225,7 +1367,7 @@ export function BankRulesPage() {
 
             {/* Destination accounts: only what the chosen direction needs. */}
             {form.transactionDirection === 'any' ? (
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label>{t('bankRules.debitAccount')}</Label>
                   <AccountSelector
@@ -1256,6 +1398,7 @@ export function BankRulesPage() {
                 </Label>
                 <AccountSelector
                   accounts={accounts}
+                  showFullName={Boolean(ruleSuggestion)}
                   value={
                     form.transactionDirection === 'debit'
                       ? effectiveAccounts.debit
@@ -1279,7 +1422,7 @@ export function BankRulesPage() {
             )}
 
             {/* Priority */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label>{t('bankRules.priority')} (0-20)</Label>
                 <Input
@@ -1348,7 +1491,7 @@ export function BankRulesPage() {
                             key={movement.id}
                             className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
                           >
-                            <span className="truncate">{movement.description}</span>
+                            <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{movement.description}</span>
                             <span className="font-mono shrink-0">{movement.amount}</span>
                           </li>
                         ))}
@@ -1356,7 +1499,7 @@ export function BankRulesPage() {
                     )}
                   </div>
                 )}
-                <p className="text-xs text-muted-foreground">{getConditionPreview(form, t)}</p>
+                <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{getConditionPreview(form, t)}</p>
               </CardContent>
             </Card>
           </div>
@@ -1370,6 +1513,7 @@ export function BankRulesPage() {
               disabled={
                 saving ||
                 !form.name.trim() ||
+                (Boolean(ruleSuggestion) && !form.conditionValue.trim()) ||
                 !hasDestinationAccount ||
                 amountValueInvalid ||
                 Boolean(accountDirectionIssue)
@@ -1406,6 +1550,28 @@ export function BankRulesPage() {
             >
               {deleting && <Loader2 className="size-4 animate-spin mr-2" />}
               {t('common.delete')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={bulkStatus !== null} onOpenChange={open => { if (!open && !bulkChanging) setBulkStatus(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{bulkStatus && t(bulkStatus.target ? 'bankRules.bulkActivate' : 'bankRules.bulkDeactivate', { count: bulkStatus.rules.length })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('bankRules.bulkStatusConfirm')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          {bulkStatus && (
+            <ul className="max-h-36 list-disc space-y-1 overflow-y-auto pl-5 text-sm">
+              {bulkStatus.rules.map(rule => <li key={rule.id}>{rule.name}</li>)}
+            </ul>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={bulkChanging}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction disabled={bulkChanging || bulkStatus?.companyId !== activeCompany?.id}
+              onClick={(event: MouseEvent<HTMLButtonElement>) => { event.preventDefault(); void confirmBulkStatus(); }}>
+              {bulkChanging && <Loader2 className="mr-2 size-4 animate-spin" />}
+              {t('common.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1784,16 +1950,6 @@ export function BankRulesPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      {/* Unified Review Movements Modal */}
-      <EntityOnboardingModal
-        isOpen={entityOnboardingOpen}
-        onClose={() => {
-          setEntityOnboardingOpen(false);
-          void fetchRules();
-        }}
-        companyId={activeCompany?.id || ''}
-      />
     </div>
   );
 }

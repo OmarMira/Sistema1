@@ -11,6 +11,7 @@ import {
   Ban,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Table,
   TableBody,
@@ -73,6 +74,13 @@ export function JournalPage() {
   const [selectedEntry, setSelectedEntry] = useState<JournalEntry | null>(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [selectingAll, setSelectingAll] = useState(false);
+  const selectingAllRef = useRef(false);
+  const batchRunning = useRef(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const requestVersion = useRef(0);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState('all');
@@ -116,27 +124,42 @@ export function JournalPage() {
   // in the JOURNAL_VOIDED audit row by the server.
   const [voidReason, setVoidReason] = useState('');
 
-  const fetchEntries = useCallback(async () => {
+  const entryParams = useCallback((companyId: string, cursor: string) => {
+    const params = new URLSearchParams({ companyId, cursor });
+    if (statusFilter !== 'all') params.set('status', statusFilter);
+    if (searchQuery) params.set('search', searchQuery);
+    if (startDate) params.set('startDate', startDate);
+    if (endDate) params.set('endDate', endDate);
+    return params;
+  }, [statusFilter, searchQuery, startDate, endDate]);
+
+  const fetchEntries = useCallback(async (cursor = '') => {
     if (!activeCompany) return;
+    const version = ++requestVersion.current;
     setLoading(true);
+    if (!cursor) {
+      setEntries([]);
+      setNextCursor(null);
+      setCheckedIds(new Set());
+    }
     try {
-      const params = new URLSearchParams({ companyId: activeCompany.id });
-      if (statusFilter !== 'all') params.set('status', statusFilter);
-      if (searchQuery) params.set('search', searchQuery);
-      if (startDate) params.set('startDate', startDate);
-      if (endDate) params.set('endDate', endDate);
+      const params = entryParams(activeCompany.id, cursor);
 
       const res = await fetch(`/api/journal?${params.toString()}`);
       if (res.ok) {
         const data = await res.json();
-        setEntries(data.data);
+        if (version !== requestVersion.current) return;
+        setEntries((current) => cursor
+          ? [...current, ...data.data.filter((entry: JournalEntry) => !current.some((row) => row.id === entry.id))]
+          : data.data);
+        setNextCursor(data.nextCursor ?? null);
       }
     } catch (err) {
       logger.error('Failed to fetch entries:', { error: String(err) });
     } finally {
-      setLoading(false);
+      if (version === requestVersion.current) setLoading(false);
     }
-  }, [activeCompany, statusFilter, searchQuery, startDate, endDate]);
+  }, [activeCompany, entryParams]);
 
   const fetchAccounts = useCallback(async () => {
     if (!activeCompany) return;
@@ -160,11 +183,84 @@ export function JournalPage() {
     fetchEntries();
   }, [fetchEntries]);
 
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  function handleSearchChange(val: string) {
-    setSearchQuery(val);
-    clearTimeout(searchTimerRef.current);
-    searchTimerRef.current = setTimeout(() => fetchEntries(), 400);
+  const isEligibleDraft = (entry: JournalEntry) => entry.companyId === activeCompany?.id && entry.status === 'draft'
+    && !isPeriodLocked(new Date(entry.date), fiscalPeriods);
+  const drafts = entries.filter(isEligibleDraft);
+  const checkedDrafts = drafts.filter((entry) => checkedIds.has(entry.id));
+  const mayHaveDrafts = nextCursor && (statusFilter === 'draft' || statusFilter === 'all');
+
+  async function selectFilteredDrafts(checked: boolean) {
+    if (selectingAllRef.current || !activeCompany) return;
+    if (!checked) {
+      setCheckedIds(new Set());
+      return;
+    }
+    const version = requestVersion.current;
+    const companyId = activeCompany.id;
+    const collected = new Map(entries.map((entry) => [entry.id, entry]));
+    const seenCursors = new Set<string>();
+    let cursor = nextCursor;
+    selectingAllRef.current = true;
+    setSelectingAll(true);
+    const isCurrent = () => version === requestVersion.current
+      && useAuthStore.getState().activeCompany?.id === companyId;
+    try {
+      while (cursor && isCurrent()) {
+        if (seenCursors.has(cursor)) throw new Error('Repeated journal cursor');
+        seenCursors.add(cursor);
+        const response = await fetch(`/api/journal?${entryParams(companyId, cursor)}`);
+        if (!response.ok) throw new Error('Journal page not available');
+        const page: { data: JournalEntry[]; nextCursor: string | null } = await response.json();
+        for (const entry of page.data) collected.set(entry.id, entry);
+        cursor = page.nextCursor;
+      }
+      if (!isCurrent()) return;
+      const filteredEntries = [...collected.values()];
+      setEntries(filteredEntries);
+      setNextCursor(null);
+      setCheckedIds(new Set(filteredEntries.filter(isEligibleDraft).map(({ id }) => id)));
+    } catch (err) {
+      if (isCurrent()) toast.error(t('journal.selectDraftsFailed'));
+      logger.error('Failed to load filtered journal entries:', { error: String(err) });
+    } finally {
+      selectingAllRef.current = false;
+      setSelectingAll(false);
+    }
+  }
+
+  async function confirmBatch() {
+    const companyId = activeCompany?.id;
+    const submitted = checkedDrafts;
+    if (!companyId || submitted.length === 0 || actionLoading || batchRunning.current || selectingAllRef.current
+      || companyId !== useAuthStore.getState().activeCompany?.id) return;
+    batchRunning.current = true;
+    setBatchLoading(true);
+    let posted = 0;
+    let stopReason = '';
+    try {
+      for (const entry of submitted) {
+        if (companyId !== useAuthStore.getState().activeCompany?.id) break;
+        const response = await fetch(`/api/journal/${entry.id}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'post' }),
+        });
+        if (!response.ok) {
+          stopReason = translateApiError(await response.json().catch(() => ({})), t);
+          break;
+        }
+        posted++;
+      }
+    } catch (error) {
+      logger.error('Batch confirmation interrupted:', { error: String(error) });
+    } finally {
+      const count = submitted.length;
+      if (posted === count) toast.success(t('journal.batchComplete', { count }));
+      else toast.error(t('journal.batchInterrupted', { posted, count }), { description: stopReason || undefined });
+      setBatchLoading(false);
+      batchRunning.current = false;
+      if (companyId === useAuthStore.getState().activeCompany?.id) void fetchEntries();
+    }
   }
 
   function createEmptyLine(): JournalLineData {
@@ -290,6 +386,7 @@ export function JournalPage() {
   }
 
   function requestAction(entryId: string, action: 'post' | 'void') {
+    if (batchRunning.current) return;
     setConfirmAction(action);
     setConfirmTarget(entryId);
     // Never carry a stale reason from a previous void into this one.
@@ -401,7 +498,7 @@ export function JournalPage() {
 
       <JournalFilters
         searchQuery={searchQuery}
-        onSearchChange={handleSearchChange}
+        onSearchChange={setSearchQuery}
         statusFilter={statusFilter}
         onStatusChange={setStatusFilter}
         startDate={startDate}
@@ -414,6 +511,13 @@ export function JournalPage() {
           setEndDate('');
         }}
       />
+
+      {!loading && (drafts.length > 0 || mayHaveDrafts) && (
+        <Button onClick={confirmBatch} disabled={checkedDrafts.length === 0 || actionLoading || batchLoading || selectingAll}>
+          {(batchLoading || selectingAll) && <Loader2 className="size-4 mr-1 animate-spin" />}
+          {t('journal.confirmSelectedDrafts')} ({checkedDrafts.length})
+        </Button>
+      )}
 
       {/* Entries table */}
       <div className="rounded-lg border bg-card overflow-hidden">
@@ -430,6 +534,22 @@ export function JournalPage() {
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-44 bg-muted/40">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="journal-select-filtered-drafts"
+                      className="size-6 border-2 border-foreground/60"
+                      aria-label={t('journal.selectFilteredDrafts')}
+                      title={t('journal.selectFilteredDrafts')}
+                      disabled={(!drafts.length && !mayHaveDrafts) || batchLoading || selectingAll || actionLoading}
+                      checked={checkedDrafts.length === 0 ? false : checkedDrafts.length === drafts.length && !nextCursor ? true : 'indeterminate'}
+                      onCheckedChange={(checked) => void selectFilteredDrafts(checked === true)}
+                    />
+                    <label htmlFor="journal-select-filtered-drafts" className="cursor-pointer whitespace-nowrap text-sm font-semibold text-foreground">
+                      {t('journal.selectAllDraftsLabel')}
+                    </label>
+                  </div>
+                </TableHead>
                 <TableHead>{t('common.date')}</TableHead>
                 <TableHead className="hidden sm:table-cell">{t('common.reference')}</TableHead>
                 <TableHead>{t('common.description')}</TableHead>
@@ -450,6 +570,22 @@ export function JournalPage() {
                   className="cursor-pointer"
                   onClick={() => openDetail(entry)}
                 >
+                  <TableCell onClick={(event) => event.stopPropagation()}>
+                    {entry.status === 'draft' && (
+                      <Checkbox
+                        className="size-5 border-2 border-foreground/60"
+                        aria-label={t('journal.selectDraft', { description: entry.description })}
+                        checked={checkedIds.has(entry.id)}
+                        disabled={entry.companyId !== activeCompany?.id || batchLoading || selectingAll || isPeriodLocked(new Date(entry.date), fiscalPeriods)}
+                        onCheckedChange={(checked) => setCheckedIds((current) => {
+                          const next = new Set(current);
+                          if (checked === true) next.add(entry.id);
+                          else next.delete(entry.id);
+                          return next;
+                        })}
+                      />
+                    )}
+                  </TableCell>
                   <TableCell className="font-medium">{formatDate(entry.date)}</TableCell>
                   <TableCell className="hidden sm:table-cell text-muted-foreground">
                     {entry.reference || '—'}
@@ -528,6 +664,12 @@ export function JournalPage() {
           </Table>
         )}
       </div>
+
+      {!loading && nextCursor && (
+        <Button variant="outline" disabled={batchLoading || selectingAll} onClick={() => void fetchEntries(nextCursor)}>
+          {t('journal.loadMoreEntries')}
+        </Button>
+      )}
 
       <JournalFormDialog
         open={modalOpen}

@@ -51,6 +51,14 @@ const AccountDeleteDialog = dynamic(
 /* ─── Types (re-exported from AccountFormDialog) ─── */
 type GlAccount = GlAccountType;
 
+function subaccountFields(parent: GlAccount, available: GlAccount[]) {
+  const codes = new Set(available.map(({ code }) => code));
+  let suffix = 1;
+  let code = parent.code + '-01';
+  while (codes.has(code)) code = parent.code + '-' + String(++suffix).padStart(2, '0');
+  return { code, parentId: parent.id, accountType: parent.accountType, normalBalance: parent.normalBalance };
+}
+
 const DEFAULT_FORM: AccountFormData = {
   code: '',
   name: '',
@@ -71,6 +79,10 @@ export function AccountsClient({ initialAccounts }: { initialAccounts?: GlAccoun
   const [filterType, setFilterType] = useState('all');
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [collapsedTypes, setCollapsedTypes] = useState<Set<string>>(new Set());
+  const [selection, setSelection] = useState<{ companyId: string; id: string } | null>(null);
+  const [formAccounts, setFormAccounts] = useState<GlAccount[] | null>(null);
+  const [preparingSubaccount, setPreparingSubaccount] = useState(false);
+  const [preparationError, setPreparationError] = useState(false);
 
   // ── Modal state ──
   const [modalOpen, setModalOpen] = useState(false);
@@ -135,8 +147,16 @@ export function AccountsClient({ initialAccounts }: { initialAccounts?: GlAccoun
   }, [accounts]);
 
   const allAccountsForSelect = useMemo(() => {
-    return accounts.filter((a) => (a._count?.children ?? 0) === 0 || !a.parentId);
-  }, [accounts]);
+    return (formAccounts ?? accounts).filter(a => a.isActive || a.id === editingAccount?.parentId);
+  }, [formAccounts, accounts, editingAccount?.parentId]);
+  const selectedAccount = selection?.companyId === activeCompany?.id
+    ? accounts.find(account => account.id === selection?.id) : undefined;
+
+  function toggleAccountSelection(account: GlAccount) {
+    if (!activeCompany?.id) return;
+    const companyId = activeCompany.id;
+    setSelection(prev => prev?.id === account.id && prev.companyId === companyId ? null : { companyId, id: account.id });
+  }
 
   /* ── Toggle expand for tree node ── */
   function toggleExpand(id: string) {
@@ -181,15 +201,40 @@ export function AccountsClient({ initialAccounts }: { initialAccounts?: GlAccoun
   }
 
   /* ── Open create modal ── */
-  function openCreateModal() {
+  async function openCreateModal(parent?: GlAccount) {
+    if (preparingSubaccount || (parent && !parent.isActive)) return;
+    const companyId = activeCompany?.id;
+    setPreparationError(false);
+    let available = accounts;
+    if (companyId && (search.trim() || filterType !== 'all')) {
+      setPreparingSubaccount(true);
+      try {
+        const response = await fetch('/api/accounts?' + new URLSearchParams({ companyId }));
+        if (useAuthStore.getState().activeCompany?.id !== companyId) return;
+        if (!response.ok) throw new Error('Could not load chart');
+        available = (await response.json()).accounts;
+        if (useAuthStore.getState().activeCompany?.id !== companyId) return;
+        if (!Array.isArray(available)) throw new Error('Chart not available');
+      } catch (error) {
+        logger.error('Could not prepare account form:', { error: String(error) });
+        setPreparationError(true);
+        return;
+      } finally {
+        setPreparingSubaccount(false);
+      }
+    }
+    const currentParent = parent && available.find(account => account.id === parent.id && account.isActive);
+    if (parent && !currentParent) { setPreparationError(true); return; }
     setEditingAccount(null);
-    setFormData(DEFAULT_FORM);
+    setFormAccounts(available);
+    setFormData(currentParent ? { ...DEFAULT_FORM, ...subaccountFields(currentParent, available) } : DEFAULT_FORM);
     setFormErrors({});
     setModalOpen(true);
   }
 
   /* ── Open edit modal ── */
   function openEditModal(account: GlAccount) {
+    setFormAccounts(null);
     setEditingAccount(account);
     setFormData({
       code: account.code,
@@ -260,6 +305,7 @@ export function AccountsClient({ initialAccounts }: { initialAccounts?: GlAccoun
         return;
       }
 
+      if (!editingAccount && body.parentId) setExpandedIds(prev => new Set([...prev, body.parentId!]));
       setModalOpen(false);
       fetchAccounts();
     } catch {
@@ -348,22 +394,24 @@ export function AccountsClient({ initialAccounts }: { initialAccounts?: GlAccoun
           </p>
         </div>
         <Button
-          onClick={openCreateModal}
+          onClick={() => void openCreateModal(selectedAccount)}
+          disabled={preparingSubaccount || Boolean(selectedAccount && !selectedAccount.isActive)}
           className="bg-primary hover:bg-primary/90 text-white shrink-0"
         >
           <Plus className="size-4 mr-2" />
-          {t('accounts.newAccount')}
+          {t(selectedAccount ? 'accounts.newSubaccount' : 'accounts.newAccount')}
         </Button>
       </div>
 
       {/* ── Filters ── */}
+      {preparationError && <p role="alert" className="text-sm text-destructive">{t('accounts.couldNotPrepareAccount')}</p>}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="relative flex-1 max-w-sm">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
           <Input
             placeholder={t('accounts.searchAccounts')}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setSelection(null); setSearch(e.target.value); }}
             className="pl-9"
           />
         </div>
@@ -406,7 +454,7 @@ export function AccountsClient({ initialAccounts }: { initialAccounts?: GlAccoun
                     ? cn(config.iconBg, config.iconColor, config.accentBorder)
                     : 'bg-background text-muted-foreground border-border',
                 )}
-                onClick={() => setFilterType(filterType === config.key ? 'all' : config.key)}
+                onClick={() => { setSelection(null); setFilterType(filterType === config.key ? 'all' : config.key); }}
               >
                 <Icon className="size-3" />
                 {t(config.i18nKey)}
@@ -462,6 +510,9 @@ export function AccountsClient({ initialAccounts }: { initialAccounts?: GlAccoun
                   expandedIds={expandedIds}
                   childrenMap={childrenMap}
                   onToggleExpand={toggleExpand}
+                  selectedAccountId={selectedAccount?.id}
+                  onSelectAccount={toggleAccountSelection}
+                  onNewSubaccount={openCreateModal}
                   onOpenEdit={openEditModal}
                   onToggleActive={handleToggleActive}
                   onDeleteClick={handleDeleteClick}
@@ -482,7 +533,15 @@ export function AccountsClient({ initialAccounts }: { initialAccounts?: GlAccoun
           formErrors={formErrors}
           submitting={submitting}
           allAccountsForSelect={allAccountsForSelect}
-          onFormChange={(patch) => setFormData((f) => ({ ...f, ...patch }))}
+          onFormChange={(patch) => setFormData(current => {
+            if (!editingAccount && patch.parentId) {
+              const available = formAccounts ?? accounts;
+              const parent = available.find(account => account.id === patch.parentId && account.isActive);
+              if (parent) return { ...current, ...patch, ...subaccountFields(parent, available) };
+              if (patch.parentId === 'none' && current.parentId !== 'none') return { ...current, ...patch, code: '' };
+            }
+            return { ...current, ...patch };
+          })}
           onSubmit={handleSubmit}
         />
       )}

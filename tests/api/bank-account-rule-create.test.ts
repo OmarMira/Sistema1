@@ -5,6 +5,7 @@ const m = vi.hoisted(() => ({
   create: vi.fn(), find: vi.fn(), update: vi.fn(), rules: vi.fn(), audit: vi.fn(),
   query: vi.fn(), transaction: vi.fn(), direction: vi.fn(),
   statements: vi.fn(), movements: vi.fn(), pending: vi.fn(), movementWrite: vi.fn(),
+  identityWrite: vi.fn(), roleWrite: vi.fn(),
   rows: [] as unknown[], events: [] as string[],
 }));
 vi.mock('@/lib/api-handler', () => ({ apiHandler: (handler: unknown) => handler }));
@@ -27,6 +28,7 @@ vi.mock('@/lib/db', () => ({ db: {
   bankStatement: { findMany: m.statements },
   bankTransaction: { findMany: m.movements, updateMany: m.movementWrite },
   pendingApproval: { findMany: m.pending },
+  entityContext: { update: m.roleWrite, upsert: m.identityWrite, create: m.identityWrite, updateMany: m.roleWrite },
   glAccount: { findMany: vi.fn(async () => [{ id: 'gl-1' }]) },
   $queryRaw: m.query, $transaction: m.transaction,
 } }));
@@ -89,6 +91,9 @@ describe('account-scoped inactive rule creation', () => {
     const response = await create();
     expect(response.status).toBe(201);
     expect((await response.json()).data).toMatchObject({ companyId: 'c1', isActive: false, conditions });
+    expect(m.identityWrite).not.toHaveBeenCalled();
+    expect(m.roleWrite).not.toHaveBeenCalled();
+    expect(m.movementWrite).not.toHaveBeenCalled();
     expect(m.events).toEqual(['begin', 'lock-company', 'lock-bank', 'bank-read', 'create', 'commit']);
     expect(m.bank).toHaveBeenCalledExactlyOnceWith({
       where: { id: 'Bank-A', companyId: 'c1', isActive: true },

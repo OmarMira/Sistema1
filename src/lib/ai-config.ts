@@ -7,6 +7,9 @@ import { AiConfigMissingError } from '@/lib/ai-import-error';
 import { decrypt, encrypt } from '@/lib/crypto';
 import {
   AI_CONFIG,
+  AI_PROVIDERS,
+  AI_PROFILE_KEY_PREFIX,
+  resolveProviderBaseUrl,
   AiProviderReconfigurationError,
   isCanonicalAiBaseUrl,
   providerIdForCanonicalBaseUrl,
@@ -98,12 +101,15 @@ export async function getAiConfig(): Promise<AiConfig> {
     return _cached;
   }
 
-  // Read from DB
-  const [encryptedKey, model, baseUrl] = await Promise.all([
-    getDbValue(KEY_ENCRYPTED_KEY),
-    getDbValue(KEY_MODEL),
-    getDbValue(KEY_BASE_URL),
-  ]);
+  // One snapshot: a provider switch must not pair an old key with a new host.
+  const rows = await db.systemConfig.findMany({
+    where: { key: { in: [KEY_ENCRYPTED_KEY, KEY_MODEL, KEY_BASE_URL] } },
+    select: { key: true, value: true },
+  });
+  const config = new Map(rows.map(row => [row.key, row.value]));
+  const encryptedKey = config.get(KEY_ENCRYPTED_KEY);
+  const model = config.get(KEY_MODEL);
+  const baseUrl = config.get(KEY_BASE_URL);
 
   logger.info('[AI CONFIG] DB read', {
     hasEncryptedKey: !!encryptedKey,
@@ -174,6 +180,66 @@ export async function getAiConfig(): Promise<AiConfig> {
   // AI_CONFIG_MISSING code while the message stays byte-identical for every
   // other consumer of this resolver.
   throw new AiConfigMissingError();
+}
+
+const profileKey = (id: ProviderId) => AI_PROFILE_KEY_PREFIX + id;
+
+type SavedProviderProfile = { encryptedKey: string; model: string };
+
+function readProfile(value: string | null): SavedProviderProfile | null {
+  if (!value) return null;
+  try {
+    const profile = JSON.parse(value);
+    return typeof profile.encryptedKey === 'string' && typeof profile.model === 'string' && profile.model
+      ? { encryptedKey: profile.encryptedKey, model: profile.model } : null;
+  } catch { return null; }
+}
+
+export async function listSavedAiProviders() {
+  const profiles = await Promise.all(AI_PROVIDERS.map(async ({ id }) => {
+    const profile = readProfile(await getDbValue(profileKey(id)));
+    return profile ? { providerId: id, model: profile.model, apiKey: MASK_ELLIPSIS } : null;
+  }));
+  return profiles.filter(profile => profile !== null);
+}
+
+export async function getSavedAiProvider(providerId: ProviderId): Promise<AiConfig | null> {
+  const baseUrl = resolveProviderBaseUrl(providerId);
+  const active = await getAiConfig().catch(() => null);
+  if (active?.providerId === providerId) return active;
+  const profile = readProfile(await getDbValue(profileKey(providerId)));
+  if (!profile) return null;
+  return { apiKey: await decrypt(profile.encryptedKey), model: profile.model, baseUrl, providerId };
+}
+
+/** Change the active connection and remember the old one atomically. */
+export async function activateAiProviderProfile(providerId: ProviderId, model?: string, apiKey?: string) {
+  const baseUrl = resolveProviderBaseUrl(providerId);
+  if (apiKey !== undefined && (apiKey.trim().length < 8 || isMaskedKeyPayload(apiKey))) throw new Error('Invalid API key');
+  const newKey = apiKey !== undefined ? await encrypt(apiKey.trim()) : null;
+  const success = await db.$transaction(async tx => {
+    const read = async (key: string) => (await tx.systemConfig.findUnique({ where: { key } }))?.value ?? null;
+    const write = (key: string, value: string) => tx.systemConfig.upsert({ where: { key }, create: { key, value }, update: { value } });
+    const activeBase = await read(KEY_BASE_URL);
+    const activeProvider = activeBase ? providerIdForCanonicalBaseUrl(activeBase) : null;
+    const activeKey = await read(KEY_ENCRYPTED_KEY);
+    const activeModel = await read(KEY_MODEL);
+    const current = activeProvider && activeKey && activeModel ? { encryptedKey: activeKey, model: activeModel } : null;
+    const existing = activeProvider === providerId && current ? current : readProfile(await read(profileKey(providerId)));
+    const encryptedKey = newKey ?? existing?.encryptedKey;
+    if (!encryptedKey) return false;
+    const nextModel = model?.trim() || existing?.model || AI_PROVIDERS.find(p => p.id === providerId)!.defaultModel;
+    if (current && activeProvider && activeProvider !== providerId) {
+      await write(profileKey(activeProvider), JSON.stringify(current));
+    }
+    await write(profileKey(providerId), JSON.stringify({ encryptedKey, model: nextModel }));
+    await write(KEY_ENCRYPTED_KEY, encryptedKey);
+    await write(KEY_MODEL, nextModel);
+    await write(KEY_BASE_URL, baseUrl);
+    return true;
+  }, { isolationLevel: 'Serializable' });
+  if (success) clearAiConfigCache();
+  return success;
 }
 
 /**

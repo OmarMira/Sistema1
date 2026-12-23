@@ -4,7 +4,6 @@ import { db } from '@/lib/db';
 import { apiHandler } from '@/lib/api-handler';
 import { requireModuleEntitlement } from '@/lib/module-entitlement-guard';
 import { validateRequest } from '@/lib/validate-request';
-import { createAuditLogWithRetry } from '@/lib/audit';
 import { createReconciliationSchema } from '@/lib/validations/reconciliation';
 import { NotFoundError, ValidationError } from '@/lib/api-error';
 import { ReconciliationService } from '@/lib/services/reconciliation.service';
@@ -292,24 +291,8 @@ export const POST = apiHandler(async (request: NextRequest) => {
 
   const body = await validateRequest(request, createReconciliationSchema);
   if (body instanceof NextResponse) return body;
-  const { bankAccountId, periodId } = body;
-
   const { reconciledCount, journalEntriesCreated, warnings } =
-    await ReconciliationService.reconcile(body);
-
-  // Audit log
-  await createAuditLogWithRetry({
-    companyId,
-    userId,
-    action: 'reconcile_transactions',
-    entity: 'BankTransaction',
-    details: JSON.stringify({
-      bankAccountId,
-      count: reconciledCount,
-      journalEntriesCreated,
-      periodId,
-    }),
-  });
+    await ReconciliationService.reconcile({ ...body, companyId }, userId);
 
   return NextResponse.json({
     success: true,

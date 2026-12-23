@@ -34,19 +34,19 @@ Publishing executes code under your Google permissions. This is an explicit owne
 
 ## Issue a separate mail authorization per installation
 
-Generate one unique ID per customer installation, select an expiration, and issue its limited credential. Use a real future date and your own published URL:
+Generate one unique ID per customer installation, select an expiration, and issue its limited credential as an installer code. Use a real future date and your own published URL:
 
 ```powershell
 New-Item -ItemType Directory -Force installer/mail-relay/.credentials | Out-Null
-node installer/mail-relay/owner.cjs issue `
+node installer/mail-relay/owner.cjs issue-code `
   --key-file installer/mail-relay/.operator/signing-key.txt `
   --installation-id customer-000001 `
   --expires 2030-01-01 `
   --relay-url https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec `
-  --output installer/mail-relay/.credentials/customer-000001.json
+  --output installer/mail-relay/.credentials/customer-000001.txt
 ```
 
-The command prints neither signing key nor token, creates a new file only, and rejects unsupported endpoints. The JSON contains the public relay URL and **only that installation's** authorization. It does not reveal the signing key or Gmail credentials. Copying an installation credential shares its same quota; it does not create new quota. Revoke a compromised ID through `REVOKED_INSTALLATIONS`. This is mail permission, not a paid licensing system. Copy only that installation's issued JSON to `<selected-data-directory>/relay.json`. The installed runtime explicitly selects relay mode and fails closed when this file is missing, invalid or expired; the development SMTP branch is unchanged. Never distribute `owner.cjs`, `.operator/`, other customers' credentials, or development `.env` files.
+The command prints neither signing key nor token, creates a new file only, and rejects unsupported endpoints. The encoded text contains the public relay URL and **only that installation's** authorization. It does not reveal the signing key or Gmail credentials. Copying an installation credential shares its same quota; it does not create new quota. Revoke a compromised ID through `REVOKED_INSTALLATIONS`. This is mail permission, not a paid licensing system. Send only that installation's issued code through a private channel; the customer pastes it into the installer. Setup validates the code structure and expiration and writes its decoded authorization to `<selected-data-directory>/relay.json` after restricting the data directory. No manual file copying is required. The relay authenticates the signature on use. The installed runtime explicitly selects relay mode and fails closed when this file is missing, invalid or expired; the development SMTP branch is unchanged. Never distribute `owner.cjs`, `.operator/`, other customers' credentials, or development `.env` files.
 
 ## Request and failure contract
 
@@ -67,6 +67,12 @@ Recovery uses `{"type":"recovery","to":"person@example.com","token":"THE_LOCAL_R
 Google ContentService may redirect the response to a Google-owned content URL. The installed client manually validates Google-only redirect destinations and follows the content response using GET without forwarding the installation credential/body. It bounds responses to8,192bytes and attempts to10seconds. **HTTP 200 is not success**: inspect JSON `ok` and `code`. `{"ok":true,"code":"accepted"}` means MailApp accepted the request, not that the recipient received it; actual verification still requires entering the received code.
 
 Failures are sanitized: `invalid_request`, `not_configured`, `unauthorized`, `busy`, `rate_limited`, `quota_exhausted`, `request_conflict`, `delivery_failed`, `delivery_unknown`, or `unavailable`. Do not auto-retry an ambiguous send with a new request ID. Same-ID requests with identical content replay their stored result during the same UTC quota day; different content is rejected. Deduplication does not span UTC days. The installed client does not automatically retry a failed or ambiguous attempt. A resend is a new explicit user action through the identity service, not replay of an expired challenge. No provider error, address, code, recovery token or credential is logged by this code; counters retain message digests, not raw codes.
+
+## Installation activation count (no customer records)
+
+The installed application reports a recipient-free message `{"type":"activation"}` only after a successful local registration and session. The relay accepts this report only from an authorized, unexpired and non-revoked installation whose verification email was previously accepted. It stores the first reported activation date under that issued ID; subsequent reports, verification resends, and recovery messages do not add another activation. The operator can run `activationCount` in the private Apps Script editor to see the aggregate. There is no public endpoint listing activations. No accounting data, email address, password, challenge or recovery token is stored in this registry; Google still receives the address and challenge for actual mail delivery.
+
+A small empty local marker retries an unavailable activation report on the next successful login, without failing login or registration. Once acknowledged, it prevents further reports. The remote receipt is idempotent even after retry or reinstall with the same issued ID. A copied authorization identifies the same issued installation, not another physical PC; this is a count of reports from the supported application, not tamper-proof licensing or a full device inventory. A crash before creating the local marker or an installation that never reconnects may leave an undercount. Use a unique authorization for each installation. The privacy notice must disclose the registry. The Apps Script property's storage is finite: review capacity before scale; no unlimited use is promised.
 
 ## Free-tier limits and honest availability
 

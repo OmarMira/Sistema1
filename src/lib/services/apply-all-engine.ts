@@ -4,6 +4,7 @@ if (typeof process === 'undefined' || !process.versions?.node) {
 
 import crypto from 'crypto';
 import { db } from '@/lib/db';
+import { AppError } from '@/lib/api-error';
 import type { BankTransaction, Prisma } from '@prisma/client';
 import { fromCents, sumCents, toCents } from '@/lib/money';
 import { assertActiveFiscalPeriod } from '@/lib/fiscal-period-guard';
@@ -892,14 +893,18 @@ export async function executeApplyAll(
   let appliedCount = 0;
   const allCandidateIds: string[] = [];
   const appliedByRule = new Map<string, number>();
-  const rulesMap = new Map<string, { debitGlAccountId?: string | null; creditGlAccountId?: string | null; glAccountId?: string | null }>();
+  const rulesMap = new Map<string, { debitGlAccountId?: string | null; creditGlAccountId?: string | null; glAccountId?: string | null; postingMode?: string | null }>();
 
   const dbRules = await tx.bankRule.findMany({
     where: { companyId, isActive: true },
-    select: { id: true, debitGlAccountId: true, creditGlAccountId: true, glAccountId: true },
+    select: { id: true, debitGlAccountId: true, creditGlAccountId: true, glAccountId: true, postingMode: true },
   });
   for (const r of dbRules) {
     rulesMap.set(r.id, r);
+  }
+
+  if (matchResult.matchedRules.some(({ rule }) => rulesMap.get(rule.id)?.postingMode === 'classify_only')) {
+    throw new AppError(409, 'Una regla de este lote solo clasifica y no puede generar asientos.', 'RULE_CLASSIFY_ONLY');
   }
 
   const conflictedTxIds = new Set(

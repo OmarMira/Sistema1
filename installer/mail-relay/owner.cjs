@@ -9,7 +9,7 @@ const help = `AccountExpress mail-relay operator tool (Node.js)
 Initialize a private signing key, once:
   node owner.cjs init --output <private-signing-key-file>
 
-Issue one installation credential:
+Issue one installation credential (use issue-code instead of issue to produce a pasteable installer code):
   node owner.cjs issue --key-file <private-signing-key-file>
     --installation-id <unique-id> --expires <YYYY-MM-DD>
     --relay-url <https://script.google.com/macros/s/DEPLOYMENT/exec>
@@ -41,7 +41,7 @@ function main(args) {
     process.stdout.write('Private signing key created. Do not distribute it.\n');
     return;
   }
-  if (args[0] !== 'issue') throw Error('Unknown command; use --help.');
+  if (!['issue','issue-code'].includes(args[0])) throw Error('Unknown command; use --help.');
   const option = options(args.slice(1), ['--key-file', '--installation-id', '--expires', '--relay-url', '--output']);
   const id = option['--installation-id'];
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(id)) throw Error('Installation ID must contain 8–80 letters, digits, underscores or hyphens.');
@@ -57,7 +57,7 @@ function main(args) {
   const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
   const token = payload + '.' + crypto.createHmac('sha256', key).update(payload).digest('base64url');
   const credential = { version: 1, installationId: id, expiresAt: new Date(expiration).toISOString(), relayUrl: url.href, token };
-  writeNew(option['--output'], JSON.stringify(credential, null, 2) + '\n');
+  writeNew(option['--output'], args[0] === 'issue-code' ? 'AE1.' + Buffer.from(JSON.stringify(credential)).toString('base64url') + '\n' : JSON.stringify(credential, null, 2) + '\n');
   process.stdout.write('Installation credential created. The signing key was not copied.\n');
 }
 try { main(process.argv.slice(2)); }

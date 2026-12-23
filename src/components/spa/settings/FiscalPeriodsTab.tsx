@@ -55,7 +55,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
-import { formatDate } from '@/lib/format';
+import { formatAccountingDate } from '@/lib/format';
 
 const containerVariants = {
   hidden: { opacity: 0 },
@@ -569,10 +569,10 @@ export function FiscalPeriodsTab() {
                     <TableRow key={period.id}>
                       <TableCell className="font-semibold px-6 text-sm">{period.name}</TableCell>
                       <TableCell className="text-muted-foreground text-sm">
-                        {formatDate(period.startDate)}
+                        {formatAccountingDate(period.startDate)}
                       </TableCell>
                       <TableCell className="text-muted-foreground text-sm">
-                        {formatDate(period.endDate)}
+                        {formatAccountingDate(period.endDate)}
                       </TableCell>
                       <TableCell>
                         <Badge

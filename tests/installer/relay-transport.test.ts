@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { RelayTransport } from '@/lib/identity/relay-transport';
+import { RelayTransport, reportInstalledActivation } from '@/lib/identity/relay-transport';
 let root: string;
 const valid = {version:1,installationId:'customer-0001',expiresAt:'2099-01-01T00:00:00.000Z',relayUrl:'https://script.google.com/macros/s/abcdefghijklmnop/exec',token:'per-installation-authorization'};
 const message = {type:'verification' as const,to:'test@example.com',code:'492817'};
@@ -21,6 +21,27 @@ describe('installed relay public transport',()=>{
     await new RelayTransport().send(message);expect(fetch).toHaveBeenCalledOnce();
     const [url,opts]=vi.mocked(fetch).mock.calls[0];expect(url).toBe(valid.relayUrl);expect(opts?.redirect).toBe('manual');
     expect(JSON.parse(String(opts?.body))).toEqual({version:1,token:valid.token,requestId:expect.any(String),language:'es',message});
+  });
+  it('reports a confirmed installation without customer information or mail content',async()=>{
+    credential();vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ok:true,code:'accepted'})));
+    await new RelayTransport().recordActivation();expect(fetch).toHaveBeenCalledOnce();
+    const [,opts]=vi.mocked(fetch).mock.calls[0];
+    expect(JSON.parse(String(opts?.body))).toEqual({version:1,token:valid.token,requestId:expect.any(String),language:'es',message:{type:'activation'}});
+  });
+  it('preserves a pending activation on outage and retries only once on successful login',async()=>{
+    credential();vi.stubEnv('ACCOUNTEXPRESS_MAIL_MODE','relay');
+    await reportInstalledActivation(false);expect(fetch).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockRejectedValueOnce(new Error('offline'));
+    await reportInstalledActivation(true);expect(fetch).toHaveBeenCalledOnce();
+    expect(fs.readdirSync(root).filter(f=>f.endsWith('.pending'))).toHaveLength(1);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ok:true,code:'accepted'})));
+    await reportInstalledActivation(false);expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fs.readdirSync(root).filter(f=>f.endsWith('.confirmed'))).toHaveLength(1);
+    await reportInstalledActivation(false);await reportInstalledActivation(true);expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('never creates an activation report in SMTP mode',async()=>{
+    credential();vi.stubEnv('ACCOUNTEXPRESS_MAIL_MODE','smtp');
+    await reportInstalledActivation(true);expect(fetch).not.toHaveBeenCalled();
   });
   it('HTTP200 logical rejection does not count as mail delivery or trigger retries',async()=>{
     credential();vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ok:false,code:'delivery_failed'})));

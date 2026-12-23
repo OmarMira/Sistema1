@@ -28,6 +28,7 @@ export function maskAccountNo(accountNo: string | null): string {
 
 export function formatDate(iso: string): string {
   return new Date(iso).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
     month: 'short',
     day: 'numeric',
     year: 'numeric',
@@ -36,6 +37,7 @@ export function formatDate(iso: string): string {
 
 export function formatDateShort(iso: string): string {
   return new Date(iso).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
     month: 'short',
     day: 'numeric',
   });

@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { AI_CONFIG, AiProviderReconfigurationError, isCanonicalAiBaseUrl, resolveProviderBaseUrl, resolveProviderDefaultModel } from '@/lib/constants/ai-config';
+import { AI_CONFIG, AiProviderReconfigurationError, isCanonicalAiBaseUrl, providerIdForCanonicalBaseUrl, resolveProviderBaseUrl, resolveProviderDefaultModel } from '@/lib/constants/ai-config';
 import { apiHandler, type RouteContext } from '@/lib/api-handler';
 import { requireCurrentUserId } from '@/lib/context-storage';
 import { requireGlobalAdminRole } from '@/lib/rbac';
 import { safeFetch } from '@/lib/security/safe-fetch';
-import { getAiConfig, isMaskedKeyPayload } from '@/lib/ai-config';
+import { getSavedAiProvider, isMaskedKeyPayload } from '@/lib/ai-config';
 import { prepareAiRequestBody } from '@/lib/ai-provider-request';
 
 const failure = (status: number, code: string, error: string) =>
@@ -25,10 +25,9 @@ export const POST = apiHandler(
       let key: string;
       if (useSavedKey === true) {
         if (apiKey !== undefined) return failure(400, 'AI_API_KEY_MASKED', 'Verificá la clave guardada sin enviar otra clave.');
-        let saved;
-        try { saved = await getAiConfig(); }
-        catch { return failure(400, 'AI_NOT_CONFIGURED', 'No hay una clave de API guardada para verificar.'); }
-        if (saved.baseUrl !== destination) {
+        const id = providerIdForCanonicalBaseUrl(destination);
+        const saved = id ? await getSavedAiProvider(id) : null;
+        if (!saved || saved.baseUrl !== destination) {
           return failure(400, 'AI_KEY_REQUIRED_FOR_PROVIDER_CHANGE', 'Ingresá la clave propia del nuevo proveedor.');
         }
         key = saved.apiKey;

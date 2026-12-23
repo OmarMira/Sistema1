@@ -12,7 +12,7 @@ import path from 'path';
 import { RUNTIME_FILES } from '@/lib/config/paths';
 import { COMPANY_BACKUP_VERSION, isCompanyFormat, parseSnapshot, sealSnapshot, canonicalizeSnapshotMoney, captureSnapshotFidelity, type SnapshotIntegrity, type SnapshotFidelity } from './backup-format';
 import { readCatalog, writeCatalog, publishBackup, readBackupText, removeBackupFile, readCompanyConfig, validBackupFilename, readCompanyCatalog, removeCatalogEntry, type CatalogEntry, type PublishWarning } from './backup-storage';
-import { AI_CONFIG } from '@/lib/constants/ai-config';
+import { AI_CONFIG, AI_PROFILE_KEY_PREFIX } from '@/lib/constants/ai-config';
 import { logger } from './logger';
 // JH2: pure chain-verdict (no DB access) — restore certifies the chain head
 // inside its own transaction without touching the global db.
@@ -279,7 +279,7 @@ export function filterSensitiveSystemConfig(
 ): Array<Record<string, unknown>> {
   return entries.filter((entry) => {
     const key = typeof entry.key === 'string' ? entry.key : '';
-    return !AI_CONFIG.STORAGE_KEYS_SET.has(key);
+    return !AI_CONFIG.STORAGE_KEYS_SET.has(key) && !key.startsWith(AI_PROFILE_KEY_PREFIX);
   });
 }
 

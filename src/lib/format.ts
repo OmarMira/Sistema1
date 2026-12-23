@@ -23,6 +23,20 @@ export function formatDate(date: string | Date): string {
 }
 
 /**
+ * Format an accounting calendar date, as stored and filtered in UTC.
+ * Unlike event timestamps, this date must not shift with the viewer's timezone.
+ */
+export function formatAccountingDate(date: string | Date): string {
+  const d = typeof date === 'string' ? new Date(date) : date;
+  return d.toLocaleDateString('en-US', {
+    timeZone: 'UTC',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+/**
  * Format a number with thousands separator.
  * Example: 1234 → "1,234"
  */

@@ -205,50 +205,23 @@ function ruleConditionsSnapshot(rule: RuleAuditSource): Prisma.JsonValue {
   return { conditionType: rule.conditionType, conditionValue: rule.conditionValue };
 }
 
-/**
- * Best-effort RuleExecutionAudit write for the productive import path.
- *
- * Fire-and-forget by contract: the import transaction has ALREADY committed
- * when this runs, so a failed audit write is logged and discarded — it can
- * never fail, block or roll back the import that produced it.
- */
-function persistImportRuleExecutionAudits(
+async function persistImportRuleExecutionAudits(
+  tx: Pick<Prisma.TransactionClient, "ruleExecutionAudit">,
   companyId: string,
   payloads: readonly ImportRuleAuditPayload[],
-): void {
+): Promise<void> {
   if (payloads.length === 0) return;
-
-  void Promise.all(
-    payloads.map((payload) =>
-      db.ruleExecutionAudit
-        .create({
-          data: {
-            engineVersion: IMPORT_RULE_AUDIT_ENGINE_VERSION,
-            transactionId: payload.transactionId,
-            companyId,
-            result: 'MATCHED',
-            winnerRuleId: payload.ruleId,
-            candidateCount: 1,
-            candidateList: JSON.stringify([
-              { ruleId: payload.ruleId, conditions: payload.matchedConditions },
-            ]),
-            trace: JSON.stringify({
-              source: 'IMPORT_PRODUCTIVE_PATH',
-              matchedConditions: payload.matchedConditions,
-            }),
-          },
-        })
-        .catch((error: unknown) => {
-          logger.warn('[IMPORT RULE EXECUTION AUDIT] write failed', {
-            companyId,
-            transactionId: payload.transactionId,
-            ruleId: payload.ruleId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }),
-    ),
-  ).catch(() => {
-    // Never surfaces: the import is already committed at this point.
+  await tx.ruleExecutionAudit.createMany({
+    data: payloads.map((payload) => ({
+      engineVersion: IMPORT_RULE_AUDIT_ENGINE_VERSION,
+      transactionId: payload.transactionId,
+      companyId,
+      result: 'MATCHED',
+      winnerRuleId: payload.ruleId,
+      candidateCount: 1,
+      candidateList: JSON.stringify([{ ruleId: payload.ruleId, conditions: payload.matchedConditions }]),
+      trace: JSON.stringify({ source: 'IMPORT_PRODUCTIVE_PATH', matchedConditions: payload.matchedConditions }),
+    })),
   });
 }
 
@@ -1234,9 +1207,6 @@ export class ImportService {
     // for them and the competing rules are reported in the import result.
     const entityFirstCtx = await loadEntityFirstContext(companyId);
     const ruleConflicts: ImportRuleConflict[] = [];
-    // Wave 6 / S8 — rule matches are collected INSIDE the transaction and
-    // written AFTER it commits (best-effort, never blocks the import).
-    const ruleAuditPayloads: ImportRuleAuditPayload[] = [];
     const ruleById = new Map(bankRules.map((rule) => [rule.id, rule]));
 
     const result = await ImportService.inImportTransaction(async (tx) => {
@@ -1602,8 +1572,8 @@ export class ImportService {
         }));
       }
 
-      // Wave 6 / S8 — collect the rule-classified rows for the post-commit
-      // RuleExecutionAudit write. Rows with no matched rule are NOT audited.
+      // Persist productive rule decisions in this import transaction, not as telemetry.
+      const ruleAuditPayloads: ImportRuleAuditPayload[] = [];
       if (ruleById.size > 0) {
         const ruleMatchedTxns = await tx.bankTransaction.findMany({
           where: { statementId: statement.id, matchedRuleId: { not: null } },
@@ -1623,10 +1593,26 @@ export class ImportService {
       // Level 3: Create journal entries for transactions with auto-assigned GL accounts
       const createdTxs = await tx.bankTransaction.findMany({
         where: { statementId: statement.id, glAccountId: { not: null }, journalEntryId: null },
-        select: { id: true, date: true, amount: true, description: true, glAccountId: true },
+        select: {
+          id: true,
+          date: true,
+          amount: true,
+          description: true,
+          glAccountId: true,
+          matchedRuleId: true,
+        },
       });
       const affectedGlAccountIds = new Set<string>();
       for (const bt of createdTxs) {
+        // "Clasificar sin asentar": a rule whose postingMode is `classify_only`
+        // keeps the GL account (so the accountant report shows the
+        // classification) but NEVER posts. No journal entry, no balance
+        // movement. The movement stays unposted for a human to post.
+        const winnerRule = bt.matchedRuleId ? ruleById.get(bt.matchedRuleId) : undefined;
+        if (winnerRule?.postingMode === 'classify_only') {
+          continue;
+        }
+
         // A transaction falling in a locked/closed fiscal period must not be
         // posted. Abort the whole import (the $transaction rolls back).
         await assertActiveFiscalPeriod(companyId, bt.date, tx as any);
@@ -1713,6 +1699,7 @@ export class ImportService {
         );
       }
 
+      await persistImportRuleExecutionAudits(tx as unknown as Prisma.TransactionClient, companyId, ruleAuditPayloads);
       await ImportService.recalculateBalances(tx as any, bankAccountId);
 
       return {
@@ -1724,10 +1711,6 @@ export class ImportService {
       };
     });
 
-    // ─── Wave 6 / S8 — RuleExecutionAudit on the productive path ─────
-    // Committed already: the writes below are fire-and-forget and can only
-    // ever be lost (logged), never fail the import.
-    persistImportRuleExecutionAudits(companyId, ruleAuditPayloads);
 
     // ─── Persistir resumen shadow post-commit ──────────────────────
     if (shadowSummary) {

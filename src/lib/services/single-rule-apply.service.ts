@@ -35,6 +35,7 @@ export async function excludePendingHumanDecisions(
 }
 
 export interface SingleRuleApplyInput {
+  reviewedPeriod?: string;
   companyId: string;
   userId: string;
   rule: {
@@ -43,6 +44,7 @@ export interface SingleRuleApplyInput {
     glAccountId: string | null;
     debitGlAccountId: string | null;
     creditGlAccountId: string | null;
+    postingMode?: string | null;
   };
   debitIds: string[];
   creditIds: string[];
@@ -76,6 +78,16 @@ export async function executeSingleRuleClassificationApply(
   const { companyId, userId, rule, debitIds, creditIds } = input;
   let actualMatched = 0;
   const acquiredIds: string[] = [];
+
+  // "Clasificar sin asentar": this rule only classifies future matches for the
+  // accountant report. It never posts, so it cannot be executed from "Apply"
+  // (which always posts). Refuse before any write.
+  if (rule.postingMode === 'classify_only') {
+    throw new ScopedRuleWriteError(
+      'This rule only classifies (classify without posting); it cannot be applied from here.',
+      409,
+    );
+  }
 
   // Level 1 + Level 2 lock before reading PendingApproval and claiming rows:
   // prevents TOCTOU races with concurrent conflict creation or resolution.
@@ -206,7 +218,9 @@ export async function executeSingleRuleClassificationApply(
       action: 'RULE_APPLIED',
       entity: 'BankRule',
       entityId: rule.id,
-      details: JSON.stringify({ matchedCount: actualMatched, ruleName: rule.name }),
+      details: JSON.stringify({ matchedCount: actualMatched, ruleName: rule.name,
+        ...(input.reviewedPeriod ? { verified: true, period: input.reviewedPeriod } : {}),
+      }),
     },
     tx as any,
   );

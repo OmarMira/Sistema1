@@ -204,3 +204,19 @@ it('reveals the pending verification path only after the correct password, prese
   expect(after.emailVerifiedAt).not.toBeNull();
   expect((await call(login, 'login', data)).status).toBe(200);
 });
+
+it.each([false, true])('denies ordinary login to a deactivated account (legacy=%s)', async legacyUser => {
+  const data = profile('deactivated-login@example.invalid');
+  const account = await AuthService.register(data);
+  await state.db.user.update({
+    where: { id: account.user.id },
+    data: { isActive: false, legacyUser, emailVerifiedAt: legacyUser ? null : new Date() },
+  });
+
+  const response = await call(login, 'login', data);
+  expect(response.status).toBe(401);
+  expect(await response.json()).toMatchObject({ code: 'UNAUTHORIZED' });
+  expect(response.headers.get('set-cookie')).toBeNull();
+  expect(state.sessions).not.toHaveBeenCalled();
+  expect(await state.db.session.count({ where: { userId: account.user.id } })).toBe(0);
+});

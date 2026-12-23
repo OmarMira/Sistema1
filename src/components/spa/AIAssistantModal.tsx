@@ -69,7 +69,7 @@ export function AIAssistantModal() {
   const [accounts, setAccounts] = useState<{ id: string; name: string; code: string }[]>([]);
   // Reviewed-rule lifecycle (AI-created scoped drafts)
   const [createdRuleId, setCreatedRuleId] = useState<string | null>(null);
-  const [reviewPreview, setReviewPreview] = useState<{ totalCount: number; totalAmount: number; remaining: number; matchedRules: Array<{ id: string; name: string; txIds: string[] }>; movements: Array<{ id: string; date: string; description: string; amount: number }>; period: string | null } | null>(null);
+  const [reviewPreview, setReviewPreview] = useState<{ totalCount: number; totalAmount: number; remaining: number; matchedRules: Array<{ id: string; name: string; txIds: string[] }>; movements: Array<{ id: string; date: string; description: string; amount: number }>; period: string | null; previewSnapshot?: string } | null>(null);
   const [reviewActivated, setReviewActivated] = useState(false);
   const [reviewApplied, setReviewApplied] = useState(false);
   const [reviewLoading, setReviewLoading] = useState(false);
@@ -513,11 +513,11 @@ export function AIAssistantModal() {
 
   /* ─── Reviewed rule lifecycle ────────────────────────────────── */
   const runReviewAction = useCallback(async (url: string, body: Record<string, unknown>, onSuccess: (data: any) => void) => {
-    if (!createdRuleId) return;
+    if (!createdRuleId || !activeCompany?.id) return;
     setReviewLoading(true);
     setReviewError('');
     try {
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, companyId: activeCompany.id }) });
       const data = await res.json();
       if (!res.ok) {
         setReviewError(data?.error ?? t('aiAssistant.error'));
@@ -529,7 +529,7 @@ export function AIAssistantModal() {
     } finally {
       setReviewLoading(false);
     }
-  }, [createdRuleId, t]);
+  }, [activeCompany?.id, createdRuleId, t]);
 
   const requestReviewPreview = useCallback((period: string | null) => {
     runReviewAction(
@@ -573,14 +573,14 @@ export function AIAssistantModal() {
   // none was picked, the preview's own period) is sent so the server re-verifies
   // in-range.
   const handleReviewApply = useCallback(() => {
-    if (!reviewPreview) {
+    if (!reviewPreview?.previewSnapshot) {
       setReviewError('Genera la vista previa antes de aplicar.');
       return;
     }
     const reviewedTxIds = reviewPreview.matchedRules.flatMap((r) => r.txIds);
     runReviewAction(
       `/api/bank-rules/${createdRuleId}/apply`,
-      { reviewedTxIds, period: reviewPeriod ?? reviewPreview.period },
+      { reviewedTxIds, period: reviewPeriod ?? reviewPreview.period, previewSnapshot: reviewPreview.previewSnapshot },
       (data) => {
       if (data?.status === 'STALE_PREVIEW' && data?.preview) {
         // Fail closed: nothing was applied; show the fresh set for re-review.

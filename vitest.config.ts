@@ -29,7 +29,7 @@ export default defineConfig({
       // Playwright end-to-end specs: they import `test`/`expect` from
       // `@playwright/test`, so only `npx playwright test` can run them.
       'tests/e2e/**',
-      'tests/installer/*.test.cjs', 'design/**',
+      'tests/installer/*.test.cjs', 'scripts/check-private-files.test.cjs', 'design/**',
       // Dedicated harnesses with their own config: they refuse to run unless the
       // disposable database is named exactly `accountexpress_bootstraptest`, and
       // that guard must never be weakened to fit this suite's database.

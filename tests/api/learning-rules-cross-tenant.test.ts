@@ -123,7 +123,7 @@ describe('P15 — POST /api/learning/rules (aislamiento cross-tenant de cuentas 
     expect(rules[0].creditGlAccountId).toBe(glA.id);
   });
 
-  it('PASS — BankRule GL persists correctly, EntityContext.glAccountId NOT written', async () => {
+  it.each([false, true])('PASS - draft GL persists without context; direct activation is rejected (requested active: %s)', async (activate) => {
     const userA = await createTestUser('p15-ec@example.com');
     const companyA = await createTestCompany('Company EC');
     await createTestCompanyMember(userA.id, companyA.id);
@@ -137,10 +137,17 @@ describe('P15 — POST /api/learning/rules (aislamiento cross-tenant de cuentas 
         pattern: 'UBER',
         role: 'TRANSPORTE',
         glAccountCode: '6100',
+        ...(activate ? { isActive: true } : {}),
       }),
       { params: Promise.resolve({}) },
     );
 
+    if (activate) {
+      expect(res.status).toBe(400);
+      expect(await db.bankRule.count({ where: { companyId: companyA.id } })).toBe(0);
+      expect(await db.entityContext.count({ where: { companyId: companyA.id } })).toBe(0);
+      return;
+    }
     expect(res.status).toBe(200);
 
     // BankRule must have the correct GL account
@@ -148,10 +155,11 @@ describe('P15 — POST /api/learning/rules (aislamiento cross-tenant de cuentas 
     expect(rules).toHaveLength(1);
     expect(rules[0].glAccountId).toBe(glA.id);
 
-    // EntityContext must NOT have glAccountId written
+    expect(rules[0].isActive).toBe(false);
+
+    // Saving an inactive candidate must not create remembered context.
     const contexts = await db.entityContext.findMany({ where: { companyId: companyA.id } });
-    expect(contexts).toHaveLength(1);
-    expect(contexts[0].glAccountId).toBeNull();
+    expect(contexts).toHaveLength(0);
   });
 
   it('PASS — vector apply cross-tenant cerrado: no se contamina la empresa B', async () => {

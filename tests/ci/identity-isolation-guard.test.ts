@@ -61,7 +61,8 @@ describe('isolated CI public interface', () => {
     expect(files.every(file => existsSync(file))).toBe(true);
     expect(runner).toContain("vitest('vitest.forensic-f9.config.ts'");
     expect(runner).toContain('const bootstrapEnv');
-    expect(runner).toContain("['db', 'push', '--skip-generate'], bootstrapEnv");
+    expect(runner).toContain("['migrate', 'deploy'], bootstrapEnv");
+    expect(runner).not.toContain("['db', 'push', '--skip-generate'], bootstrapEnv");
     const config = readFileSync('vitest.forensic-f9.config.ts', 'utf8');
     expect(config).not.toContain('postgresql://');
     expect(config).toContain("include: ['tests/forensic/hdr1c-memory-backup.test.ts']");
@@ -89,6 +90,8 @@ describe('isolated CI public interface', () => {
     expect(runner).toContain("file.endsWith('.test.cjs')");
     expect(runner).toContain("['--test',");
     expect(rootConfig.test!.exclude).toContain('tests/installer/*.test.cjs');
+    expect(rootConfig.test!.exclude).toContain('scripts/check-private-files.test.cjs');
+    expect(readFileSync('.github/workflows/ci.yml', 'utf8')).toContain('node --test scripts/check-private-files.test.cjs');
     expect(rootConfig).toMatchObject({ envDir: false });
     const setup = readFileSync('tests/setup.ts', 'utf8');
     expect(setup).not.toContain("import { db } from '@/lib/db'");

@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('@/lib/db', () => ({ db: { systemConfig: {
+  findMany: vi.fn(async ({ where }: { where: { key: { in: string[] } } }) =>
+    Array.from(mocks.store.entries())
+      .filter(([key]) => where.key.in.includes(key))
+      .map(([key, value]) => ({ key, value }))),
   findUnique: vi.fn(async ({ where }: { where: { key: string } }) => {
     const value = mocks.store.get(where.key);
     return value ? { value } : null;

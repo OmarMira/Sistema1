@@ -20,7 +20,7 @@ vi.mock('@/lib/db', () => ({ db: {
   bankAccount: { findFirst: importReads.bankAccount, update: vi.fn(async () => ({})) },
   companyKnowledge: { findMany: importReads.companyKnowledge },
   memoryItem: { findMany: importReads.memoryItem },
-  ruleExecutionAudit: { create: importReads.ruleAudit },
+  ruleExecutionAudit: { createMany: importReads.ruleAudit },
   $transaction: importReads.transaction,
 } }));
 vi.mock('@/lib/ofx-parser', () => ({ parseOFX: importReads.parse }));
@@ -342,7 +342,7 @@ describe('import reports active rule conflicts instead of picking a winner', () 
     importReads.evidence.mockResolvedValue({ ok: true });
     importReads.journal.mockResolvedValue('je-1');
     importReads.audit.mockResolvedValue({});
-    importReads.ruleAudit.mockResolvedValue({});
+    importReads.ruleAudit.mockImplementation(async ({ data }: { data: unknown[] }) => ({ count: data.length }));
     importReads.insert.mockImplementation(async ({ data }: { data: Array<Record<string, unknown>> }) => {
       rows = data.map((row, index) => ({ ...row, id: `tx-${index + 1}` }));
       return { count: data.length };
@@ -376,6 +376,7 @@ describe('import reports active rule conflicts instead of picking a winner', () 
     expect(rows[0]).toMatchObject({ glAccountId: null, matchedRuleId: null });
     expect(importReads.evidence).not.toHaveBeenCalled();
     expect(importReads.journal).not.toHaveBeenCalled();
+    expect(importReads.ruleAudit).not.toHaveBeenCalled();
   });
 
   it('applies a single active matching rule exactly as today and reports no conflicts', async () => {
@@ -387,6 +388,9 @@ describe('import reports active rule conflicts instead of picking a winner', () 
     expect(result).not.toHaveProperty('conflicts');
     expect(rows[0]).toMatchObject({ glAccountId: 'gl-1', matchedRuleId: 'r1' });
     expect(importReads.evidence).toHaveBeenCalledOnce();
+    expect(importReads.ruleAudit).toHaveBeenCalledExactlyOnceWith({
+      data: [expect.objectContaining({ transactionId: 'tx-1', companyId: 'c1', result: 'MATCHED', winnerRuleId: 'r1', candidateCount: 1 })],
+    });
   });
 
   it('never treats a matching inactive rule as a conflict', async () => {
@@ -403,5 +407,8 @@ describe('import reports active rule conflicts instead of picking a winner', () 
     expect(importReads.rules).toHaveBeenCalledWith(expect.objectContaining({
       where: { companyId: 'c1', isActive: true },
     }));
+    expect(importReads.ruleAudit).toHaveBeenCalledExactlyOnceWith({
+      data: [expect.objectContaining({ transactionId: 'tx-1', companyId: 'c1', result: 'MATCHED', winnerRuleId: 'r1', candidateCount: 1 })],
+    });
   });
 });

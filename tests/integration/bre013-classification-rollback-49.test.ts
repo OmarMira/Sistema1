@@ -30,7 +30,7 @@ describe('4.9 - Apply posts the entry and rollback voids it (integration, accoun
     await clearDatabase();
   });
 
-  it('action=apply creates a durable record and posts the entry; rollback clears classification and voids it', async () => {
+  it('blocks legacy apply, then reviewed apply creates a durable record and posts; rollback clears classification and voids it', async () => {
     const user = await createTestUser('class49@example.com');
     const company = await createTestCompany('Class Only 4.9');
     await createTestCompanyMember(user.id, company.id);
@@ -65,7 +65,12 @@ describe('4.9 - Apply posts the entry and rollback voids it (integration, accoun
         name: 'Classify And Post Rule',
         conditionType: 'contains',
         conditionValue: 'CLASSIFY',
+        conditions: [
+          { field: 'description', operator: 'contains', value: 'CLASSIFY' },
+          { field: 'bankAccountId', operator: 'equals', value: bankAccount.id },
+        ],
         transactionDirection: 'any',
+        postingMode: 'post',
         glAccountId: expenseGl.id,
         priority: 10,
         isActive: true,
@@ -78,7 +83,9 @@ describe('4.9 - Apply posts the entry and rollback voids it (integration, accoun
     expect(Number(initialBank.balance)).toBe(0);
 
     // ── 1) action=apply via the REAL route ──
-    const { POST: applyRoute } = await import('@/app/api/bank-rules/[id]/route');
+    const { POST: legacyApplyRoute } = await import('@/app/api/bank-rules/[id]/route');
+    const { POST: previewRoute } = await import('@/app/api/bank-rules/[id]/apply-preview/route');
+    const { POST: applyRoute } = await import('@/app/api/bank-rules/[id]/apply/route');
     const applyReq = new NextRequest(
       `http://localhost/api/bank-rules/${rule.id}?companyId=${company.id}`,
       {
@@ -87,10 +94,33 @@ describe('4.9 - Apply posts the entry and rollback voids it (integration, accoun
         body: JSON.stringify({ action: 'apply' }),
       },
     );
-    const applyRes = await applyRoute(applyReq, { params: Promise.resolve({ id: rule.id }) });
+    const context = { params: Promise.resolve({ id: rule.id }) };
+    const legacyRes = await legacyApplyRoute(applyReq, context);
+    expect(legacyRes.status).toBe(409);
+    expect(await db.ruleApplyRecord.count({ where: { companyId: company.id } })).toBe(0);
+    expect(await db.journalEntry.count({ where: { companyId: company.id } })).toBe(0);
+
+    const request = (suffix: string, body: unknown) => new NextRequest(
+      `http://localhost/api/bank-rules/${rule.id}/${suffix}?companyId=${company.id}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+    );
+    const previewRes = await previewRoute(request('apply-preview', { period: '2025-06' }), context);
+    expect(previewRes.status).toBe(200);
+    const preview = await previewRes.json();
+    expect(preview.period).toBe('2025-06');
+    expect(preview.totalCount).toBe(1);
+    expect(preview.movements.map((movement: { id: string }) => movement.id)).toEqual([tx.id]);
+    expect(preview.previewSnapshot).toMatch(/^[a-f0-9]{64}$/);
+    const reviewed = { reviewedTxIds: [tx.id], period: preview.period };
+    const missingSnapshotRes = await applyRoute(request('apply', reviewed), context);
+    expect(missingSnapshotRes.status).toBe(400);
+    expect(await db.ruleApplyRecord.count({ where: { companyId: company.id } })).toBe(0);
+    expect(await db.journalEntry.count({ where: { companyId: company.id } })).toBe(0);
+
+    const applyRes = await applyRoute(request('apply', { ...reviewed, previewSnapshot: preview.previewSnapshot }), context);
     expect(applyRes.status).toBe(200);
     const applyBody = await applyRes.json();
-    expect(applyBody.matched).toBe(1);
+    expect(applyBody).toMatchObject({ status: 'APPLIED', appliedCount: 1 });
 
     // Durable record created, origin single-rule, state applied.
     const record = await db.ruleApplyRecord.findFirstOrThrow({ where: { companyId: company.id } });

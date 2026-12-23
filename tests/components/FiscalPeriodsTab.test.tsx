@@ -26,10 +26,6 @@ vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
-vi.mock('@/lib/format', () => ({
-  formatDate: (d: string) => new Date(d).toLocaleDateString('en-US'),
-}));
-
 vi.mock('framer-motion', () => ({
   motion: {
     div: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => {

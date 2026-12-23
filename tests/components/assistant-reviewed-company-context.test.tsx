@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AIAssistantModal } from '@/components/spa/AIAssistantModal';
@@ -40,7 +41,14 @@ it('sends the active company for preview, activation, apply and stale-preview re
     if (url.startsWith('/api/accounts?')) return Response.json({ accounts:[{id:'gl-fixture',name:'Synthetic expense'}] });
     if (url.startsWith('/api/ai-assistant?')) return Response.json({ messages:[] });
     const body = JSON.parse(String(request?.body ?? '{}'));
-    if (url === '/api/bank-rules') return Response.json({data:{id:'rule-fixture'}},{status:201});
+    if (url === '/api/ai-assistant') {
+      expect(body).toEqual({ message: 'Hola', mode: 'chat', companyId: 'tenant-fixture', isWarmup: true });
+      return Response.json({});
+    }
+    if (url === '/api/bank-rules') {
+      expect(body).toMatchObject({ companyId: 'tenant-fixture', glAccountId: 'gl-fixture', isActive: false });
+      return Response.json({data:{id:'rule-fixture'}},{status:201});
+    }
     requests.push([url,body]);
     if (url.endsWith('/apply-preview')) return Response.json(preview(first,'movement-old'));
     if (url.endsWith('/activate')) return Response.json({ twinInactiveRules:[] });
